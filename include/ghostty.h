@@ -1243,6 +1243,7 @@ GHOSTTY_API bool ghostty_surface_mouse_button(ghostty_surface_t,
                                                  ghostty_input_mouse_state_e,
                                                  ghostty_input_mouse_button_e,
                                                  ghostty_input_mods_e);
+GHOSTTY_API bool ghostty_surface_open_link_at_cursor(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_mouse_pos(ghostty_surface_t,
                                               double,
                                               double,

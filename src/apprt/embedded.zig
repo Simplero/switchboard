@@ -2250,6 +2250,12 @@ pub const CAPI = struct {
         );
     }
 
+    /// Switchboard: open the link under the mouse as a ⌘-click would (see
+    /// Surface.openLinkAtCursor). True when a link opened.
+    export fn ghostty_surface_open_link_at_cursor(surface: *Surface) bool {
+        return surface.core_surface.openLinkAtCursor();
+    }
+
     /// Update the mouse position within the view.
     export fn ghostty_surface_mouse_pos(
         surface: *Surface,

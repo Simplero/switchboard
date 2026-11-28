@@ -508,9 +508,6 @@ struct SessionsSidebarContainer<Content: View>: View {
             .overlay {
                 if panes.tool == SBToolPage.Kind.board.rawValue {
                     ToolPaneView(page: panes.toolPage(.board)) { panes.tool = nil }
-                } else if panes.tool == SBToolPage.Kind.diff.rawValue {
-                    // Changes: the whole window too, for room to read a diff.
-                    ToolPaneView(page: panes.toolPage(.diff)) { panes.tool = nil }
                 }
             }
     }
@@ -552,8 +549,8 @@ struct SessionsSidebarContainer<Content: View>: View {
                 WebBanner()
                 content
             }
-            // The Board (⌘B) or In this session (⌘I): over the Doc while open.
-            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .session {
+            // In this session (⌘I) or Changes: on the right, over the Doc while open.
+            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .session || kind == .diff {
                 ResizeHandle { dx in
                     if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
                     paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))

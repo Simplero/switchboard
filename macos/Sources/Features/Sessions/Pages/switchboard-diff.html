@@ -5,17 +5,18 @@
 <script src="switchboard-highlight.min.js"></script>
 <style>
 :root{
-  --add-bg:#E6F6EA; --add-num:#CDEED6; --add-x:#A8E0B6; --add-ink:#1A7F37;
-  --del-bg:#FDECEA; --del-num:#F8D5D1; --del-x:#F2B3AC; --del-ink:#C8362E;
+  /* Added in blue, removed in orange: apart for every kind of color vision. The + and − column says it too. */
+  --add-bg:#EAF5FF; --add-num:#D3EAFF; --add-x:#A9D4FF; --add-ink:#0759C2;
+  --del-bg:#FFF2E6; --del-num:#FFE1C7; --del-x:#FFC48F; --del-ink:#A8400A;
   --hunk-bg:#EEF2FB; --hit:#FFE58A; --hit-cur:#FFB938;
-  --k1:#CF222E; --k2:#0A3069; --k3:#8250DF; --k4:#6E7781; --k5:#0550AE; --k6:#953800; --k7:#116329;
+  --k1:#8250DF; --k2:#0A3069; --k3:#6639BA; --k4:#6E7781; --k5:#0550AE; --k6:#7D4E00; --k7:#24292F;
 }
 @media (prefers-color-scheme: dark){
   :root{
-    --add-bg:#1B2E22; --add-num:#22402D; --add-x:#2E6B41; --add-ink:#5BC98E;
-    --del-bg:#341D1D; --del-num:#4A2525; --del-x:#7D3530; --del-ink:#FF7B72;
+    --add-bg:#15253A; --add-num:#1B3150; --add-x:#24548F; --add-ink:#79B8FF;
+    --del-bg:#2E2014; --del-num:#40291A; --del-x:#7A4A1E; --del-ink:#FFA657;
     --hunk-bg:#1D2436; --hit:#6B5A12; --hit-cur:#B07A12;
-    --k1:#FF7B72; --k2:#A5D6FF; --k3:#D2A8FF; --k4:#8B949E; --k5:#79C0FF; --k6:#FFA657; --k7:#7EE787;
+    --k1:#D2A8FF; --k2:#A5D6FF; --k3:#E2C5FF; --k4:#8B949E; --k5:#79C0FF; --k6:#E3B341; --k7:#E6EDF3;
   }
 }
 html,body{margin:0;height:100%;overflow:hidden}
@@ -90,13 +91,29 @@ kbd{font:600 10.5px -apple-system,system-ui;color:var(--faint);border:1px solid 
 table.code{border-collapse:collapse;width:100%;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:4}
 table.code td{padding:0;vertical-align:top}
 td.n{width:1%;min-width:44px;padding:0 8px!important;text-align:right;color:var(--faint);user-select:none;white-space:nowrap}
-td.s{width:16px;text-align:center;user-select:none;color:var(--muted)}
+td.s{width:16px;padding:0 4px!important;text-align:center;user-select:none;color:var(--muted)}
 td.t{white-space:pre;padding-right:16px!important}
 tr.a td{background:var(--add-bg)} tr.a td.n{background:var(--add-num)} tr.a td.s{color:var(--add-ink);font-weight:700}
 tr.d td{background:var(--del-bg)} tr.d td.n{background:var(--del-num)} tr.d td.s{color:var(--del-ink);font-weight:700}
 tr.h td{background:var(--hunk-bg);color:var(--muted);padding:3px 0!important}
 tr.h td.t{font-style:italic}
-tr.a .x{background:var(--add-x);border-radius:2px} tr.d .x{background:var(--del-x);border-radius:2px}
+tr.a .x,td.a .x{background:var(--add-x);border-radius:2px} tr.d .x,td.d .x{background:var(--del-x);border-radius:2px}
+/* Split: the old file on the left, the new one on the right; long lines wrap. */
+table.split{table-layout:fixed}
+table.split col.n{width:46px} table.split col.s{width:16px}
+table.split td.t{white-space:pre-wrap;word-break:break-word;padding-right:8px!important}
+table.split td.a{background:var(--add-bg)} table.split td.a.n{background:var(--add-num)} table.split td.a.s{color:var(--add-ink);font-weight:700}
+table.split td.d{background:var(--del-bg)} table.split td.d.n{background:var(--del-num)} table.split td.d.s{color:var(--del-ink);font-weight:700}
+table.split td.e{background:var(--sunk)}
+table.split td.mid{border-left:1px solid var(--line)}
+table.split td.n{min-width:0}
+.main.notree .tree{display:none}
+.keys{position:fixed;inset:0;z-index:20;background:color-mix(in srgb,var(--bg) 55%,transparent);display:flex;align-items:center;justify-content:center}
+.keys .box{background:var(--surface);border:1px solid var(--line2);border-radius:10px;padding:16px 20px;box-shadow:0 10px 40px rgba(0,0,0,.25);max-width:420px;width:calc(100% - 32px)}
+.keys h3{margin:0 0 10px;font-size:14px}
+.keys dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0;font-size:12.5px}
+.keys dt{text-align:right;white-space:nowrap} .keys dd{margin:0;color:var(--ink2)}
+.keys kbd{font-size:11.5px;color:var(--ink2);padding:0 5px}
 mark.hit{background:var(--hit);color:inherit;border-radius:2px}
 mark.hit.cur{background:var(--hit-cur);outline:2px solid var(--hit-cur)}
 .empty{margin:60px auto;max-width:520px;text-align:center;color:var(--muted);font-size:14px;line-height:1.5}
@@ -117,9 +134,9 @@ mark.hit.cur{background:var(--hit-cur);outline:2px solid var(--hit-cur)}
 <div class="top" id="top"></div>
 <div id="warn"></div>
 <details class="commits" id="commits" hidden></details>
-<div class="main">
+<div class="main" id="main">
   <div class="tree"><div class="filter"><input id="filter" placeholder="Filter files" autocomplete="off" spellcheck="false"></div><div class="list" id="tree"></div></div>
-  <div class="diffs" id="diffs"></div>
+  <div class="diffs" id="diffs" tabindex="-1" style="outline:none"></div>
 </div>
 <script>
 const $ = s => document.querySelector(s);
@@ -134,6 +151,8 @@ const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 3600
 
 let C = null;            // the changes as Switchboard sent them
 let scope = store.get('diffScope', 'all');   // 'all' or 'unc'
+let view = store.get('diffView', 'unified');  // 'unified' or 'split'
+let treeOn = store.get('diffTree', null);      // null: shown when the page is wide enough
 let files = [];          // parsed files of the patch shown
 let viewed = {};         // path → hash of its diff, for this session
 let current = -1;        // the file at the top of the diff view
@@ -149,6 +168,7 @@ window.SB = {
     C = c;
     if (!same){ q = ''; $('#filter').value = ''; viewed = store.get('viewed:' + c.k, {}); opened.clear(); }
     build();
+    if (!document.activeElement || document.activeElement === document.body) $('#diffs').focus({preventScroll: true});
   }
 };
 
@@ -237,6 +257,7 @@ function build(){
   const u = uncSet();
   for (const f of files){ f.unc = u.get(f.path) || null; f.h = hash(f.raw); }
   current = -1; hits = []; hitAt = -1;
+  if (files.length) current = 0;
   renderCommits();
   renderTree();
   renderDiffs();
@@ -256,11 +277,14 @@ function renderTop(){
   const seg = C.scope === 'branch' && !C.loading && !C.error
     ? `<span class="seg" title="All changes: everything this branch changed against ${esc(def)}. Uncommitted: only what is not committed yet."><button data-scope="all" aria-pressed="${scope === 'all'}">All changes</button><button data-scope="unc" aria-pressed="${scope === 'unc'}">Uncommitted</button></span>` : '';
   const gh = ghURL();
-  t.innerHTML = `<span class="nm" title="${esc(i.top || '')}">${esc(C.name || '')}</span>${where}${br}<span id="stat"></span>${ab}${pull}${seg}
+  const vs = `<span class="seg" title="Unified: the old and new lines one under the other. Split: the old file on the left, the new one on the right. (s)"><button data-view="unified" aria-pressed="${view === 'unified'}">Unified</button><button data-view="split" aria-pressed="${view === 'split'}">Split</button></span>`;
+  const tb = `<button class="btn" data-act="tree" aria-pressed="${showTree()}" title="${showTree() ? 'Hide' : 'Show'} the list of files (t)">☰ Files</button>`;
+  t.innerHTML = `${tb}<span class="nm" title="${esc(i.top || '')}">${esc(C.name || '')}</span>${where}${br}<span id="stat"></span>${ab}${pull}${seg}${vs}
     <span class="right"><span class="search"><input id="q" placeholder="Search the changes" autocomplete="off" spellcheck="false" value="${esc(q)}"><span class="n" id="qn"></span><button data-act="prev" title="Previous (⇧↩)">↑</button><button data-act="next" title="Next (↩)">↓</button></span>
     ${C.loading ? `<span class="pill"><span class="spin">◌</span> Reading…</span>` : `<button class="btn" data-act="refresh" title="Read the changes again">↻ Refresh</button>`}
     ${!C.machine && i.top ? `<button class="btn" data-act="editor" title="Open the work tree in ${esc(C.editor || 'Zed')}">Open in ${esc(C.editor || 'Zed')}</button>` : ''}
-    ${gh ? `<button class="btn" data-act="github" title="${esc(gh)}">GitHub</button>` : ''}</span>`;
+    ${gh ? `<button class="btn" data-act="github" title="${esc(gh)}">GitHub</button>` : ''}
+    <button class="btn" data-act="keys" title="Keyboard shortcuts (?)">⌨ ?</button></span>`;
   const w = $('#warn');
   w.innerHTML = C.truncated ? `<div class="warnbar">The changes are very large: Switchboard shows the first 8 MB of them.</div>`
     : C.scope === 'session' ? `<div class="warnbar">This session works in the shared checkout ${esc(tilde(i.top))}. You see the uncommitted changes of the files it changed itself. Another session may have changed the same files too.</div>` : '';
@@ -364,23 +388,44 @@ function renderFile(i, force){
   body.style.display = '';
   body.style.minHeight = '';
   if (f.bin){ body.innerHTML = `<div class="note">A binary file: no lines to show.</div>`; return; }
-  if (!f.hunks.length){ body.innerHTML = `<div class="note">${f.kind === 'R' ? 'Renamed, with no other change.' : 'Only its file mode changed.'}</div>`; return; }
+  if (!f.hunks.length){ body.innerHTML = `<div class="note">${f.kind === 'R' ? 'Renamed, with no other change.' : /^old mode /m.test(f.raw) ? 'Only its file mode changed.' : 'Only spaces, tabs or line breaks changed (Changes leaves those out).'}</div>`; return; }
   const lang = langOf(f.path);
-  let html = '<table class="code">';
+  const sign = k => k === 'a' ? '+' : k === 'd' ? '−' : '';
+  const cell = (l, hi, li) => `<td class="t ${l[0]}" data-h="${hi}" data-l="${li}">${hl(l[3], lang)}</td>`;
+  let html = view === 'split'
+    ? '<table class="code split"><colgroup><col class="n"><col class="s"><col><col class="n"><col class="s"><col></colgroup>'
+    : '<table class="code">';
   f.hunks.forEach((h, hi) => {
-    html += `<tr class="h"><td class="n"></td><td class="n"></td><td class="s"></td><td class="t">${esc(h.head)}</td></tr>`;
-    const pairs = wordPairs(h.lines);
-    h.lines.forEach((l, li) => {
-      const [k, o, n, text] = l;
-      html += `<tr class="${k}" data-h="${hi}" data-l="${li}"><td class="n">${o ?? ''}</td><td class="n">${n ?? ''}</td><td class="s">${k === 'a' ? '+' : k === 'd' ? '−' : ''}</td><td class="t">${hl(text, lang)}</td></tr>`;
-    });
-    h.pairs = pairs;
+    h.pairs = wordPairs(h.lines);
+    if (view === 'split'){
+      html += `<tr class="h" data-hh="${hi}"><td class="n"></td><td class="s"></td><td class="t" colspan="4">${esc(h.head)}</td></tr>`;
+      const L = h.lines;
+      for (let i = 0; i < L.length;){
+        if (L[i][0] === 'c'){
+          html += `<tr><td class="n">${L[i][1]}</td><td class="s"></td>${cell(L[i], hi, i)}<td class="n mid">${L[i][2]}</td><td class="s"></td>${cell(L[i], hi, i)}</tr>`;
+          i++; continue;
+        }
+        const ds = i; while (i < L.length && L[i][0] === 'd') i++;
+        const as = i; while (i < L.length && L[i][0] === 'a') i++;
+        const nd = as - ds, na = i - as;
+        for (let k = 0; k < Math.max(nd, na); k++){
+          const d = k < nd ? L[ds + k] : null, a = k < na ? L[as + k] : null;
+          html += '<tr>' + (d ? `<td class="n d">${d[1]}</td><td class="s d">−</td>${cell(d, hi, ds + k)}` : '<td class="n e"></td><td class="s e"></td><td class="t e"></td>')
+            + (a ? `<td class="n a mid">${a[2]}</td><td class="s a">+</td>${cell(a, hi, as + k)}` : '<td class="n e mid"></td><td class="s e"></td><td class="t e"></td>') + '</tr>';
+        }
+      }
+    } else {
+      html += `<tr class="h" data-hh="${hi}"><td class="n"></td><td class="n"></td><td class="s"></td><td class="t">${esc(h.head)}</td></tr>`;
+      h.lines.forEach((l, li) => {
+        html += `<tr class="${l[0]}"><td class="n">${l[1] ?? ''}</td><td class="n">${l[2] ?? ''}</td><td class="s">${sign(l[0])}</td>${cell(l, hi, li)}</tr>`;
+      });
+    }
   });
   body.innerHTML = html + '</table>';
   // Inside changed lines: the words that changed.
   f.hunks.forEach((h, hi) => {
     for (const [li, s, e] of h.pairs){
-      const td = body.querySelector(`tr[data-h="${hi}"][data-l="${li}"] td.t`);
+      const td = body.querySelector(`td.t[data-h="${hi}"][data-l="${li}"]`);
       if (td) markRange(td, s, e, 'x', 'span');
     }
   });
@@ -399,17 +444,38 @@ function wordPairs(lines){
     const nd = as - ds, na = i - as;
     if (!na || nd > 20 || na > 20) continue;
     for (let k = 0; k < Math.min(nd, na); k++){
-      const a = lines[ds + k][3], b = lines[as + k][3];
-      if (a.length > 1000 || b.length > 1000) continue;
-      let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
-      let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
-      // Nearly the whole line changed: marking it adds nothing.
-      if (p + s < 3) continue;
-      if (a.length - s > p) out.push([ds + k, p, a.length - s]);
-      if (b.length - s > p) out.push([as + k, p, b.length - s]);
+      const r = wordDiff(lines[ds + k][3], lines[as + k][3]);
+      if (!r) continue;
+      for (const [s, e] of r[0]) out.push([ds + k, s, e]);
+      for (const [s, e] of r[1]) out.push([as + k, s, e]);
     }
   }
   return out;
+}
+
+// The words that differ between two lines: [ranges in a, ranges in b], or null when most of
+// the line changed (marking it all adds nothing).
+function wordDiff(a, b){
+  if (a.length > 1000 || b.length > 1000) return null;
+  const tok = s => s.match(/\w+|\s+|[^\w\s]/g) || [];
+  const A = tok(a), B = tok(b);
+  if (A.length * B.length > 90000) return null;
+  const T = Array.from({length: A.length + 1}, () => new Uint16Array(B.length + 1));
+  for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--)
+    T[i][j] = A[i] === B[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+  const ra = [], rb = [];
+  const add = (r, s, e) => { if (s >= e) return; const l = r[r.length - 1]; if (l && l[1] === s) l[1] = e; else r.push([s, e]); };
+  let i = 0, j = 0, pa = 0, pb = 0, same = 0;
+  while (i < A.length || j < B.length){
+    if (i < A.length && j < B.length && A[i] === B[j]){ if (/\S/.test(A[i])) same += A[i].length; pa += A[i++].length; pb += B[j++].length; }
+    else if (j < B.length && (i >= A.length || T[i][j + 1] >= T[i + 1][j])){ add(rb, pb, pb + B[j].length); pb += B[j++].length; }
+    else { add(ra, pa, pa + A[i].length); pa += A[i++].length; }
+  }
+  const len = Math.max(a.replace(/\s/g, '').length, b.replace(/\s/g, '').length);
+  if (!len || same / len < 0.35) return null;
+  // Spaces between two changed words belong to the change.
+  const join = r => r.reduce((o, x) => { const l = o[o.length - 1]; if (l && x[0] - l[1] <= 1) l[1] = x[1]; else o.push([...x]); return o; }, []);
+  return [join(ra), join(rb)];
 }
 
 // Wrap the characters [s, e) of an element's text, across the syntax spans.
@@ -457,7 +523,9 @@ function markHits(i){
   if (!q || q.length < 2) return;
   hits.forEach((h, k) => {
     if (h[0] !== i) return;
-    const td = document.querySelector(`#f${i} tr[data-h="${h[1]}"][data-l="${h[2]}"] td.t`);
+    // A line that did not change is on both sides of Split: the mark goes on the right one.
+    const tds = document.querySelectorAll(`#f${i} td.t[data-h="${h[1]}"][data-l="${h[2]}"]`);
+    const td = tds[tds.length - 1];
     if (td) markRange(td, h[3], h[3] + q.length, 'hit' + (k === hitAt ? ' cur' : '')).forEach(m => m.dataset.k = k);
   });
 }
@@ -515,11 +583,16 @@ function stepFile(d){
 document.addEventListener('click', e => {
   const t = e.target;
   const sc = t.closest('[data-scope]');
-  if (sc){ scope = sc.dataset.scope; store.set('diffScope', scope); opened.clear(); build(); return; }
+  if (sc){ setScope(sc.dataset.scope); return; }
+  const vw = t.closest('[data-view]');
+  if (vw){ setView(vw.dataset.view); return; }
+  if (t.closest('.keys') && !t.closest('.box')){ showKeys(false); return; }
   const fi = t.closest('.fi'); if (fi){ goFile(+fi.dataset.i); return; }
   const a = t.closest('[data-act]')?.dataset.act;
   const sec = t.closest('.file'), i = sec ? +sec.dataset.i : -1;
   if (a === 'refresh'){ bridge('refresh'); return; }
+  if (a === 'tree'){ toggleTree(); return; }
+  if (a === 'keys'){ showKeys(true); return; }
   if (a === 'editor'){ bridge('editor', {top: C.info.top}); return; }
   if (a === 'edfile'){ bridge('editor', {top: C.info.top, file: files[i].path}); return; }
   if (a === 'github'){ bridge('link', {url: ghURL()}); return; }
@@ -557,13 +630,71 @@ document.addEventListener('keydown', e => {
   }
   if (e.target.id === 'filter' && e.key === 'Escape'){ e.preventDefault(); if (e.target.value){ e.target.value = ''; renderTree(); document.querySelectorAll('.file').forEach(s => s.hidden = false); } else e.target.blur(); return; }
   if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'Escape'){ e.preventDefault(); bridge('close'); return; }
-  if (e.key === 'j'){ e.preventDefault(); stepFile(1); return; }
-  if (e.key === 'k'){ e.preventDefault(); stepFile(-1); return; }
-  if (e.key === '/'){ e.preventDefault(); $('#q').focus(); return; }
-  if (e.key === 'n'){ e.preventDefault(); goHit(hitAt + 1); return; }
-  if (e.key === 'N'){ e.preventDefault(); goHit(hitAt - 1); return; }
+  if ($('.keys')){ e.preventDefault(); showKeys(false); return; }
+  const act = KEYS[e.key];
+  if (act){ e.preventDefault(); act[1](); }
 });
+// The shortcuts (matched on the character typed, so they work in every keyboard layout).
+const KEYS = {
+  'j': ['Next file', () => stepFile(1)],
+  'k': ['Previous file', () => stepFile(-1)],
+  ']': ['Next change', () => stepHunk(1)],
+  '[': ['Previous change', () => stepHunk(-1)],
+  'v': ['Viewed: fold this file and go to the next one', () => markViewed()],
+  's': ['Unified or Split', () => setView(view === 'split' ? 'unified' : 'split')],
+  'u': ['All changes or only Uncommitted', () => { if (C && C.scope === 'branch') setScope(scope === 'unc' ? 'all' : 'unc'); }],
+  't': ['Show or hide the list of files', () => toggleTree()],
+  'f': ['Filter the files by name', () => { if (!showTree()) toggleTree(); $('#filter').focus(); }],
+  '/': ['Search the changes (also ⌘F)', () => $('#q').focus()],
+  'n': ['Next search result (also ↩ in the search field)', () => goHit(hitAt + 1)],
+  'N': ['Previous search result (also ⇧↩)', () => goHit(hitAt - 1)],
+  'o': ['Open this file in your editor', () => { const f = files[current]; if (f && C && !C.machine && C.info && C.info.top && f.kind !== 'D') bridge('editor', {top: C.info.top, file: f.path}); }],
+  'r': ['Read the changes again', () => bridge('refresh')],
+  '?': ['These shortcuts', () => showKeys(true)],
+  'Escape': ['Close Changes', () => bridge('close')],
+};
+function showKeys(on){
+  const old = $('.keys'); if (old) old.remove();
+  if (!on) return;
+  const d = document.createElement('div'); d.className = 'keys';
+  d.innerHTML = `<div class="box" role="dialog" aria-label="Keyboard shortcuts"><h3>Keyboard shortcuts</h3><dl>${Object.entries(KEYS).map(([k, [w]]) => `<dt><kbd>${k === 'Escape' ? 'esc' : esc(k)}</kbd></dt><dd>${esc(w)}</dd>`).join('')}<dt><kbd>↑</kbd> <kbd>↓</kbd> <kbd>space</kbd></dt><dd>Scroll</dd></dl></div>`;
+  document.body.appendChild(d);
+}
+function setScope(s){ scope = s; store.set('diffScope', scope); opened.clear(); build(); }
+function setView(v){
+  if (v === view) return;
+  const keep = current;
+  view = v; store.set('diffView', view);
+  renderTop(); renderStat();
+  for (const i of [...rendered]){ rendered.delete(i); renderFile(i, true); }
+  if (keep >= 0) goFile(keep);
+}
+function showTree(){ return treeOn == null ? window.innerWidth >= 900 : treeOn; }
+function toggleTree(){ treeOn = !showTree(); store.set('diffTree', treeOn); applyTree(); renderTop(); renderStat(); }
+function applyTree(){ $('#main').classList.toggle('notree', !showTree()); }
+window.addEventListener('resize', () => { if (treeOn == null){ applyTree(); renderTop(); renderStat(); } });
+applyTree();
+function markViewed(){
+  const i = current < 0 ? visibleFiles()[0] : current;
+  const sec = $('#f' + i); if (!sec) return;
+  const box = sec.querySelector('[data-act="viewed"]');
+  if (!box.checked){ box.checked = true; const f = files[i]; viewed[f.path] = f.h; opened.delete(f.path); setClosed(i, true); store.set('viewed:' + C.k, viewed); renderTree(); }
+  stepFile(1);
+}
+// Next or previous hunk (a block of changed lines), across files.
+function stepHunk(d){
+  // A change goes 40 points below the top; the next one is the first below that line.
+  const box = $('#diffs'), top = box.scrollTop + 40;
+  const vis = visibleFiles().filter(i => !isClosed(files[i]));
+  const all = [];
+  for (const i of vis){
+    renderFile(i);
+    document.querySelectorAll(`#f${i} tr.h`).forEach(r => all.push(r));
+  }
+  const pos = r => r.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+  const t = d > 0 ? all.find(r => pos(r) > top + 4) : [...all].reverse().find(r => pos(r) < top - 4);
+  if (t){ box.scrollTop = pos(t) - 40; }
+}
 bridge('ready');
 </script>
 </body>

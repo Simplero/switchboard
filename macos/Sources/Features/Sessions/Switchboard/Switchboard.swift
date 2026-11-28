@@ -402,7 +402,7 @@ final class Switchboard {
                    talked == nil || SBPaths.expand(talked!) == main { folder = slot }
                 if let folder, !folder.isEmpty, folder != e.wt_folder { reg.sessions[e.key]?.wt_folder = folder; changed = true }
             } else {
-                let recent = (e.last_activity ?? 0) > now - 30 * 86400
+                let recent = (e.last_activity ?? e.last_seen ?? e.closed_at ?? 0) > now - 30 * 86400
                 let kept = e.archived != true || (e.archived_at ?? 0) > now - 7 * 86400
                 guard recent, kept else { continue }
                 folder = e.wt_folder ?? e.cwd

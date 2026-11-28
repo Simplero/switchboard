@@ -447,6 +447,14 @@ final class SessionsAPI {
             let p = view.convert(local, to: nil)
             let mods: NSEvent.ModifierFlags = req.json["mods"] as? String == "command" ? [.command] : []
             SessionsLinkOpener.lastOpened = []
+            if req.json["focusclick"] as? Bool == true {
+                // A click that only moves the keyboard here (another view had it): the link opens.
+                guard let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return (500, ["error": "no event"]) }
+                let opened = view.openLinkOnFocusClick(ev)
+                RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+                return (200, ["link": opened, "opened": SessionsLinkOpener.lastOpened])
+            }
             for type in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
                 guard let ev = NSEvent.mouseEvent(with: type, location: p, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }

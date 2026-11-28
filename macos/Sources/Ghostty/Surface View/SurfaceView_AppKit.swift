@@ -712,6 +712,11 @@ extension Ghostty {
             // being used to transfer split focus.
             suppressLeftMouseUntilRelease = NSApp.isActive && window.isKeyWindow
 
+            // Switchboard: a link under this click opens now, as a ⌘-click would. The click
+            // does not reach the program (Claude Code opens links on a plain click), so
+            // without this a link needed a second click while a Doc next to it had the keyboard.
+            if suppressLeftMouseUntilRelease { openLinkOnFocusClick(event) }
+
             // Make ourselves the first responder
             window.makeFirstResponder(self)
 
@@ -723,6 +728,16 @@ extension Ghostty {
             // When suppressLeftMouseUntilRelease is true, mouseDown/mouseUp receive
             // the press and release but don't forward them to the terminal.
             return event
+        }
+
+        /// Opens the link under a click that only moves the keyboard to this terminal.
+        /// True when a link opened. (The QA endpoint /sb/clickcheck calls it with "focusclick".)
+        @discardableResult
+        func openLinkOnFocusClick(_ event: NSEvent) -> Bool {
+            guard let surface else { return false }
+            let pos = self.convert(event.locationInWindow, from: nil)
+            ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, Ghostty.ghosttyMods(event.modifierFlags))
+            return ghostty_surface_open_link_at_cursor(surface)
         }
 
         private func localEventKeyUp(_ event: NSEvent) -> NSEvent? {

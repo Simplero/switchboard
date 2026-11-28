@@ -221,10 +221,10 @@ untracked(){
   done
 }
 sec branch
-{ git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ -M "$base" -- "$@" 2>/dev/null; untracked "$@"; } | head -c 8000000
+{ git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ -w -M "$base" -- "$@" 2>/dev/null; untracked "$@"; } | head -c 8000000
 [ "$mode" = files ] && exit 0
 sec uncommitted
-{ git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ -M HEAD -- "$@" 2>/dev/null; untracked "$@"; } | head -c 8000000
+{ git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ -w -M HEAD -- "$@" 2>/dev/null; untracked "$@"; } | head -c 8000000
 """#
 
     /// Run `diffScript` on this Mac (slow: off the main thread).

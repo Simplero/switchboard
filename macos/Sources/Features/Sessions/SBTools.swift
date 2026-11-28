@@ -351,7 +351,7 @@ extension SessionsDocPanes {
         }
     }
 
-    /// Changes of a session (the files chip in the panel): over the whole window, with the keyboard.
+    /// Changes of a session (the files chip in the panel): in the pane on the right, with the keyboard.
     func openChanges(_ k: String) {
         let page = toolPage(.diff)
         if page.changesKey != k || tool != SBToolPage.Kind.diff.rawValue {

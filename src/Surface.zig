@@ -4723,6 +4723,19 @@ fn mouseModsWithCapture(self: *Surface, mods: input.Mods) input.Mods {
     return final;
 }
 
+/// Switchboard: open the link under the mouse as a ⌘-click would. The macOS app calls
+/// this for a click that only moves the keyboard to this terminal (it does not reach the
+/// program), so a link there opens on that first click too. True when a link opened.
+pub fn openLinkAtCursor(self: *Surface) bool {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    const pos = self.rt_surface.getCursorPos() catch return false;
+    const saved = self.mouse.mods;
+    self.mouse.mods = input.ctrlOrSuper(.{});
+    defer self.mouse.mods = saved;
+    return self.processLinks(pos) catch false;
+}
+
 /// Attempt to invoke the action of any link that is under the
 /// given position.
 ///

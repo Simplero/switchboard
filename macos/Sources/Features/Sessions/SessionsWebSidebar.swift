@@ -469,8 +469,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         case "selectTab":
             guard let id = body["id"] as? Int, let w = NSApp.window(withWindowNumber: id) else { return }
             SessionSwitchLog.because("a tab in the panel")
-            w.tabGroup?.selectedWindow = w
-            w.makeKeyAndOrderFront(nil)
+            SessionsAPI.bringForward(w)
             lastContext = ""
             pushBannerContext()
         case "newTab":

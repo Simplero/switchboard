@@ -338,6 +338,16 @@ final class SessionsAPI {
             switch req.json["do"] as? String {
             case "closeWindow": controller.closeWindow(nil)
             case "tab": SessionsAPI.gotoSessionTab(req.json["n"] as? Int ?? 1, from: controller)
+            case "miniaturize": controller.window?.miniaturize(nil)
+            case "detach": controller.window?.moveTabToNewWindow(nil)
+            case "bring":
+                guard let w = controller.window else { break }
+                let how = req.json["how"] as? String ?? ""
+                if how == "fixed" { SessionsAPI.bringForward(w); break }
+                if how.contains("demin") { w.deminiaturize(nil) }
+                w.tabGroup?.selectedWindow = w
+                w.makeKeyAndOrderFront(nil)
+                if how.contains("front") { w.orderFrontRegardless() }
             default: return (400, ["error": "unknown check"])
             }
             return (200, ["ok": true])
@@ -799,8 +809,37 @@ final class SessionsAPI {
         let tabs = controller.sessionTabWindows
         guard let target = n == 9 ? tabs.last : (n >= 1 && n <= tabs.count ? tabs[n - 1] : nil),
               target !== controller.window else { return }
-        target.tabGroup?.selectedWindow = target
-        target.makeKeyAndOrderFront(nil)
+        bringForward(target)
+    }
+
+    /// Bring a session's window forward: its tab in front, the window key. A tab that was
+    /// minimized (⌘M, or a double-click on the title bar) comes back first. Selected while
+    /// still minimized, it took the whole window down to the Dock, and no session showed.
+    static func bringForward(_ w: NSWindow) {
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        // A session that sits in a window of its own (minimized on its own, say) joins the
+        // Switchboard window, so it shows where the others are.
+        let others = allControllers().compactMap { $0 as? TerminalController }.compactMap(\.window).filter { $0 !== w }
+        if let tc = w.windowController as? TerminalController, !tc.sessionsSpare,
+           (w.tabGroup?.windows.count ?? 1) <= 1,
+           let main = others.max(by: { ($0.tabGroup?.windows.count ?? 1) < ($1.tabGroup?.windows.count ?? 1) }),
+           let group = main.tabGroup, group.windows.count > 1, !group.windows.contains(w) {
+            SessionSwitchLog.line("A session was in a window of its own\(w.isMiniaturized ? " (minimized)" : ""): it joins the Switchboard window")
+            _ = (group.windows.last ?? main).addTabbedWindowSafely(w, ordered: .above)
+        }
+        w.tabGroup?.selectedWindow = w
+        w.makeKeyAndOrderFront(nil)
+        if NSApp.isActive, !w.isVisible { w.orderFrontRegardless() }
+        // A tab that went to the Dock while it was in front can come back as the tab in
+        // front, yet stay off the screen. Look again once AppKit has settled. Only while
+        // Switchboard is the app in front: it never covers another app.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard NSApp.isActive, w.tabGroup.map({ $0.selectedWindow === w }) ?? true, !w.isVisible else { return }
+            SessionSwitchLog.line("The tab in front was not on the screen (it had been minimized): shown again")
+            w.deminiaturize(nil)
+            w.orderFrontRegardless()
+            w.makeKeyAndOrderFront(nil)
+        }
     }
 
     /// Run a close without registering Undo (the terminals end now).
@@ -840,17 +879,13 @@ final class SessionsAPI {
         if let tc = controller as? TerminalController, let n = lastActive[tc.sessionsWorkspace],
            let last = NSApp.window(withWindowNumber: n), last !== controller.window,
            (last.windowController as? TerminalController)?.sessionsWorkspace == tc.sessionsWorkspace {
-            last.tabGroup?.selectedWindow = last
-            last.makeKeyAndOrderFront(nil)
+            bringForward(last)
             // The window may already be key (you clicked the sidebar in it): give the keyboard
             // back to its terminal, not the sidebar.
             if let lc = last.windowController as? BaseTerminalController, let sv = lc.focusedSurface { lc.focusSurface(sv) }
             return
         }
-        if let window = controller.window {
-            window.tabGroup?.selectedWindow = window
-            window.makeKeyAndOrderFront(nil)
-        }
+        if let window = controller.window { bringForward(window) }
         controller.focusSurface(view)
     }
 
@@ -869,12 +904,24 @@ final class SessionsAPI {
         return moved
     }
 
+    /// For checks: the window of a terminal (minimized, shown, its tab group).
+    private func windowInfo(_ id: String) -> [String: Any] {
+        guard let w = surface(id)?.window else { return [:] }
+        let group: [NSWindow] = w.tabGroup?.windows ?? []
+        var info: [String: Any] = ["minimized": w.isMiniaturized, "visible": w.isVisible, "number": w.windowNumber]
+        info["tabs"] = group.count
+        info["in_group"] = group.contains(w)
+        info["group_selected"] = w.tabGroup?.selectedWindow?.windowNumber ?? 0
+        return info
+    }
+
     private func terminals() -> [[String: Any]] {
         SessionsAPI.terminalList().map { t in
             ["id": t.id, "tab": t.tab, "ws": t.ws, "tab_title": t.tabTitle, "title": t.title,
              "program_title": t.programTitle, "tty": t.tty, "pid": t.pid, "cwd": t.cwd,
              "focused": t.focused, "selected": t.selected, "surfaces_in_tab": t.surfacesInTab,
              "first_responder": surface(t.id).map { $0.window?.firstResponder === $0 } ?? false,
+             "win": windowInfo(t.id),
              "grid": surface(t.id).flatMap(SessionsAPI.gridSize).map { [$0.cols, $0.rows] } ?? []]
         }
     }
@@ -1000,10 +1047,7 @@ final class SessionsAPI {
     /// you used last), and it keeps the keyboard while the tab settles (see keepKeyboard).
     static func focusTerminal(_ id: String) {
         guard let view = surface(id: id), let controller = BaseTerminalController.controller(owning: view) else { return }
-        if let window = controller.window {
-            window.tabGroup?.selectedWindow = window
-            window.makeKeyAndOrderFront(nil)
-        }
+        if let window = controller.window { bringForward(window) }
         controller.focusSurface(view)
         view.window?.makeFirstResponder(view)
         keepKeyboard(id)

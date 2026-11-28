@@ -149,6 +149,12 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         webView.evaluateJavaScript("window.Sessions && Sessions.setColFolder(\(col), \(json)[0])")
     }
 
+    func setColBoard(_ col: Int, _ id: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [id]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.Sessions && Sessions.setColBoard(\(col), \(json)[0])")
+    }
+
     /// Move all to: a list that shows only one login shows every login again.
     func loginMoved(from: String, to: String) {
         guard let data = try? JSONSerialization.data(withJSONObject: [from, to]),
@@ -277,6 +283,26 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
             menu.popUp(positioning: nil, at: point, in: webView)
+        case "colBoardMenu":
+            // A column of the sidebar shows the sessions of one column of the Board (⌘B).
+            let col = body["col"] as? Int ?? 0
+            let current = body["current"] as? String ?? ""
+            menuActions = []
+            let menu = NSMenu()
+            let head = NSMenuItem(title: "Show the sessions in this Board column:", action: nil, keyEquivalent: "")
+            head.isEnabled = false
+            menu.addItem(head)
+            menu.addItem(item("Any Board column", checked: current.isEmpty) { [weak self] in self?.setColBoard(col, "") })
+            menu.addItem(.separator())
+            for c in SBBoard.shared.columns {
+                guard let id = c["id"] else { continue }
+                menu.addItem(item(c["name"] ?? "Column", checked: id == current) { [weak self] in self?.setColBoard(col, id) })
+            }
+            menu.addItem(.separator())
+            menu.addItem(item("Not on the Board", checked: current == "-") { [weak self] in self?.setColBoard(col, "-") })
+            let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
+            let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
+            menu.popUp(positioning: nil, at: point, in: webView)
         case "folderMenu":
             // Where new sessions start: your usual folders, or any folder.
             let folders = body["folders"] as? [String] ?? []
@@ -402,6 +428,10 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             if let k = body["k"] as? String, let t = (body["t"] as? NSNumber)?.doubleValue { Switchboard.shared.noteSeen(k, at: t) }
         case "sessionPane":
             SessionsDocPanes.shared.toggle(.session)
+        case "changes":
+            // The files chip in the panel: what this session changed.
+            guard let k = body["k"] as? String else { return }
+            SessionsDocPanes.shared.openChanges(k)
         case "switchLogin":
             guard let k = body["k"] as? String, let login = body["login"] as? String else { return }
             store.send(["op": "switch", "k": k, "login": login])

@@ -508,6 +508,9 @@ struct SessionsSidebarContainer<Content: View>: View {
             .overlay {
                 if panes.tool == SBToolPage.Kind.board.rawValue {
                     ToolPaneView(page: panes.toolPage(.board)) { panes.tool = nil }
+                } else if panes.tool == SBToolPage.Kind.diff.rawValue {
+                    // Changes: the whole window too, for room to read a diff.
+                    ToolPaneView(page: panes.toolPage(.diff)) { panes.tool = nil }
                 }
             }
     }

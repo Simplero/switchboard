@@ -10,11 +10,14 @@ import WebKit
 /// - In this session (⌘I): what the session in front works on: its topics, what is done and
 ///   open in each, the link to check, what was put off for later.
 ///
+/// - Changes (a click on the files chip in the panel): what the session changed, file by file,
+///   as on GitHub: a file tree, the diff of each file, search.
+///
 /// Each is one page (Pages/switchboard-board.html, switchboard-session.html) that moves into
 /// the window in front, like the sidebar. The same key again closes it.
 @MainActor
 final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    enum Kind: String { case board, session }
+    enum Kind: String { case board, session, diff }
     let kind: Kind
     let webView: WKWebView
     private var loaded = false
@@ -33,7 +36,32 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
-    var title: String { kind == .board ? "Board" : "In this session" }
+    var title: String { kind == .board ? "Board" : kind == .diff ? "Changes" : "In this session" }
+
+    /// Changes: the session it shows, and its changes once read (sent to the page when it is ready).
+    var changesKey: String?
+    private var changes: [String: Any]?
+    private var changesGen = 0
+
+    /// Read the changes of the session again and show them.
+    func loadChanges() {
+        guard let k = changesKey else { return }
+        changesGen += 1
+        let gen = changesGen
+        changes = nil
+        sendChanges(["k": k, "loading": true, "name": Switchboard.shared.entry(k)?.name ?? "Session"])
+        Task {
+            let r = await Switchboard.shared.changes(k)
+            guard gen == self.changesGen else { return }   // another session's, asked for since
+            self.changes = r
+            self.sendChanges(r)
+        }
+    }
+
+    private func sendChanges(_ r: [String: Any]) {
+        guard loaded, let d = try? JSONSerialization.data(withJSONObject: r) else { return }
+        webView.evaluateJavaScript("window.SB && SB.setChanges(\(String(decoding: d, as: UTF8.self)))")
+    }
 
     /// The sessions, the board and the session in front, for the page.
     func push() {
@@ -51,6 +79,19 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "ready":
             loaded = true
             push()
+            if kind == .diff { if let changes { sendChanges(changes) } else { loadChanges() } }
+        case "refresh":
+            if kind == .diff { loadChanges() }
+        case "editor":
+            // Open the work tree (or one file in it) in your editor: Zed unless you set another
+            // (defaults write <Switchboard> sessions.editorApp "Visual Studio Code").
+            guard let top = body["top"] as? String, !top.isEmpty else { return }
+            let file = (body["file"] as? String).map { top + "/" + $0 } ?? top
+            let app = UserDefaults.standard.string(forKey: "sessions.editorApp") ?? "Zed"
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-a", app, top] + (file == top ? [] : [file])
+            try? p.run()
         case "open":
             // Go to that session. The Board covers the window, so it steps aside.
             if kind == .board, SessionsDocPanes.shared.tool == Kind.board.rawValue { SessionsDocPanes.shared.tool = nil }
@@ -250,7 +291,7 @@ final class SBBoard {
     func columnInfo(of k: String, onBoard: Bool) -> [String: String]? {
         let id = column(of: k, onBoard: onBoard)
         guard !id.isEmpty, let c = columns.first(where: { $0["id"] == id }) else { return nil }
-        return ["n": c["name"] ?? "Column", "c": c["color"] ?? "gray"]
+        return ["n": c["name"] ?? "Column", "c": c["color"] ?? "gray", "i": id]
     }
 
     /// Put a session's card at the end of a column (nil: take it off the Board), as a drag on
@@ -310,6 +351,20 @@ extension SessionsDocPanes {
         }
     }
 
+    /// Changes of a session (the files chip in the panel): over the whole window, with the keyboard.
+    func openChanges(_ k: String) {
+        let page = toolPage(.diff)
+        if page.changesKey != k || tool != SBToolPage.Kind.diff.rawValue {
+            page.changesKey = k
+            page.loadChanges()
+        }
+        tool = SBToolPage.Kind.diff.rawValue
+        page.push()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            page.webView.window?.makeFirstResponder(page.webView)
+        }
+    }
+
     /// The sessions changed: the open tool pages get them.
     func pushTools(except: SBToolPage? = nil) {
         for p in Self.made.values where p !== except && tool == p.kind.rawValue { p.push() }
@@ -325,7 +380,7 @@ struct ToolPaneView: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text(page.title).font(.system(size: 13, weight: .semibold))
-                Text(page.kind == .board ? "⌘B" : "⌘I").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text(page.kind == .board ? "⌘B" : page.kind == .diff ? "esc" : "⌘I").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 Button(action: close) {
                     HStack(spacing: 5) {
@@ -335,7 +390,7 @@ struct ToolPaneView: View {
                     .padding(.horizontal, 9).frame(minHeight: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close (\(page.kind == .board ? "⌘B" : "⌘I"))")
+                .help("Close (\(page.kind == .board ? "⌘B" : page.kind == .diff ? "esc" : "⌘I"))")
             }
             .padding(.horizontal, 12)
             .frame(height: 44)

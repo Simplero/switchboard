@@ -49,7 +49,7 @@ button{font:inherit;color:inherit;cursor:default}
 .where .sep{color:var(--faint);flex:none}
 .chip{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;font-size:11.5px;font-weight:600;color:var(--ink2);border:1px solid var(--line2);border-radius:6px;padding:1px 7px;background:var(--surface);white-space:nowrap;height:20px}
 .chip span{overflow:hidden;text-overflow:ellipsis;min-width:0}
-.chip.md{flex:none;color:var(--muted)}
+.chip.md{flex:0 3 auto;color:var(--muted)}
 .chip.wt{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;flex:0 4 auto;max-width:340px}
 .chip.diff{flex:none;font-variant-numeric:tabular-nums}
 .chip.diff .add{color:var(--done)}
@@ -57,6 +57,17 @@ button{font:inherit;color:inherit;cursor:default}
 @media (prefers-color-scheme: dark){ .chip.diff .del{color:#FF7B72} }
 .chip.diff.none{color:var(--muted);font-weight:500}
 button.chip.srv{flex:none}
+button.chip.diff{cursor:pointer}
+button.chip.diff:hover,button.chip.pull:hover,.chip.also button:hover{border-color:var(--accent);color:var(--ink)}
+.chip.diff .ucw{color:var(--needs);font-weight:700}
+.chip.ab{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
+.chip.unc{flex:none;color:var(--needs);border-color:color-mix(in srgb,var(--needs) 55%,transparent);background:color-mix(in srgb,var(--needs) 10%,var(--surface))}
+button.chip.unc{cursor:pointer}
+button.chip.pull{flex:none;cursor:pointer}
+.chip.also{flex:0 3 auto;color:var(--muted);gap:3px}
+.chip.also b{font-weight:600;flex:none}
+.chip.also button{border:0;background:transparent;padding:0 2px;font:inherit;font-weight:650;color:var(--ink2);cursor:pointer;overflow:hidden;text-overflow:ellipsis;min-width:0;border-radius:4px}
+.chip.also button.off{color:var(--muted);font-weight:500}
 button.chip.srv:hover{border-color:var(--accent);color:var(--ink)}
 .r1 .upd{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .r1 .name{flex:0 1 auto;min-width:40px}
@@ -308,18 +319,32 @@ function placeHTML(s){
   const where = `<span class="dir where" title="Runs on ${esc(mach)}.\nFolder: ${esc(s.cwd || '~')}${s.mv ? `\nMoves to ${esc(s.mv)} when its turn is over and you are not looking at it.` : ''}">${ic(s.m ? 'server' : 'laptop',10,2.2)}<span>${esc(mach)}</span><span class="sep">›</span>${ic('folder',10,2.2)}<span>${esc(s.cwd || '~')}</span>${s.mv ? `<span class="mv">→ ${esc(s.mv)}</span>` : ''}</span>`;
   const md = s.md ? `<span class="chip md" title="The model of its last answer">${ic('spark',10,2.2)}<span>${esc(s.md)}</span></span>` : '';
   const w = s.wt;
-  let wt = '', diff = '', srv = '';
+  let wt = '', diff = '', srv = '', alsoHTML = '';
   if (w){
     const other = w.top !== s.cwd;   // it works in another work tree (a slot) than its folder
     const where2 = other ? esc(w.top.split('/').pop()) + ' · ' : '';
     wt = `<span class="chip wt" title="Work tree: ${esc(w.top)}\nBranch: ${esc(w.br)}">${ic('branch',10,2.2)}<span>${where2}${esc(w.br)}</span></span>`;
     const n = x => Number(x || 0).toLocaleString('en-US');
-    if (w.sh) diff = `<span class="chip diff none" title="The main checkout: its uncommitted changes are every session's, so they are not counted here.">shared checkout</span>`;
-    else if (!w.f) diff = `<span class="chip diff none" title="No changes against where this branch left the main branch.">no changes</span>`;
-    else diff = `<span class="chip diff" title="${n(w.f)} files changed against where this branch left the main branch, with uncommitted and new files (looked at once a minute).">${n(w.f)} ${w.f === 1 ? 'file' : 'files'} <span class="add">+${n(w.a)}</span> <span class="del">−${n(w.d)}</span></span>`;
+    const kq = esc(s.k), def = esc(w.def || 'master');
+    if (w.sh) diff = w.uc > 0
+      ? `<button class="chip diff unc" data-act="changes" data-k="${kq}" title="The main checkout: every session's changes are here. This session changed ${n(w.uc)} of the files that are not committed (with its Edit and Write tools). Click to see them.">⚠ ${n(w.uc)} uncommitted · shared checkout</button>`
+      : `<span class="chip diff none" title="The main checkout: its uncommitted changes are every session's.${w.uc === 0 ? ' This session has none of its own there.' : ''}">shared checkout</span>`;
+    else if (!w.f) diff = `<span class="chip diff none" title="No changes against where this branch left ${def}.">no changes</span>`;
+    // Not committed yet: a warning in the same button, with a sign and a word (not only a color).
+    else diff = `<button class="chip diff" data-act="changes" data-k="${kq}" title="${n(w.f)} files changed against where this branch left ${def}, with uncommitted and new files (looked at once a minute).${w.uc > 0 ? ` ${n(w.uc)} of them have changes that are not committed yet.` : ''} Click to see the changes.">${n(w.f)} ${w.f === 1 ? 'file' : 'files'} <span class="add">+${n(w.a)}</span> <span class="del">−${n(w.d)}</span>${w.uc > 0 ? ` <span class="ucw">· ⚠ ${n(w.uc)} uncommitted</span>` : ''}</button>`;
+    // How far it is from the default branch, and a button to pull it in.
+    if (w.ah || w.bh) diff += `<span class="chip ab" title="${n(w.ah)} commits on this branch that ${def} does not have. ${n(w.bh)} commits on ${def} that this branch does not have yet (as of the last fetch).">${n(w.ah)} ahead · ${n(w.bh)} behind</span>`;
+    if (w.bh > 0 && s.a !== 'shell'){
+      const say = w.ag === 'claude' && /Simplero/.test(w.top) ? '/pull-master' : 'pull master';
+      diff += `<button class="chip pull" data-send="${esc(say)}" data-k="${kq}" title="Type “${esc(say)}” into this session: it merges the newest ${def} into its branch.">⤓ Pull ${def}</button>`;
+    }
+    // Other sessions in the same work tree: their changes mix with this one's.
+    const also = w.also || [];
+    if (also.length) alsoHTML = `<span class="chip also" title="Other sessions that work in this work tree too: ${esc(also.map(o => o.n + (o.o ? '' : o.ar ? ' (archived)' : ' (not running)')).join(', '))}. Their changes and commits mix with this session's."><b>Also here:</b>${also.map(o => `<button data-open="${esc(o.k)}" class="${o.o ? '' : 'off'}">${esc(o.n)}</button>`).join(',')}</span>`;
     if (w.sv) srv = `<button class="chip srv" data-url="${esc(w.sv.u)}" title="${w.sv.up ? 'Its dev server runs' : 'Its dev server is not running; it starts when you open it (about a minute)'}: ${esc(w.sv.u)}">${ic(w.sv.up ? 'play' : 'moon',10,2.2)}<span>${esc(w.sv.l)}</span></button>`;
   }
-  return where + md + wt + diff + srv;
+  // Left to right by need: what is cut off when there is no room is at the end.
+  return where + md + wt + diff + srv + alsoHTML;
 }
 
 // The Board column of the session (⌘B), as a button: click it to move the session to another
@@ -439,6 +464,8 @@ document.addEventListener('click', async e => {
   const lnk = t.closest('[data-url]'); if (lnk){ bridge('openLink', {url: lnk.dataset.url}); return; }
   if (act === 'newtab'){ bridge('newTab'); return; }
   if (act === 'session'){ bridge('sessionPane'); return; }
+  if (act === 'changes'){ bridge('changes', {k: t.closest('[data-act]').dataset.k}); return; }
+  const go = t.closest('[data-open]'); if (go){ bridge('open', {k: go.dataset.open, via: 'the panel (Also here)'}); return; }
   if ((act === 'done' || act === 'close') && !armed(t.closest('[data-act]').dataset.k)) return;
   if (act === 'done'){ bridge('op', {o: {op: 'done', k: t.closest('[data-act]').dataset.k}}); return; }
   if (act === 'close'){ bridge('op', {o: {op: 'close', k: t.closest('[data-act]').dataset.k}}); return; }

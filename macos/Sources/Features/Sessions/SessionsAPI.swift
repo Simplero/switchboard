@@ -173,7 +173,9 @@ final class SessionsAPI {
                     }
                     if req.method == "POST", req.path == "/sb/tool", req.headers["x-token"] == self.token {
                         // For checks: ⌘B / ⌘I ({"kind": "board"|"session"}), as the keys do; {} closes it.
-                        if let k = (req.json["kind"] as? String).flatMap(SBToolPage.Kind.init(rawValue:)) { SessionsDocPanes.shared.toggle(k) }
+                        // {"kind": "diff", "k": "<session key>"}: Changes of that session, as a click on its files chip.
+                        if req.json["kind"] as? String == "diff", let key = req.json["k"] as? String { SessionsDocPanes.shared.openChanges(key) }
+                        else if let k = (req.json["kind"] as? String).flatMap(SBToolPage.Kind.init(rawValue:)) { SessionsDocPanes.shared.toggle(k) }
                         else { SessionsDocPanes.shared.tool = nil }
                         self.respond(conn, status: 200, body: ["tool": SessionsDocPanes.shared.tool ?? ""])
                         return

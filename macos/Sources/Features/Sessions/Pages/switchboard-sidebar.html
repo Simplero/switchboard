@@ -192,6 +192,12 @@ body.dragging-pins,body.dragging-pins *{cursor:grabbing!important}
 .fchip[aria-pressed=true]{background:var(--sel);color:var(--sel-ink);font-weight:600}
 [data-w].fchip{background:transparent;border:1px solid var(--line2)}
 [data-w].fchip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+/* Priority and Uncommitted: on/off filters that go with the others. */
+.tchip{border:1px dashed var(--line2);border-radius:6px;padding:2px 8px;font-size:11.5px;background:transparent;color:var(--muted);display:inline-flex;align-items:center;gap:4px}
+.tchip[aria-pressed=true]{border-style:solid;border-color:var(--ink);color:var(--ink);font-weight:650}
+.tchip[aria-pressed=true]::before{content:"✓"}
+.item.sel .ucb{color:inherit;border-color:currentColor}
+.ucb{flex:none;font-size:10.5px;font-weight:700;color:var(--needs);border:1px solid color-mix(in srgb,var(--needs) 55%,transparent);border-radius:4px;padding:0 4px;line-height:14px;margin-left:4px}
 .list{flex:1;min-height:0;overflow-y:auto;padding:2px 6px 24px}
 .group{display:flex;align-items:center;gap:6px;padding:12px 8px 4px;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .group .n{color:var(--faint);font-weight:600}
@@ -357,6 +363,7 @@ const ICON = {
   find:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   bolt:'<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
   clip:'<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
+  board:'<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>',
 };
 const ic = (n, s=14, w=2.1, cls='') => `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -491,6 +498,8 @@ window.Sessions = {
   // The folder menu (native) picked a folder for new sessions.
   // A column's folder filter, from its menu ("" = all folders).
   setColFolder(ci, p){ const c = colState[ci]; if (!c) return; if (p) c.dir = p; else delete c.dir; store.set('col' + ci, c); render(); },
+  // A column's Board column filter, from its menu ("" = any column, "-" = not on the Board).
+  setColBoard(ci, id){ const c = colState[ci]; if (!c) return; if (id) c.bcol = id; else delete c.bcol; store.set('col' + ci, c); render(); },
   setFolder(p){ if (p){ newCwd = p; if (!nfMachine()) bridge('newFolder', {cwd: p}); render(); if (nf.open) nfStatus(); } },
   // Files dropped on the page (the app knows their paths; the page only their names).
   droppedFiles(paths){ $('#newform').classList.remove('drop'); if (nf.open) addFiles(paths); },
@@ -747,10 +756,15 @@ function cmp(c){
   return first((a,b) => rank(a) - rank(b) || (rank(a) === 0 ? since(a) - since(b) : (b.la||0) - (a.la||0)));
 }
 
+// Priority, Uncommitted and Board column: they narrow every list of the column (Running, Not
+// running, Archive, Anywhere), together with the other filters.
+const extraOk = (c, s) => (!c.pri || s.pri) && (!c.unc || s.uc > 0)
+  && (!c.bcol || (c.bcol === '-' ? !s.bk : !!s.bk && s.bk.i === c.bcol));
+
 function rowsFor(ci){
   ensureOrders();
   const c = colState[ci];
-  const all = data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s));
+  const all = data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s));
   const whereOk = s => c.where === 'any' || (c.where === 'here' ? (s.o && s.be === 'ghostty') : c.where === 'cmux' ? (s.o && s.be !== 'ghostty') : !s.o);
   // (The Parked chip is gone: parked sessions are under Not running.)
   if (c.filter === 'parked'){ c.filter = 'all'; c.where = 'off'; }
@@ -813,6 +827,11 @@ function parkedHTML(s){
     </span></div>`;
 }
 
+// Changes it did not commit yet, in its work tree: a warning sign and the count.
+function ucHTML(s){
+  return s.uc > 0 ? `<span class="ucb" title="${s.uc} ${s.uc === 1 ? 'file' : 'files'} with changes that are not committed yet, in the work tree of this session. Open it and click the files chip above its terminal to see them.">⚠ ${s.uc}</span>` : '';
+}
+
 // The session's Board column (⌘B): a dot in the column's color and the column's name.
 function bkHTML(s){
   const b = s.bk;
@@ -834,7 +853,7 @@ function itemHTML(s, ci){
     const app = s.be === 'claude-app';
     return `<div class="old" data-k="${esc(s.k)}" title="${s.ar ? 'In the Archive. Click to resume it here (it leaves the Archive).' : app ? 'From the Claude app, not running. Click to resume it here.' : s.pk ? 'Parked: its work is on a parked/… branch. Click to resume it here.' : 'Not running. It stays here until you archive it. Click to resume it here.'}">
       <span style="color:var(--faint)">${ic(L[0],11,2)}</span>
-      <span class="nm">${esc(s.n)}</span>${bkHTML(s)}${app ? '<span class="tag">Claude app</span>' : ''}<span class="tt">${esc(s.t || s.ns || (app ? s.lm : '') || '')}</span>
+      <span class="nm">${esc(s.n)}</span>${ucHTML(s)}${bkHTML(s)}${app ? '<span class="tag">Claude app</span>' : ''}<span class="tt">${esc(s.t || s.ns || (app ? s.lm : '') || '')}</span>
       <span class="age">${ago(s.ca || s.la)}</span></div>`;
   }
   const st = stateOf(s), fresh = isNewAnswer(s);
@@ -848,7 +867,7 @@ function itemHTML(s, ci){
   return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}" data-k="${esc(s.k)}">
     <span class="ico" title="${esc(tip)}" style="color:${sel ? 'var(--sel-ink)' : `var(${L[3]})`}">${ic(L[0], 14, 2.2, st==='working'?'spin':'')}</span>
     <span class="body">
-      <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${bkHTML(s)}
+      <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${ucHTML(s)}${bkHTML(s)}
         <span class="age">${ago(s.la)}</span>
       </span>
       <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>
@@ -902,10 +921,15 @@ function colFolders(){
 }
 
 function colControls(ci){
-  const c = colState[ci], count = f => data.s.filter(s => s.o && !isPin(s) && inDir(c, s) && loginOk(s) && f(s)).length;
+  const c = colState[ci], count = f => data.s.filter(s => s.o && !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s) && f(s)).length;
+  // Counts for Priority and Uncommitted: the sessions of the list you look at, without that filter.
+  const inWhere = s => c.where === 'any' ? true : c.where === 'here' ? ((s.o && s.be === 'ghostty') || s.el) : c.where === 'off' ? (!s.o && !s.el && !s.ar) : (!s.o && !s.el && s.ar);
+  const tcount = (key, f) => data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s) && inWhere(s) && extraOk({...c, [key]: false}, s) && f(s)).length;
+  const bcols = (data.boardCols || []);
+  const bcolName = c.bcol === '-' ? 'Not on the Board' : (bcols.find(x => x.i === c.bcol) || {}).n || (c.bcol ? 'Board column' : 'Any Board column');
   const fchip = (v, label, n, tip) => `<button class="fchip" data-f="${v}" aria-pressed="${c.filter===v}"${tip ? ` title="${tip}"` : ''}>${label} ${n}</button>`;
   const pills = (key, opts) => `<span class="seg">${opts.map(([v,l]) => `<button data-${key}="${v}" aria-pressed="${c[key]===v}">${l}</button>`).join('')}</span>`;
-  const wcount = w => data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s)).filter(s => w === 'here' ? ((s.o && s.be === 'ghostty') || s.el) : w === 'cmux' ? (s.o && s.be !== 'ghostty') : w === 'off' ? (!s.o && !s.el && !s.ar) : w === 'archive' ? (!s.o && !s.el && s.ar) : true).length;
+  const wcount = w => data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s)).filter(s => w === 'here' ? ((s.o && s.be === 'ghostty') || s.el) : w === 'cmux' ? (s.o && s.be !== 'ghostty') : w === 'off' ? (!s.o && !s.el && !s.ar) : w === 'archive' ? (!s.o && !s.el && s.ar) : true).length;
   const wchip = (v, label) => `<button class="fchip" data-w="${v}" aria-pressed="${c.where===v}">${label} ${v === 'any' ? '' : wcount(v)}</button>`;
   // Not running and Archive list closed sessions, newest first: the state, group and sort
   // controls are for running sessions, so they are not shown there.
@@ -914,6 +938,7 @@ function colControls(ci){
     <div class="chips" title="Where it runs">${wchip('here','Running')}${wchip('off','Not running')}${wchip('archive','Archive')}${wchip('any','Anywhere')}</div>
     ${stopped ? '' : `<div class="chips">${fchip('needs','Needs you',count(wantsYou),'The agent asks you something, or has a new answer you have not looked at yet')}${fchip('working','Busy',count(s=>stateOf(s)==='working'))}${fchip('done','Finished',count(isFinished),'The agent finished what you asked: Done, Answered, or marked as handled')}${fchip('all','All',count(()=>true))}</div>
     <div class="row" title="Group">${pills('group',[['none','Flat'],['class','Class'],['login','Login'],['folder','Dir']])}</div>`}
+    <div class="chips"><button class="tchip" data-tf="pri" aria-pressed="${!!c.pri}" title="Only priority sessions: marked as priority, or in a priority column of the Board">★ Priority ${tcount('pri', s => s.pri)}</button><button class="tchip" data-tf="unc" aria-pressed="${!!c.unc}" title="Only sessions that left changes that are not committed in their work tree (in the shared checkout: files they changed themselves)">⚠ Uncommitted ${tcount('unc', s => s.uc > 0)}</button><button class="colfolder${c.bcol ? ' on' : ''}" data-colboard="${ci}" title="${c.bcol ? 'Only sessions in ' + esc(bcolName) + '. Click to pick another Board column or all of them.' : 'Only sessions in one column of the Board (⌘B): click to pick it.'}">${ic('board',10,2.2)}<span>${esc(bcolName)}</span>${ic('chev',8,2.6)}</button></div>
     <div class="row"><button class="colfolder${c.dir ? ' on' : ''}" data-colfolder="${ci}" title="${c.dir ? 'Only sessions in ' + esc(c.dir) + '. Click to pick another folder or all of them.' : 'Only sessions in one folder: click to pick it.'}">${ic('folder',10,2.2)}<span>${esc(c.dir || 'All folders')}</span>${ic('chev',8,2.6)}</button></div>
     ${stopped ? '' : `<div class="row" title="Sort. Manual: drag rows to put them in your order.">${pills('sort',[['needs','Needs'],['visited','Visited'],['active','Active'],['manual','Manual'],['name','A–Z']])}</div>`}
   </div>`;
@@ -1431,6 +1456,12 @@ document.addEventListener('click', e => {
   if (t.closest('[data-newq]')){ newFromQuery(); return; }
   const sb = t.closest('[data-sub]');
   if (sb){ loginFilter = loginFilter === sb.dataset.sub ? null : sb.dataset.sub; store.set('loginFilter', loginFilter); render(); return; }
+  const cb = t.closest('[data-colboard]');
+  if (cb){
+    const ci = +cb.dataset.colboard, r = cb.getBoundingClientRect();
+    bridge('colBoardMenu', {col: ci, current: colState[ci].bcol || '', x: r.left, y: r.bottom + 4});
+    return;
+  }
   const cf = t.closest('[data-colfolder]');
   if (cf){
     const ci = +cf.dataset.colfolder, r = cf.getBoundingClientRect();
@@ -1448,6 +1479,8 @@ document.addEventListener('click', e => {
   if (col){
     const c = colState[+col.dataset.col];
     const f = t.closest('[data-f]'), g = t.closest('[data-group]'), so = t.closest('[data-sort]'), w = t.closest('[data-w]');
+    const tf = t.closest('[data-tf]');
+    if (tf){ c[tf.dataset.tf] = !c[tf.dataset.tf]; if (!c[tf.dataset.tf]) delete c[tf.dataset.tf]; store.set('col' + col.dataset.col, c); render(); return; }
     if (f || g || so || w){
       if (f) c.filter = f.dataset.f; if (g) c.group = g.dataset.group; if (so) c.sort = so.dataset.sort; if (w) c.where = w.dataset.w;
       store.set('col' + col.dataset.col, c); render(); return;

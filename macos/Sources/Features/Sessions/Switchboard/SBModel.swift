@@ -183,6 +183,9 @@ struct SBEntry: Codable {
     /// The last /rename name Switchboard saw in the Claude conversation. A different one
     /// is a new /rename: it names the session, also over a name given in Switchboard.
     var rename_seen: String?
+    /// The work tree it last worked in (its slot, or the folder its conversation was in): its
+    /// changes are looked at there also while it does not run.
+    var wt_folder: String?
 
     /// The end of the terminal, for the summary. Not saved.
     var tail: String? = nil
@@ -192,7 +195,7 @@ struct SBEntry: Codable {
              closed_at, closed_reason, opening_at, workspace_id, surface_id, pid, last_seen, resume_cmd, backend,
              screen, working_line, last_message, last_message_at, last_activity, artifacts, summary, summary_key,
              split, state, parked, archived, archived_at, ack_key, was, closing, tab_title, shared_ws,
-             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen
+             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen, wt_folder
     }
 
     init(key: String, agent: String?) {

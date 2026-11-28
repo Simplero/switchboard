@@ -202,6 +202,12 @@ enum SBMachines {
         return out
     }
 
+    /// The changes in a work tree there, for Changes (SBWorktree.diffScript, sent with the command).
+    static func diff(_ m: Machine, _ args: [String]) async -> String? {
+        let r = await run(m, "bash -s -- " + args.map(shq).joined(separator: " "), input: Data(SBWorktree.diffScript.utf8), timeout: 60)
+        return r.status == 0 ? r.out : nil
+    }
+
     /// Write a file there (a path relative to its home, or absolute).
     static func put(_ m: Machine, _ data: Data, to path: String) async -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
@@ -391,7 +397,7 @@ echo "WT=$wt"; echo "BRANCH=$b"
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 15
+    static let helperVersion = 16
 
     static let helper = #"""
 #!/usr/bin/env bash

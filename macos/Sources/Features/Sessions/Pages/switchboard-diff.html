@@ -1,0 +1,570 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Changes</title>
+<link rel="stylesheet" href="switchboard-tools.css">
+<script src="switchboard-highlight.min.js"></script>
+<style>
+:root{
+  --add-bg:#E6F6EA; --add-num:#CDEED6; --add-x:#A8E0B6; --add-ink:#1A7F37;
+  --del-bg:#FDECEA; --del-num:#F8D5D1; --del-x:#F2B3AC; --del-ink:#C8362E;
+  --hunk-bg:#EEF2FB; --hit:#FFE58A; --hit-cur:#FFB938;
+  --k1:#CF222E; --k2:#0A3069; --k3:#8250DF; --k4:#6E7781; --k5:#0550AE; --k6:#953800; --k7:#116329;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --add-bg:#1B2E22; --add-num:#22402D; --add-x:#2E6B41; --add-ink:#5BC98E;
+    --del-bg:#341D1D; --del-num:#4A2525; --del-x:#7D3530; --del-ink:#FF7B72;
+    --hunk-bg:#1D2436; --hit:#6B5A12; --hit-cur:#B07A12;
+    --k1:#FF7B72; --k2:#A5D6FF; --k3:#D2A8FF; --k4:#8B949E; --k5:#79C0FF; --k6:#FFA657; --k7:#7EE787;
+  }
+}
+html,body{margin:0;height:100%;overflow:hidden}
+body{display:flex;flex-direction:column}
+.mono{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+button{cursor:pointer}
+.top{flex:none;display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap;background:var(--surface)}
+.top .nm{font-size:15px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:6px;background:var(--sunk);font-size:12.5px;font-weight:600;color:var(--ink2);white-space:nowrap}
+.pill .add{color:var(--add-ink)} .pill .del{color:var(--del-ink)}
+.pill.warn{background:var(--needs-soft);color:var(--needs)}
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:7px;overflow:hidden}
+.seg button{border:0;background:transparent;height:26px;padding:0 10px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.btn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border:1px solid var(--line2);border-radius:7px;background:var(--surface);font-size:12.5px;font-weight:600;color:var(--ink2);white-space:nowrap}
+.btn:hover{border-color:var(--accent);color:var(--ink)}
+.btn:disabled{opacity:.5;cursor:default}
+.right{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.search{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line2);border-radius:7px;background:var(--bg);height:28px;padding:0 4px 0 8px}
+.search:focus-within{border-color:var(--accent)}
+.search input{border:0;outline:0;background:transparent;width:200px;font-size:13px;color:var(--ink)}
+.search .n{font-size:11.5px;color:var(--muted);white-space:nowrap;min-width:44px;text-align:right}
+.search button{border:0;background:transparent;color:var(--muted);height:22px;width:22px;border-radius:5px;padding:0}
+.search button:hover{background:var(--sunk);color:var(--ink)}
+kbd{font:600 10.5px -apple-system,system-ui;color:var(--faint);border:1px solid var(--line2);border-radius:4px;padding:0 4px}
+.commits{flex:none;border-bottom:1px solid var(--line);background:var(--surface);padding:0 14px}
+.commits summary{cursor:pointer;font-size:12.5px;font-weight:650;color:var(--muted);padding:6px 0;list-style:none}
+.commits summary::-webkit-details-marker{display:none}
+.commits summary::before{content:"▸ ";color:var(--faint)}
+.commits[open] summary::before{content:"▾ "}
+.commits ol{margin:0 0 8px;padding:0;list-style:none;max-height:180px;overflow:auto}
+.commits li{display:flex;gap:10px;font-size:12.5px;padding:2px 0;min-width:0}
+.commits li code{color:var(--muted);flex:none}
+.commits li span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.commits li small{color:var(--faint);flex:none}
+.main{flex:1;min-height:0;display:flex}
+.tree{flex:none;width:300px;border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--surface)}
+.tree .filter{padding:8px;border-bottom:1px solid var(--line)}
+.tree .filter input{width:100%;height:28px;border:1px solid var(--line2);border-radius:7px;background:var(--bg);padding:0 8px;font-size:13px;color:var(--ink);outline:0}
+.tree .filter input:focus{border-color:var(--accent)}
+.tree .list{flex:1;overflow:auto;padding:4px 0 20px}
+/* A long folder keeps its end (the part that tells folders apart). */
+.dir{padding:3px 10px;font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.fi{display:flex;align-items:center;gap:6px;padding:3px 10px;font-size:12.5px;cursor:pointer;min-width:0;border-left:3px solid transparent}
+.fi:hover{background:var(--sunk)}
+.fi[aria-current="true"]{background:var(--accent-soft);border-left-color:var(--accent)}
+.fi .p{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fi.viewed .p{color:var(--faint)}
+.fi .c{font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fi .c .add{color:var(--add-ink)} .fi .c .del{color:var(--del-ink)}
+.fi .hits{font-size:10.5px;font-weight:700;background:var(--hit);color:var(--ink);border-radius:8px;padding:0 6px}
+.st{flex:none;width:16px;height:16px;border-radius:4px;font:700 10px/16px -apple-system,system-ui;text-align:center;color:#fff}
+.st.A{background:var(--add-ink)} .st.D{background:var(--del-ink)} .st.M{background:var(--c-yellow)} .st.R{background:var(--c-violet)}
+.unc{flex:none;font-size:10px;font-weight:700;color:var(--needs);border:1px solid currentColor;border-radius:4px;padding:0 3px;line-height:13px}
+.diffs{flex:1;min-width:0;overflow:auto;padding:12px 14px 60vh}
+.file{border:1px solid var(--line);border-radius:8px;margin-bottom:12px;background:var(--surface)}
+.fh{position:sticky;top:-12px;z-index:2;display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface);border-bottom:1px solid var(--line);border-radius:8px 8px 0 0;min-width:0}
+.file.closed .fh{border-bottom:0;border-radius:8px}
+.fh .tog{border:0;background:transparent;color:var(--muted);width:20px;height:20px;padding:0;font-size:11px}
+.fh .path{flex:1;min-width:0;font:600 12.5px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.fh .path bdi{direction:ltr}
+.fh .path .d{color:var(--muted);font-weight:500}
+.fh .tag{font-size:11px;font-weight:650;color:var(--muted);background:var(--sunk);border-radius:4px;padding:0 6px;white-space:nowrap}
+.fh .tag.unc2{color:var(--needs);background:var(--needs-soft)}
+.fh .c{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fh .c .add{color:var(--add-ink)} .fh .c .del{color:var(--del-ink)}
+.fh label{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer}
+.fh .ed{height:22px;font-size:11.5px;padding:0 7px}
+.body{overflow-x:auto}
+.more{padding:14px;text-align:center}
+.note{padding:12px 14px;font-size:12.5px;color:var(--muted)}
+table.code{border-collapse:collapse;width:100%;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:4}
+table.code td{padding:0;vertical-align:top}
+td.n{width:1%;min-width:44px;padding:0 8px!important;text-align:right;color:var(--faint);user-select:none;white-space:nowrap}
+td.s{width:16px;text-align:center;user-select:none;color:var(--muted)}
+td.t{white-space:pre;padding-right:16px!important}
+tr.a td{background:var(--add-bg)} tr.a td.n{background:var(--add-num)} tr.a td.s{color:var(--add-ink);font-weight:700}
+tr.d td{background:var(--del-bg)} tr.d td.n{background:var(--del-num)} tr.d td.s{color:var(--del-ink);font-weight:700}
+tr.h td{background:var(--hunk-bg);color:var(--muted);padding:3px 0!important}
+tr.h td.t{font-style:italic}
+tr.a .x{background:var(--add-x);border-radius:2px} tr.d .x{background:var(--del-x);border-radius:2px}
+mark.hit{background:var(--hit);color:inherit;border-radius:2px}
+mark.hit.cur{background:var(--hit-cur);outline:2px solid var(--hit-cur)}
+.empty{margin:60px auto;max-width:520px;text-align:center;color:var(--muted);font-size:14px;line-height:1.5}
+.empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:6px}
+.warnbar{flex:none;padding:6px 14px;font-size:12.5px;background:var(--needs-soft);color:var(--needs);border-bottom:1px solid var(--line)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{display:inline-block;animation:spin 1s linear infinite}
+/* Syntax colors (GitHub's look). */
+.hljs-keyword,.hljs-meta .hljs-keyword,.hljs-template-tag,.hljs-template-variable,.hljs-type,.hljs-variable.language_{color:var(--k1)}
+.hljs-title,.hljs-title.class_,.hljs-title.function_{color:var(--k3)}
+.hljs-attr,.hljs-attribute,.hljs-literal,.hljs-meta,.hljs-number,.hljs-operator,.hljs-variable,.hljs-selector-attr,.hljs-selector-class,.hljs-selector-id{color:var(--k5)}
+.hljs-regexp,.hljs-string,.hljs-meta .hljs-string{color:var(--k2)}
+.hljs-built_in,.hljs-symbol{color:var(--k6)}
+.hljs-comment,.hljs-code,.hljs-formula{color:var(--k4)}
+.hljs-name,.hljs-quote,.hljs-selector-tag,.hljs-selector-pseudo{color:var(--k7)}
+</style></head>
+<body>
+<div class="top" id="top"></div>
+<div id="warn"></div>
+<details class="commits" id="commits" hidden></details>
+<div class="main">
+  <div class="tree"><div class="filter"><input id="filter" placeholder="Filter files" autocomplete="off" spellcheck="false"></div><div class="list" id="tree"></div></div>
+  <div class="diffs" id="diffs"></div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bridge = (type, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({type, ...d}) } catch (e) {} };
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const num = x => Number(x || 0).toLocaleString('en-US');
+const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 3600 ? Math.round(s / 60) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd'; };
+
+let C = null;            // the changes as Switchboard sent them
+let scope = store.get('diffScope', 'all');   // 'all' or 'unc'
+let files = [];          // parsed files of the patch shown
+let viewed = {};         // path → hash of its diff, for this session
+let current = -1;        // the file at the top of the diff view
+let q = '', hits = [], hitAt = -1;
+const rendered = new Set();
+const opened = new Set();     // big files you opened
+let io = null;
+
+window.SB = {
+  setData(){},
+  setChanges(c){
+    const same = C && c && C.k === c.k;
+    C = c;
+    if (!same){ q = ''; $('#filter').value = ''; viewed = store.get('viewed:' + c.k, {}); opened.clear(); }
+    build();
+  }
+};
+
+// ---------- the patch ----------
+function unq(p){ p = p.trim(); if (p.startsWith('"') && p.endsWith('"')) { try { p = JSON.parse(p); } catch {} } return p; }
+function parse(patch){
+  const out = [];
+  if (!patch) return out;
+  const parts = patch.split(/^diff --git /m);
+  for (const part of parts){
+    if (!part.trim()) continue;
+    const lines = part.split('\n');
+    const f = {path: '', old: '', kind: 'M', bin: false, hunks: [], add: 0, del: 0, raw: part};
+    let i = 1;
+    for (; i < lines.length && !lines[i].startsWith('@@'); i++){
+      const l = lines[i];
+      if (l.startsWith('new file mode')) f.kind = 'A';
+      else if (l.startsWith('deleted file mode')) f.kind = 'D';
+      else if (l.startsWith('rename from ')) { f.kind = 'R'; f.old = unq(l.slice(12)); }
+      else if (l.startsWith('rename to ')) f.path = unq(l.slice(10));
+      else if (l.startsWith('Binary files')) f.bin = true;
+      else if (l.startsWith('--- ')) { const p = unq(l.slice(4)); if (p !== '/dev/null') f.old = f.old || p.replace(/^a\//, ''); }
+      else if (l.startsWith('+++ ')) { const p = unq(l.slice(4)); if (p !== '/dev/null') f.path = p.replace(/^b\//, ''); else f.kind = 'D'; }
+    }
+    if (!f.path){
+      // "a/x b/x" on the first line (a binary file, or a mode change only).
+      const m = lines[0].match(/^"?a\/(.*?)"? "?b\/(.*?)"?$/);
+      f.path = m ? m[2] : (f.old || lines[0]);
+    }
+    if (f.kind === 'D' && !f.path) f.path = f.old;
+    let h = null, o = 0, n = 0;
+    for (; i < lines.length; i++){
+      const l = lines[i];
+      if (l.startsWith('@@')){
+        const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+        o = m ? +m[1] : 0; n = m ? +m[2] : 0;
+        h = {head: l, ctx: m ? m[3].trim() : '', lines: []};
+        f.hunks.push(h);
+        continue;
+      }
+      if (!h) continue;
+      const c = l[0];
+      if (c === '+'){ h.lines.push(['a', null, n++, l.slice(1)]); f.add++; }
+      else if (c === '-'){ h.lines.push(['d', o++, null, l.slice(1)]); f.del++; }
+      else if (c === ' '){ h.lines.push(['c', o++, n++, l.slice(1)]); }
+      else if (c === '\\'){ /* No newline at end of file */ }
+      else if (l === '' && i === lines.length - 1) {}
+    }
+    f.size = f.hunks.reduce((s, h) => s + h.lines.length, 0);
+    out.push(f);
+  }
+  return out;
+}
+function hash(s){ let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return h; }
+const LOCKS = /(^|\/)(yarn\.lock|package-lock\.json|Gemfile\.lock|pnpm-lock\.yaml|Podfile\.lock|Package\.resolved)$|\.min\.(js|css)$|\.map$/;
+
+const LANG = {rb:'ruby', rake:'ruby', gemspec:'ruby', ru:'ruby', erb:'xml', js:'javascript', mjs:'javascript', cjs:'javascript', jsx:'javascript',
+  ts:'typescript', tsx:'typescript', swift:'swift', py:'python', css:'css', scss:'scss', less:'less', json:'json', yml:'yaml', yaml:'yaml',
+  md:'markdown', sh:'bash', bash:'bash', zsh:'bash', sql:'sql', html:'xml', xml:'xml', svg:'xml', go:'go', rs:'rust', java:'java', kt:'kotlin',
+  c:'c', h:'c', cpp:'cpp', m:'objectivec', mm:'objectivec', php:'php', lua:'lua', ini:'ini', toml:'ini', graphql:'graphql', coffee:'javascript'};
+function langOf(p){
+  const base = p.split('/').pop();
+  if (/^(Gemfile|Rakefile|Guardfile|Brewfile)$/.test(base)) return 'ruby';
+  if (base === 'Makefile') return 'makefile';
+  const ext = (base.match(/\.([^.]+)$/) || [])[1];
+  const l = ext && LANG[ext.toLowerCase()];
+  return l && window.hljs && hljs.getLanguage(l) ? l : null;
+}
+function hl(text, lang){
+  if (!lang) return esc(text);
+  try { return hljs.highlight(text, {language: lang, ignoreIllegals: true}).value; } catch { return esc(text); }
+}
+
+// ---------- build ----------
+function patchShown(){
+  if (!C || C.loading || C.error) return '';
+  return scope === 'unc' && C.uncommitted != null ? C.uncommitted : C.branch;
+}
+function uncSet(){ return new Map((C && C.status || []).map(([xy, p]) => [p, xy])); }
+
+function build(){
+  renderTop();
+  rendered.clear();
+  if (io) io.disconnect();
+  files = parse(patchShown());
+  const u = uncSet();
+  for (const f of files){ f.unc = u.get(f.path) || null; f.h = hash(f.raw); }
+  current = -1; hits = []; hitAt = -1;
+  renderCommits();
+  renderTree();
+  renderDiffs();
+  if (q) runSearch(false);
+}
+
+function renderTop(){
+  const t = $('#top');
+  if (!C){ t.innerHTML = ''; return; }
+  const i = C.info || {};
+  const where = C.machine ? `<span class="pill" title="Runs on ${esc(C.machine)}">on ${esc(C.machine)}</span>` : '';
+  const br = i.branch ? `<span class="pill" title="Branch">⎇ ${esc(i.branch)}</span>` : '';
+  const def = i.def || 'main';
+  const ab = (i.ahead || i.behind)
+    ? `<span class="pill" title="Commits on this branch that ${esc(def)} does not have, and commits on ${esc(def)} this branch does not have yet (as of the last fetch)">${num(i.ahead)} ${i.ahead === 1 ? 'commit' : 'commits'} ahead · ${num(i.behind)} behind ${esc(def)}</span>` : '';
+  const pull = i.behind > 0 && C.k ? `<button class="btn" data-act="pull" title="Type “${pullText()}” into this session: it merges the newest ${esc(def)} into its branch">⤓ Pull ${esc(def)}</button>` : '';
+  const seg = C.scope === 'branch' && !C.loading && !C.error
+    ? `<span class="seg" title="All changes: everything this branch changed against ${esc(def)}. Uncommitted: only what is not committed yet."><button data-scope="all" aria-pressed="${scope === 'all'}">All changes</button><button data-scope="unc" aria-pressed="${scope === 'unc'}">Uncommitted</button></span>` : '';
+  const gh = ghURL();
+  t.innerHTML = `<span class="nm" title="${esc(i.top || '')}">${esc(C.name || '')}</span>${where}${br}<span id="stat"></span>${ab}${pull}${seg}
+    <span class="right"><span class="search"><input id="q" placeholder="Search the changes" autocomplete="off" spellcheck="false" value="${esc(q)}"><span class="n" id="qn"></span><button data-act="prev" title="Previous (⇧↩)">↑</button><button data-act="next" title="Next (↩)">↓</button></span>
+    ${C.loading ? `<span class="pill"><span class="spin">◌</span> Reading…</span>` : `<button class="btn" data-act="refresh" title="Read the changes again">↻ Refresh</button>`}
+    ${!C.machine && i.top ? `<button class="btn" data-act="editor" title="Open the work tree in ${esc(C.editor || 'Zed')}">Open in ${esc(C.editor || 'Zed')}</button>` : ''}
+    ${gh ? `<button class="btn" data-act="github" title="${esc(gh)}">GitHub</button>` : ''}</span>`;
+  const w = $('#warn');
+  w.innerHTML = C.truncated ? `<div class="warnbar">The changes are very large: Switchboard shows the first 8 MB of them.</div>`
+    : C.scope === 'session' ? `<div class="warnbar">This session works in the shared checkout ${esc(tilde(i.top))}. You see the uncommitted changes of the files it changed itself. Another session may have changed the same files too.</div>` : '';
+}
+// Claude in a Simplero checkout has the pull-master skill; any other agent gets the words.
+const tilde = p => String(p || '').replace(/^\/(Users|home)\/[^/]+/, '~');
+function pullText(){ return C && C.agent === 'claude' && /Simplero/.test((C.info && C.info.top) || '') ? '/pull-master' : 'pull master'; }
+function ghURL(){
+  const i = (C && C.info) || {};
+  if (i.pushed !== '1' || !i.branch || i.branch === i.def) return '';
+  const m = String(i.remote || '').match(/github\.com[:/](.+?)(\.git)?$/);
+  return m ? `https://github.com/${m[1]}/compare/${encodeURIComponent(i.def || 'main')}...${encodeURIComponent(i.branch)}` : '';
+}
+function renderStat(){
+  const s = $('#stat'); if (!s) return;
+  const a = files.reduce((x, f) => x + f.add, 0), d = files.reduce((x, f) => x + f.del, 0);
+  const nu = files.filter(f => f.unc).length;
+  s.innerHTML = files.length ? `<span class="pill">${num(files.length)} ${files.length === 1 ? 'file' : 'files'} <span class="add">+${num(a)}</span> <span class="del">−${num(d)}</span></span>`
+    + (nu && scope === 'all' && C.scope === 'branch' ? ` <span class="pill warn" title="Files with changes that are not committed yet">⚠ ${num(nu)} uncommitted</span>` : '') : '';
+}
+
+function renderCommits(){
+  const el = $('#commits');
+  const cs = (C && C.commits) || [];
+  if (!cs.length || scope === 'unc'){ el.hidden = true; el.innerHTML = ''; return; }
+  const wasOpen = el.open;
+  el.hidden = false;
+  el.innerHTML = `<summary>${cs.length} ${cs.length === 1 ? 'commit' : 'commits'} on this branch</summary><ol>${cs.map(c => `<li><code>${esc(c[0])}</code><span title="${esc(c[3])}">${esc(c[3])}</span><small>${esc(c[2])} · ${ago(+c[1])} ago</small></li>`).join('')}</ol>`;
+  el.open = wasOpen;
+}
+
+function visibleFiles(){
+  const f = $('#filter').value.trim().toLowerCase();
+  return files.map((x, i) => i).filter(i => (!f || files[i].path.toLowerCase().includes(f)) && (!q || hitsIn(i) > 0));
+}
+function hitsIn(i){ return hits.filter(h => h[0] === i).length; }
+
+function renderTree(){
+  renderStat();
+  const el = $('#tree');
+  const vis = visibleFiles();
+  if (!files.length){ el.innerHTML = ''; return; }
+  if (!vis.length){ el.innerHTML = `<div class="note">${q ? `No file has “${esc(q)}” in its changes.` : 'No file matches.'}</div>`; return; }
+  let last = null, html = '';
+  for (const i of vis){
+    const f = files[i];
+    const cut = f.path.lastIndexOf('/');
+    const dir = cut < 0 ? '' : f.path.slice(0, cut), base = f.path.slice(cut + 1);
+    if (dir !== last){ html += `<div class="dir" title="${esc(dir || '(top folder)')}"><bdi>${esc(dir || '(top folder)')}</bdi></div>`; last = dir; }
+    const n = q ? hitsIn(i) : 0;
+    const kindWord = {A: 'New file', D: 'Deleted', R: 'Renamed', M: 'Changed'}[f.kind];
+    html += `<div class="fi${viewed[f.path] === f.h ? ' viewed' : ''}" data-i="${i}" aria-current="${i === current}" title="${esc(f.path)}\n${kindWord}${f.unc ? ', with uncommitted changes' : ''}${viewed[f.path] === f.h ? ', viewed' : ''}">
+      <span class="st ${f.kind}" aria-label="${kindWord}">${f.kind}</span><span class="p">${esc(base)}</span>
+      ${f.unc && C.scope === 'branch' && scope === 'all' ? '<span class="unc" title="Has uncommitted changes">U</span>' : ''}
+      ${n ? `<span class="hits">${n}</span>` : `<span class="c">${f.bin ? 'bin' : `<span class="add">+${f.add}</span> <span class="del">−${f.del}</span>`}</span>`}</div>`;
+  }
+  el.innerHTML = html;
+}
+
+function emptyHTML(){
+  if (!C) return '';
+  if (C.loading) return `<div class="empty"><b><span class="spin">◌</span> Reading the changes of ${esc(C.name || 'this session')}…</b></div>`;
+  if (C.error) return `<div class="empty"><b>No changes to show</b>${esc(C.error)}</div>`;
+  const def = (C.info && C.info.def) || 'main';
+  return `<div class="empty"><b>No changes</b>${scope === 'unc' ? 'Everything is committed.' : `This branch has no changes against where it left ${esc(def)}.`}</div>`;
+}
+
+function renderDiffs(){
+  const el = $('#diffs');
+  if (!files.length){ el.innerHTML = emptyHTML(); return; }
+  const vis = new Set(visibleFiles());
+  el.innerHTML = files.map((f, i) => {
+    const closed = isClosed(f);
+    const cut = f.path.lastIndexOf('/');
+    const tags = [f.kind === 'A' ? 'new file' : f.kind === 'D' ? 'deleted' : f.kind === 'R' ? `renamed from ${esc(f.old)}` : '',
+      f.bin ? 'binary' : '', isClosed(f) && viewed[f.path] !== f.h ? (LOCKS.test(f.path) ? 'generated, folded' : 'large, folded') : '', f.unc && C.scope === 'branch' && scope === 'all' ? '<span class="tag unc2">⚠ uncommitted</span>' : ''].filter(Boolean)
+      .map(t => t.startsWith('<') ? t : `<span class="tag">${t}</span>`).join('');
+    return `<section class="file${closed ? ' closed' : ''}" id="f${i}" data-i="${i}"${vis.has(i) ? '' : ' hidden'}>
+      <div class="fh"><button class="tog" data-act="tog" title="${closed ? 'Show' : 'Hide'} this file">${closed ? '▸' : '▾'}</button>
+        <span class="path" title="${esc(f.path)}"><bdi>${cut < 0 ? '' : `<span class="d">${esc(f.path.slice(0, cut + 1))}</span>`}${esc(f.path.slice(cut + 1))}</bdi></span>
+        ${tags}<span class="c">${f.bin ? '' : `<span class="add">+${f.add}</span> <span class="del">−${f.del}</span>`}</span>
+        ${!C.machine && C.info && C.info.top && f.kind !== 'D' ? `<button class="btn ed" data-act="edfile" title="Open this file in ${esc(C.editor || 'Zed')}">${esc(C.editor || 'Zed')}</button>` : ''}
+        <label title="Viewed: it folds away until it changes again"><input type="checkbox" data-act="viewed"${viewed[f.path] === f.h ? ' checked' : ''}> Viewed</label></div>
+      <div class="body" style="${closed ? 'display:none' : `min-height:${Math.min(f.size, 400) * 18.6}px`}"></div></section>`;
+  }).join('');
+  io = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) renderFile(+e.target.dataset.i); }, {root: el, rootMargin: '1200px 0px'});
+  el.querySelectorAll('.file').forEach(s => io.observe(s));
+}
+
+function isClosed(f){ return viewed[f.path] === f.h || ((f.size > 1500 || LOCKS.test(f.path)) && !opened.has(f.path)); }
+
+function renderFile(i, force){
+  const f = files[i], sec = $('#f' + i);
+  if (!f || !sec || (rendered.has(i) && !force)) return;
+  const body = sec.querySelector('.body');
+  if (isClosed(f)){
+    body.style.display = 'none';
+    return;
+  }
+  rendered.add(i);
+  body.style.display = '';
+  body.style.minHeight = '';
+  if (f.bin){ body.innerHTML = `<div class="note">A binary file: no lines to show.</div>`; return; }
+  if (!f.hunks.length){ body.innerHTML = `<div class="note">${f.kind === 'R' ? 'Renamed, with no other change.' : 'Only its file mode changed.'}</div>`; return; }
+  const lang = langOf(f.path);
+  let html = '<table class="code">';
+  f.hunks.forEach((h, hi) => {
+    html += `<tr class="h"><td class="n"></td><td class="n"></td><td class="s"></td><td class="t">${esc(h.head)}</td></tr>`;
+    const pairs = wordPairs(h.lines);
+    h.lines.forEach((l, li) => {
+      const [k, o, n, text] = l;
+      html += `<tr class="${k}" data-h="${hi}" data-l="${li}"><td class="n">${o ?? ''}</td><td class="n">${n ?? ''}</td><td class="s">${k === 'a' ? '+' : k === 'd' ? '−' : ''}</td><td class="t">${hl(text, lang)}</td></tr>`;
+    });
+    h.pairs = pairs;
+  });
+  body.innerHTML = html + '</table>';
+  // Inside changed lines: the words that changed.
+  f.hunks.forEach((h, hi) => {
+    for (const [li, s, e] of h.pairs){
+      const td = body.querySelector(`tr[data-h="${hi}"][data-l="${li}"] td.t`);
+      if (td) markRange(td, s, e, 'x', 'span');
+    }
+  });
+  if (q) markHits(i);
+}
+
+// A run of removed lines then added lines: pair them one to one and keep the part between the
+// same start and the same end of each pair.
+function wordPairs(lines){
+  const out = [];
+  let i = 0;
+  while (i < lines.length){
+    if (lines[i][0] !== 'd'){ i++; continue; }
+    const ds = i; while (i < lines.length && lines[i][0] === 'd') i++;
+    const as = i; while (i < lines.length && lines[i][0] === 'a') i++;
+    const nd = as - ds, na = i - as;
+    if (!na || nd > 20 || na > 20) continue;
+    for (let k = 0; k < Math.min(nd, na); k++){
+      const a = lines[ds + k][3], b = lines[as + k][3];
+      if (a.length > 1000 || b.length > 1000) continue;
+      let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+      let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+      // Nearly the whole line changed: marking it adds nothing.
+      if (p + s < 3) continue;
+      if (a.length - s > p) out.push([ds + k, p, a.length - s]);
+      if (b.length - s > p) out.push([as + k, p, b.length - s]);
+    }
+  }
+  return out;
+}
+
+// Wrap the characters [s, e) of an element's text, across the syntax spans.
+function markRange(el, s, e, cls, tag = 'mark'){
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let pos = 0, node;
+  const todo = [];
+  while ((node = walker.nextNode())){
+    const len = node.nodeValue.length, a = Math.max(s, pos), b = Math.min(e, pos + len);
+    if (a < b) todo.push([node, a - pos, b - pos]);
+    pos += len;
+    if (pos >= e) break;
+  }
+  const made = [];
+  for (const [n, a, b] of todo){
+    const mid = n.splitText(a); mid.splitText(b - a);
+    const w = document.createElement(tag); w.className = cls;
+    mid.parentNode.replaceChild(w, mid); w.appendChild(mid);
+    made.push(w);
+  }
+  return made;
+}
+
+// ---------- search ----------
+function runSearch(jump){
+  hits = [];
+  const needle = q.toLowerCase();
+  if (needle.length >= 2){
+    files.forEach((f, fi) => f.hunks.forEach((h, hi) => h.lines.forEach((l, li) => {
+      const t = l[3].toLowerCase();
+      let at = t.indexOf(needle);
+      while (at !== -1){ hits.push([fi, hi, li, at]); at = t.indexOf(needle, at + needle.length); }
+    })));
+  }
+  hitAt = hits.length ? 0 : -1;
+  renderTree();
+  document.querySelectorAll('.file').forEach(s => { s.hidden = !visibleFiles().includes(+s.dataset.i); });
+  // A copy: renderFile puts each one back in the set.
+  for (const i of [...rendered]) { rendered.delete(i); renderFile(i, true); }
+  showCount();
+  if (jump && hits.length) goHit(0);
+}
+function showCount(){ const n = $('#qn'); if (n) n.textContent = !q || q.length < 2 ? '' : hits.length ? `${hitAt + 1} of ${num(hits.length)}` : 'none'; }
+function markHits(i){
+  if (!q || q.length < 2) return;
+  hits.forEach((h, k) => {
+    if (h[0] !== i) return;
+    const td = document.querySelector(`#f${i} tr[data-h="${h[1]}"][data-l="${h[2]}"] td.t`);
+    if (td) markRange(td, h[3], h[3] + q.length, 'hit' + (k === hitAt ? ' cur' : '')).forEach(m => m.dataset.k = k);
+  });
+}
+function goHit(k){
+  if (!hits.length) return;
+  hitAt = (k + hits.length) % hits.length;
+  const [fi] = hits[hitAt];
+  const f = files[fi];
+  if (isClosed(f)){ opened.add(f.path); if (viewed[f.path] === f.h){ delete viewed[f.path]; store.set('viewed:' + C.k, viewed); } setClosed(fi, false); }
+  renderFile(fi);
+  document.querySelectorAll('mark.hit.cur').forEach(m => m.classList.remove('cur'));
+  const m = document.querySelector(`mark.hit[data-k="${hitAt}"]`);
+  if (m){ m.classList.add('cur'); m.scrollIntoView({block: 'center'}); }
+  showCount();
+}
+
+// ---------- files ----------
+function setClosed(i, closed){
+  const sec = $('#f' + i); if (!sec) return;
+  sec.classList.toggle('closed', closed);
+  sec.querySelector('.tog').textContent = closed ? '▸' : '▾';
+  const body = sec.querySelector('.body');
+  if (closed){ body.style.display = 'none'; }
+  else { body.style.display = ''; rendered.delete(i); renderFile(i, true); }
+}
+function goFile(i){
+  const sec = $('#f' + i); if (!sec) return;
+  const f = files[i];
+  if (isClosed(f) && !(viewed[f.path] === f.h)){ opened.add(f.path); setClosed(i, false); }
+  renderFile(i);
+  $('#diffs').scrollTop = sec.offsetTop - 12;
+  setCurrent(i);
+}
+function setCurrent(i){
+  if (i === current) return;
+  current = i;
+  document.querySelectorAll('.fi[aria-current="true"]').forEach(x => x.setAttribute('aria-current', 'false'));
+  const fi = document.querySelector(`.fi[data-i="${i}"]`);
+  if (fi){ fi.setAttribute('aria-current', 'true'); fi.scrollIntoView({block: 'nearest'}); }
+}
+$('#diffs').addEventListener('scroll', () => {
+  const top = $('#diffs').scrollTop + 20;
+  let best = -1;
+  for (const s of document.querySelectorAll('.file:not([hidden])')){ if (s.offsetTop <= top) best = +s.dataset.i; else break; }
+  if (best < 0){ const s = document.querySelector('.file:not([hidden])'); if (s) best = +s.dataset.i; }
+  if (best >= 0) setCurrent(best);
+}, {passive: true});
+function stepFile(d){
+  const vis = visibleFiles(); if (!vis.length) return;
+  const at = vis.indexOf(current);
+  goFile(vis[Math.max(0, Math.min(vis.length - 1, at < 0 ? 0 : at + d))]);
+}
+
+// ---------- events ----------
+document.addEventListener('click', e => {
+  const t = e.target;
+  const sc = t.closest('[data-scope]');
+  if (sc){ scope = sc.dataset.scope; store.set('diffScope', scope); opened.clear(); build(); return; }
+  const fi = t.closest('.fi'); if (fi){ goFile(+fi.dataset.i); return; }
+  const a = t.closest('[data-act]')?.dataset.act;
+  const sec = t.closest('.file'), i = sec ? +sec.dataset.i : -1;
+  if (a === 'refresh'){ bridge('refresh'); return; }
+  if (a === 'editor'){ bridge('editor', {top: C.info.top}); return; }
+  if (a === 'edfile'){ bridge('editor', {top: C.info.top, file: files[i].path}); return; }
+  if (a === 'github'){ bridge('link', {url: ghURL()}); return; }
+  if (a === 'pull'){ bridge('op', {o: {op: 'send', k: C.k, text: pullText()}}); t.closest('button').disabled = true; t.closest('button').textContent = 'Sent'; return; }
+  if (a === 'next'){ goHit(hitAt + 1); return; }
+  if (a === 'prev'){ goHit(hitAt - 1); return; }
+  if (a === 'tog'){
+    const f = files[i], closed = !sec.classList.contains('closed');
+    if (!closed){ opened.add(f.path); if (viewed[f.path] === f.h){ delete viewed[f.path]; store.set('viewed:' + C.k, viewed); sec.querySelector('[data-act="viewed"]').checked = false; renderTree(); } }
+    else opened.delete(f.path);
+    setClosed(i, closed);
+    return;
+  }
+  if (a === 'viewed'){
+    const f = files[i];
+    if (t.checked){ viewed[f.path] = f.h; opened.delete(f.path); setClosed(i, true); }
+    else { delete viewed[f.path]; setClosed(i, false); }
+    store.set('viewed:' + C.k, viewed);
+    renderTree();
+    return;
+  }
+});
+let qTimer = 0;
+document.addEventListener('input', e => {
+  if (e.target.id === 'q'){ clearTimeout(qTimer); qTimer = setTimeout(() => { q = e.target.value; runSearch(true); }, 180); }
+  if (e.target.id === 'filter'){ renderTree(); document.querySelectorAll('.file').forEach(s => { s.hidden = !visibleFiles().includes(+s.dataset.i); }); }
+});
+document.addEventListener('keydown', e => {
+  const inField = e.target.matches && e.target.matches('input:not([type=checkbox]), textarea');
+  if ((e.metaKey || e.ctrlKey) && e.key === 'f'){ e.preventDefault(); const qi = $('#q'); qi.focus(); qi.select(); return; }
+  if (e.target.id === 'q'){
+    if (e.key === 'Enter'){ e.preventDefault(); clearTimeout(qTimer); if (q !== e.target.value){ q = e.target.value; runSearch(true); } else goHit(hitAt + (e.shiftKey ? -1 : 1)); return; }
+    if (e.key === 'Escape'){ e.preventDefault(); if (e.target.value){ e.target.value = ''; q = ''; runSearch(false); } else e.target.blur(); return; }
+    return;
+  }
+  if (e.target.id === 'filter' && e.key === 'Escape'){ e.preventDefault(); if (e.target.value){ e.target.value = ''; renderTree(); document.querySelectorAll('.file').forEach(s => s.hidden = false); } else e.target.blur(); return; }
+  if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape'){ e.preventDefault(); bridge('close'); return; }
+  if (e.key === 'j'){ e.preventDefault(); stepFile(1); return; }
+  if (e.key === 'k'){ e.preventDefault(); stepFile(-1); return; }
+  if (e.key === '/'){ e.preventDefault(); $('#q').focus(); return; }
+  if (e.key === 'n'){ e.preventDefault(); goHit(hitAt + 1); return; }
+  if (e.key === 'N'){ e.preventDefault(); goHit(hitAt - 1); return; }
+});
+bridge('ready');
+</script>
+</body>
+</html>

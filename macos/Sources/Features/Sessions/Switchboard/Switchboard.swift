@@ -55,6 +55,10 @@ final class Switchboard {
     private var worktreeOf: [String: String] = [:]
     private var worktreeAt: Double = 0
     private var worktreeLooking = false
+    /// Files each Claude conversation changed with its Edit and Write tools (absolute paths), for
+    /// sessions in a shared checkout.
+    private var edits: [String: Set<String>] = [:]
+    private var editsLooking = false
     /// The conversations that run on each other machine (in tmux there), by machine name, so
     /// one with no terminal here shows as running there. Looked at every 30 s.
     private var remoteRunning: [String: Set<String>] = [:]
@@ -378,23 +382,58 @@ final class Switchboard {
         publish()
     }
 
-    /// The work tree each open Claude session works in: the slot its Claude claimed (it may
-    /// have started in ~/Simplero), else the folder its conversation last worked in, else its
-    /// folder. Each one is looked at again after a minute (git, off the main thread).
+    /// The work tree each agent session works in: the folder its conversation last worked in,
+    /// else the slot its Claude claimed (it started in ~/Simplero and works there by path), else
+    /// its folder. A session that does not run keeps the last one (wt_folder). Each work tree is
+    /// looked at again after a minute while a session in it runs, else after 10 minutes (git,
+    /// off the main thread). Closed sessions count for 30 days; archived ones for 7.
     private func lookAtWorktrees() {
         let slots = SBWorktree.slotsByOwner()
         var of: [String: String] = [:]
-        var stale = Set<String>()
-        for e in reg.sessions.values where e.isOpen && e.agent == "claude" {
-            var folder = details[e.key]?.cwd ?? e.cwd
-            if e.machine == nil, let pid = e.pid, let slot = slots[pid] { folder = slot }
+        var every: [String: Double] = [:]
+        var changed = false
+        let main = SBPaths.expand("~/Simplero")
+        for e in reg.sessions.values where e.agent != nil && e.agent != "shell" && e.pinned == nil {
+            var folder: String?
+            if e.isOpen {
+                let talked = details[e.key]?.cwd
+                folder = talked ?? e.cwd
+                if e.machine == nil, let pid = e.pid, let slot = slots[pid],
+                   talked == nil || SBPaths.expand(talked!) == main { folder = slot }
+                if let folder, !folder.isEmpty, folder != e.wt_folder { reg.sessions[e.key]?.wt_folder = folder; changed = true }
+            } else {
+                let recent = (e.last_activity ?? 0) > now - 30 * 86400
+                let kept = e.archived != true || (e.archived_at ?? 0) > now - 7 * 86400
+                guard recent, kept else { continue }
+                folder = e.wt_folder ?? e.cwd
+            }
             guard let folder, !folder.isEmpty else { continue }
             let key = (e.machine ?? "") + "|" + folder
             of[e.key] = key
-            if now - (worktrees[key]?.at ?? 0) >= 60 { stale.insert(key) }
+            every[key] = min(every[key] ?? 600, e.isOpen ? 60 : 600)
         }
+        if changed { save() }
         worktreeOf = of
         worktrees = worktrees.filter { k, _ in of.values.contains(k) }
+        let stale = Set(every.filter { k, t in now - (worktrees[k]?.at ?? 0) >= t }.keys)
+        // Sessions in a shared checkout: the files each one changed (its transcript), for its own count.
+        let sharedSids: [String] = reg.sessions.values.compactMap { e in
+            guard e.agent == "claude", let k = of[e.key], worktrees[k]?.info?.shared == true else { return nil }
+            return e.session_id
+        }
+        if !sharedSids.isEmpty, !editsLooking {
+            editsLooking = true
+            Task.detached(priority: .utility) {
+                var found: [String: Set<String>] = [:]
+                for sid in sharedSids { if let f = SBEdits.files(sid) { found[sid] = f } }
+                await MainActor.run {
+                    let sb = Switchboard.shared
+                    for (k, v) in found { sb.edits[k] = v }
+                    sb.editsLooking = false
+                    sb.publish()
+                }
+            }
+        }
         guard !stale.isEmpty else { return }
         worktreeLooking = true
         let machines = SBMachines.all
@@ -422,13 +461,85 @@ final class Switchboard {
         }
     }
 
-    /// The work tree of an open session, for the panel.
+    /// The work tree of an open session, for the panel: also how far its branch is from the
+    /// default branch, its uncommitted files, and the other sessions that work in it.
     private func worktreeObject(_ e: SBEntry) -> Any {
         guard e.isOpen, let key = worktreeOf[e.key], let w = worktrees[key]?.info else { return NSNull() }
         var top = SBPaths.tilde(w.top)
         if let m = e.machine, let home = SBMachines.status[m]?.home, top.hasPrefix(home) { top = "~" + top.dropFirst(home.count) }
         let sv: Any = w.server.map { ["l": $0.label, "u": $0.url, "up": $0.up] as [String: Any] } ?? NSNull()
-        return ["top": top, "br": w.branch, "f": w.files, "a": w.add, "d": w.del, "sh": w.shared, "sv": sv] as [String: Any]
+        // The others in it: running ones first. The shared checkout is everyone's, so none there.
+        let others: [[String: Any]] = w.shared ? [] : worktreeOf.filter { $0.key != e.key && $0.value == key }
+            .compactMap { reg.sessions[$0.key] }
+            .sorted { ($0.isOpen ? 0 : 1, -($0.last_activity ?? 0)) < ($1.isOpen ? 0 : 1, -($1.last_activity ?? 0)) }
+            .prefix(6).map { o in ["k": o.key, "n": o.name ?? "Session", "o": o.isOpen, "ar": o.archived == true] }
+        return ["top": top, "br": w.branch, "f": w.files, "a": w.add, "d": w.del, "sh": w.shared, "sv": sv,
+                "ah": w.ahead, "bh": w.behind, "def": w.def, "ag": e.agent ?? "", "uc": uncommitted(e).map { $0 as Any } ?? NSNull(), "also": others] as [String: Any]
+    }
+
+    /// How many files with uncommitted changes the session has in its work tree: all of them in a
+    /// work tree of its own; in a shared checkout only the ones it changed with Edit or Write.
+    /// Nil: not known (no look yet, or a shared checkout and no transcript here).
+    private func uncommitted(_ e: SBEntry) -> Int? {
+        guard let key = worktreeOf[e.key], let w = worktrees[key]?.info else { return nil }
+        guard w.shared else { return w.dirty.count }
+        guard let sid = e.session_id, let mine = edits[sid] else { return nil }
+        let top = w.top.hasSuffix("/") ? w.top : w.top + "/"
+        return w.dirty.filter { mine.contains(top + $0) }.count
+    }
+
+    /// The files the session counts as its uncommitted ones (relative to its work tree), for Changes.
+    func editedFiles(_ e: SBEntry) -> [String]? {
+        guard let key = worktreeOf[e.key], let w = worktrees[key]?.info, w.shared,
+              let sid = e.session_id, let mine = edits[sid] else { return nil }
+        let top = w.top.hasSuffix("/") ? w.top : w.top + "/"
+        return mine.filter { $0.hasPrefix(top) }.map { String($0.dropFirst(top.count)) }.sorted()
+    }
+
+    /// Changes (the diff browser) of a session, read now: what its branch changed against where it
+    /// left the default branch, with uncommitted and new files. In a shared checkout: only the
+    /// uncommitted changes of the files it changed itself.
+    func changes(_ k: String) async -> [String: Any] {
+        guard let e = reg.sessions[k] else { return ["error": "Switchboard does not know this session."] }
+        var head: [String: Any] = ["k": k, "name": e.name ?? "Session", "machine": e.machine ?? "", "at": Int(now), "agent": e.agent ?? "",
+                                   "editor": UserDefaults.standard.string(forKey: "sessions.editorApp") ?? "Zed"]
+        guard let wt = worktreeFor(k) else {
+            head["error"] = "Switchboard has not looked at the work tree of this session yet. It looks every minute."
+            return head
+        }
+        var args = [wt.folder]
+        if wt.shared {
+            let place = SBPaths.tilde(wt.folder)
+            guard let files = editedFiles(e) else {
+                head["error"] = "This session works in the shared checkout \(place), where every session's changes are. Switchboard cannot tell which ones are its own: it has no transcript of this session on this Mac."
+                return head
+            }
+            guard !files.isEmpty else {
+                head["error"] = "This session works in the shared checkout \(place). It has not changed any file there with its Edit or Write tools."
+                return head
+            }
+            args += ["files"] + files
+        } else {
+            args.append("branch")
+        }
+        let out: String?
+        if let name = wt.machine, let m = SBMachines.named(name) {
+            out = await SBMachines.diff(m, args)
+        } else {
+            let a = args
+            out = await Task.detached(priority: .userInitiated) { SBWorktree.localDiff(a) }.value
+        }
+        guard let out else {
+            head["error"] = wt.machine.map { "Switchboard could not reach \($0)." } ?? "git did not answer."
+            return head
+        }
+        return SBWorktree.parseDiff(out).merging(head) { a, _ in a }.merging(["scope": wt.shared ? "session" : "branch"]) { a, _ in a }
+    }
+
+    /// The work tree of a session (folder, machine), for Changes.
+    func worktreeFor(_ k: String) -> (folder: String, machine: String?, shared: Bool)? {
+        guard let e = reg.sessions[k], let key = worktreeOf[k], let w = worktrees[key]?.info else { return nil }
+        return (w.top, e.machine, w.shared)
     }
 
     private func runsOnMachine(_ e: SBEntry) -> Bool {
@@ -1018,6 +1129,8 @@ final class Switchboard {
             "m": e.machine.map { $0 as Any } ?? NSNull(),
             "md": (e.isOpen ? SBBackground.modelName(details[e.key]?.model) : nil).map { $0 as Any } ?? NSNull(),
             "wt": worktreeObject(e),
+            // Files with uncommitted changes it left in its work tree (nil: not known).
+            "uc": uncommitted(e).map { $0 as Any } ?? NSNull(),
         ]
     }
 
@@ -1058,6 +1171,8 @@ final class Switchboard {
         var payload: [String: Any] = [
             "v": 1, "at": Int(now), "hub": NSNull(),
             "classes": reg.classes, "labels": reg.labels,
+            // The Board's columns, for the sidebar's Board column filter.
+            "boardCols": SBBoard.shared.columns.compactMap { c in c["id"].map { ["i": $0, "n": c["name"] ?? "Column"] } },
             "spares": SBSpares.shared.info(),
             "folders": usualFolders(8),
             "machines": SBMachines.all.map { m -> [String: Any] in

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SQLite3
 
 /// Slow work for the session tracker, done off the main thread: finding the agent
 /// processes in the app's terminals, reading Claude's transcripts, asking Haiku for
@@ -75,7 +76,7 @@ enum SBBackground {
                 slowCache[pid] = slow
                 lock.unlock()
             }
-            let t: (title: String?, mtime: Double?) = p.kind == "claude" ? transcript(sid) : p.kind == "agy" ? (nil, agyMtime(sid)) : (nil, nil)
+            let t: (title: String?, mtime: Double?) = p.kind == "claude" ? transcript(sid) : p.kind == "agy" ? (agyTitle(sid), agyMtime(sid)) : (nil, nil)
             let more: (model: String?, cwd: String?) = p.kind == "claude" ? transcriptDetails(sid) : (nil, nil)
             out.append(Agent(pid: pid, kind: p.kind, tty: tty, loginDir: loginDir, sid: sid, cwd: slow?.cwd,
                              branch: slow?.branch, transcriptTitle: t.title, transcriptMtime: t.mtime,
@@ -87,9 +88,12 @@ enum SBBackground {
             if r.a.kind != "claude" {
                 // Codex, Grok or Antigravity there: its own id once the helper there found it
                 // (until then the terminal is the session). Its history syncs back, its screen is here.
+                let sid = SBMachines.alias(host: r.a.host, r.a.sid)
                 out.append(Agent(pid: Int(r.pid), kind: r.a.kind, tty: tty, loginDir: SBLogins.norm(nil),
-                                 sid: SBMachines.alias(host: r.a.host, r.a.sid), cwd: r.a.folder, branch: nil,
-                                 transcriptTitle: nil, transcriptMtime: nil, machine: name))
+                                 sid: sid, cwd: r.a.folder, branch: nil,
+                                 // A resumed one runs under its own id (no alias): its name is under that id.
+                                 transcriptTitle: r.a.kind == "agy" ? SBMachines.title(host: r.a.host, sid ?? r.a.sid) : nil,
+                                 transcriptMtime: nil, machine: name))
                 continue
             }
             // Its conversation comes back here through the synced projects folder.
@@ -123,6 +127,41 @@ enum SBBackground {
             return Agent(pid: pid, kind: p.kind, tty: "dev:\(dev)", loginDir: loginDir, sid: sid, cwd: SBProcesses.cwd(p.pid),
                          branch: nil, transcriptTitle: t.title, transcriptMtime: t.mtime)
         }
+    }
+
+    /// Antigravity's own name for a conversation on this Mac (its /rename), from its
+    /// conversation_summaries.db. Read again only when that file changes.
+    nonisolated(unsafe) private static var agyTitles: (at: Double, titles: [String: String]) = (0, [:])
+    static func agyTitle(_ sid: String?) -> String? {
+        guard let sid else { return nil }
+        let db = SBPaths.home + "/.gemini/antigravity-cli/conversation_summaries.db"
+        let at = [db, db + "-wal"].compactMap {
+            (try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date)?.timeIntervalSince1970
+        }.max() ?? 0
+        guard at > 0 else { return nil }
+        lock.lock()
+        let cached = agyTitles
+        lock.unlock()
+        if cached.at == at { return cached.titles[sid] }
+        var found: [String: String] = [:]
+        var handle: OpaquePointer?
+        if sqlite3_open_v2(db, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+            sqlite3_busy_timeout(handle, 500)
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(handle, "select conversation_id, title from conversation_summaries where title != ''", -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    guard let a = sqlite3_column_text(stmt, 0), let b = sqlite3_column_text(stmt, 1) else { continue }
+                    let title = String(cString: b).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    if !title.isEmpty { found[String(cString: a)] = title }
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+        sqlite3_close(handle)
+        lock.lock()
+        agyTitles = (at, found)
+        lock.unlock()
+        return found[sid]
     }
 
     /// When an Antigravity CLI conversation last changed (its database and its log).

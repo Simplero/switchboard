@@ -162,16 +162,28 @@ enum SBMachines {
         let r = await run(m, envPrefix(m) + ".local/bin/switchboard-remote list", timeout: 12)
         guard r.status == 0 else { return nil }
         var found: [String: String] = [:]
+        var named: [String: String] = [:]
         let ids = Set(r.out.split(separator: "\n").compactMap { l -> String? in
             let w = l.split(separator: " ").map(String.init)
             if w.count == 3, w[0] == "alias", SBBackground.isUUID(w[1]), SBBackground.isUUID(w[2]) { found[w[1]] = w[2]; return nil }
+            if w.count >= 3, w[0] == "title", SBBackground.isUUID(w[1]) { named[w[1]] = w[2...].joined(separator: " "); return nil }
             let id = w.first ?? ""
             return SBBackground.isUUID(id) ? id : nil
         })
         aliasLock.lock()
         aliases[m.host] = found
+        titles[m.host] = named
         aliasLock.unlock()
         return ids
+    }
+
+    /// Antigravity's own name for a conversation there (its /rename), by host and id.
+    nonisolated(unsafe) private static var titles: [String: [String: String]] = [:]
+    static func title(host: String, _ id: String?) -> String? {
+        guard let id else { return nil }
+        aliasLock.lock()
+        defer { aliasLock.unlock() }
+        return titles[host]?[id]
     }
 
     /// Codex, Grok and Antigravity cannot start on an id Switchboard gives them: their tmux
@@ -397,7 +409,7 @@ echo "WT=$wt"; echo "BRANCH=$b"
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 16
+    static let helperVersion = 18
 
     static let helper = #"""
 #!/usr/bin/env bash
@@ -525,9 +537,36 @@ cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
 version) echo "$VERSION" ;;
 list)
+  # An Antigravity or Grok session whose id the start did not learn (you answered a question
+  # first, or typed the first message yourself): learn it now, the same way.
+  for s in $(t list-sessions -F '#{session_name}' 2>/dev/null | sed -n 's/^sb-//p'); do
+    [ -f "$STATE/alias-$s" ] && continue
+    # Its start still runs (it renames it and sends the first message): that one learns it.
+    pgrep -f -- "switchboard-remote after $s" >/dev/null 2>&1 && continue
+    kind=$(sed -n 's/^exec [^ ]*\/\(agy\|grok\) .*/\1/p; s/^exec \(agy\|grok\) .*/\1/p' "$STATE/run-$s.sh" 2>/dev/null | head -1)
+    [ -n "$kind" ] || continue
+    grep -q -- '--conversation\|--resume' "$STATE/run-$s.sh" 2>/dev/null && continue
+    pane="$(t display -p -t "=sb-$s:" '#{pane_pid}' 2>/dev/null)"
+    [ -n "$pane" ] || continue
+    real="$(AGENT=$kind find_id "$pane" "")"
+    if [ -n "$real" ] && [ "$real" != "$s" ] && ! alive "$real"; then
+      t rename-session -t "=sb-$s" "sb-$real" && echo "$real" > "$STATE/alias-$s"
+    fi
+  done
   t list-sessions -F '#{session_name} #{session_activity}' 2>/dev/null | sed -n 's/^sb-//p'
   find "$STATE" -maxdepth 1 -name 'alias-*' -mtime +60 -delete 2>/dev/null
-  for f in "$STATE"/alias-*; do [ -f "$f" ] && echo "alias ${f##*/alias-} $(cat "$f")"; done ;;
+  for f in "$STATE"/alias-*; do [ -f "$f" ] && echo "alias ${f##*/alias-} $(cat "$f")"; done
+  # Antigravity's own names for its conversations here (its /rename), newest first.
+  db="$AHOME/.gemini/antigravity-cli/conversation_summaries.db"
+  [ -f "$db" ] && SB_DB="$db" python3 - 2>/dev/null <<'TITLES'
+import os, sqlite3
+c = sqlite3.connect("file:%s?mode=ro" % os.environ["SB_DB"], uri=True, timeout=2)
+for cid, title in c.execute("select conversation_id, title from conversation_summaries where title != '' order by last_modified_time desc limit 300"):
+    title = " ".join(title.split())
+    if cid and title:
+        print("title", cid, title)
+TITLES
+  ;;
 after)
   # A new Codex, Grok or Antigravity session (see the top): once it is at its prompt, /rename
   # it, learn its id, then paste the first message. Runs on its own, not in a terminal.

@@ -274,22 +274,36 @@ final class Switchboard {
         return (s as NSString).lastPathComponent
     }
 
-    /// A new /rename in the Claude conversation: it names the session, also when the session
-    /// has a name given in Switchboard. The same /rename name again changes nothing, so a
-    /// name you give in Switchboard later stays.
+    /// A new /rename in the Claude or Antigravity conversation: it names the session, also when
+    /// the session has a name given in Switchboard. The same /rename name again changes nothing,
+    /// so a name you give in Switchboard later stays.
     private func followRename(_ e: inout SBEntry, _ title: String?) {
-        guard e.agent == "claude", let t = title, !t.isEmpty, t != e.rename_seen else { return }
+        guard e.agent == "claude" || e.agent == "agy", let t = title, !t.isEmpty, t != e.rename_seen else { return }
+        // Antigravity's names were not read before: the first one seen does not undo a name
+        // you gave here. Only a /rename after that renames it.
+        if e.agent == "agy", e.rename_seen == nil, e.custom_name == true { e.rename_seen = t; return }
         if e.custom_name == true, e.name != t {
-            SessionSwitchLog.did("“\(e.name ?? "")” is now “\(t)”: it was renamed in Claude")
+            SessionSwitchLog.did("“\(e.name ?? "")” is now “\(t)”: it was renamed in \(e.agent == "agy" ? "Antigravity" : "Claude")")
             e.name = t
         }
         e.rename_seen = t
     }
 
+    /// The agent's own name for the conversation now (Claude's or Antigravity's /rename).
+    private func agentTitle(_ e: SBEntry) -> String? {
+        switch e.agent {
+        case "claude": return SBBackground.transcript(e.session_id).title
+        case "agy":
+            if let m = e.machine { return SBMachines.all.first(where: { $0.name == m }).flatMap { SBMachines.title(host: $0.host, e.session_id) } }
+            return SBBackground.agyTitle(e.session_id)
+        default: return nil
+        }
+    }
+
     /// Like Claude Code: the name you gave it (/rename), else Claude's own terminal
     /// title, else the summary's title, else the folder name.
     private func sessionName(_ e: SBEntry, transcriptTitle: String?, terminalTitle: String) -> String {
-        if e.agent == "claude", let t = transcriptTitle, !t.isEmpty { return t }
+        if e.agent == "claude" || e.agent == "agy", let t = transcriptTitle, !t.isEmpty { return t }
         if let t = SBScreen.cleanTerminalTitle(terminalTitle) { return t }
         if let t = e.summary?.title.map(SBScreen.strip), !t.isEmpty { return t }
         let b = basename(e.cwd)
@@ -765,6 +779,16 @@ final class Switchboard {
                 moved.agent = a.kind
                 moved.was = old
                 reg.sessions[key] = moved
+            } else if reg.sessions[key] != nil, !key.hasPrefix("surface:"),
+                      let old = reg.sessions.first(where: { $0.value.surface_id == sf && $0.key.hasPrefix("surface:") && $0.key != key })?.key,
+                      let gone = reg.sessions.removeValue(forKey: old) {
+                // A Codex, Grok or Antigravity session whose id was learned late, and that already
+                // has a row (an earlier run of the same conversation): one row, with the name you gave.
+                if gone.custom_name == true, let n = gone.name, !n.isEmpty {
+                    reg.sessions[key]?.name = n
+                    reg.sessions[key]?.custom_name = true
+                    if let t = a.transcriptTitle { reg.sessions[key]?.rename_seen = t }
+                }
             }
             var e = reg.sessions[key] ?? {
                 var n = SBEntry(key: key, agent: a.kind)
@@ -1165,7 +1189,10 @@ final class Switchboard {
     func payloadObject() -> [String: Any] {
         prKeys = []
         defer { SBPRs.refresh(Array(prKeys)) }
-        let sess = reg.sessions.values.sorted { ($0.last_activity ?? 0) > ($1.last_activity ?? 0) }
+        // A session that never did anything (closed right away) counts from when it closed or began,
+        // so it is not the first to drop off a long list.
+        let when = { (e: SBEntry) in e.last_activity ?? e.closed_at ?? e.first_seen ?? 0 }
+        let sess = reg.sessions.values.sorted { when($0) > when($1) }
         let live = sess.filter(\.isOpen)
         // Pins are always there, running or not.
         let pins = sess.filter { !$0.isOpen && $0.pinned != nil }
@@ -2763,7 +2790,7 @@ final class Switchboard {
                 e.name = SBScreen.strip(name)
                 e.custom_name = true
                 // The conversation's /rename name now is an old one: only a new /rename renames it again.
-                if e.agent == "claude", let t = SBBackground.transcript(e.session_id).title { e.rename_seen = t }
+                if let t = agentTitle(e) { e.rename_seen = t }
             }
         }
         return (true, "Saved.")

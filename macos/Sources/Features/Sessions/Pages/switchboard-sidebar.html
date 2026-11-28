@@ -10,6 +10,7 @@
   --ink:#17171A; --ink2:#3A3A42; --muted:#5A5A62; --muted2:#7A7A82; --faint:#A0A0A7;
   --accent:#2D5BE3; --accent-soft:#E7EDFD; --sel:#3B5BDB; --sel-ink:#FFFFFF;
   --needs:#C25A12; --needs-soft:#FCEFE4; --work:#2D5BE3; --done:#1E7A4C; --label:#2D5BE3;
+  --alert:#C93A0A; --alert-ink:#FFFFFF; --alert-soft:#FFE2D2;
   --c-blue:#2D5BE3; --c-yellow:#B7791F; --c-violet:#6E4BD8; --c-pink:#C2357A; --c-aqua:#1B8A9C; --c-lime:#5E8A12; --c-gray:#7A7A82;
 }
 @media (prefers-color-scheme: dark){
@@ -18,6 +19,7 @@
     --ink:#EDEDF0; --ink2:#C9C9CF; --muted:#A3A3AA; --muted2:#85858D; --faint:#606068;
     --accent:#7FA2FF; --accent-soft:#232B45; --sel:#3B5BDB; --sel-ink:#FFFFFF;
     --needs:#F2A15C; --needs-soft:#3A2618; --work:#7FA2FF; --done:#5BC98E; --label:#7FA2FF;
+    --alert:#FF7A3D; --alert-ink:#1C0C04; --alert-soft:#4A1F0B;
     --c-blue:#7FA2FF; --c-yellow:#E5B85C; --c-violet:#B39BFF; --c-pink:#F28CB8; --c-aqua:#6FCFDC; --c-lime:#A9D267; --c-gray:#8A8A92;
   }
   #scrim{background:rgba(0,0,0,.35)}
@@ -115,6 +117,25 @@ button{font:inherit;color:inherit;cursor:default}
 .navbtns button{border:0;background:transparent;color:var(--ink2);width:28px;height:30px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center}
 .navbtns button:hover:not(:disabled){background:var(--sunk);color:var(--ink)}
 .navbtns button:disabled{color:var(--faint);opacity:.55}
+/* Waiting for your OK: a session that asks to run a command (or to edit a file) stops until you
+   answer in its terminal. They stand at the top, above the pins, so none waits unseen. */
+.oklist{display:flex;flex-direction:column;gap:6px;margin-bottom:4px}
+.oklist .cap{color:var(--alert)}
+.apbtn{display:flex;align-items:center;gap:10px;width:100%;border:0;border-radius:10px;padding:9px 11px;background:var(--alert);color:var(--alert-ink);font:inherit;text-align:left;cursor:pointer;box-shadow:0 0 0 3px var(--alert-soft);animation:apb 1.6s ease-in-out infinite}
+.apbtn:hover{filter:brightness(1.06)}
+.apbtn .pt{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.apbtn b{font-size:13.5px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.apbtn small{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.apbtn .go{margin-left:auto;flex:none;font-size:12px;font-weight:750;border:1.5px solid currentColor;border-radius:6px;padding:1px 8px}
+@keyframes apb{0%,100%{box-shadow:0 0 0 3px var(--alert-soft)}50%{box-shadow:0 0 0 7px var(--alert-soft)}}
+@media (prefers-reduced-motion: reduce){.apbtn{animation:none}}
+.item.approve:not(.sel){background:var(--alert-soft)}
+.item.approve{box-shadow:inset 4px 0 0 var(--alert)}
+.item.approve .ico{color:var(--alert)!important}
+.item.approve .word{color:var(--alert)!important;font-weight:800}
+.item.approve.sel .word,.item.approve.sel .ico{color:inherit!important}
+.pin.approve:not(.sel){border:2px solid var(--alert);background:var(--alert-soft)}
+.pin.approve:not(.sel) .w,.pin.approve:not(.sel) .pi{color:var(--alert)!important}
 /* Pinned: sessions that stay (Chief of staff, lazygit). Not in the lists below. ⌃1…⌃9 open them. */
 .newq{display:flex;align-items:center;gap:8px;width:calc(100% - 12px);margin:8px 6px;padding:9px 12px;border:1.5px dashed var(--line2);border-radius:9px;background:none;color:var(--ink2);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .newq:hover{border-color:var(--accent);color:var(--ink)}
@@ -309,6 +330,7 @@ svg{flex-shrink:0}
       <span class="key" id="qkey">⌘O</span>
     </label>
     </div>
+    <div id="approve" class="oklist" hidden></div>
     <div id="pins" class="pins" hidden></div>
     <div class="row"><span class="cap">Columns</span><span class="seg" id="colseg"></span></div>
   </div>
@@ -868,7 +890,7 @@ function itemHTML(s, ci){
   const sel = front && (ci == null || ci === navColOf()), ring = front && !sel;
   const line = st === 'working' ? (s.wl || s.ns) : (s.ns || s.sd || s.t || '');
   const labs = (s.lb || []).map(l => `<span class="lab">#${esc(l)}</span>`).join(' ');
-  return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}" data-k="${esc(s.k)}">
+  return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}">
     <span class="ico" title="${esc(tip)}" style="color:${sel ? 'var(--sel-ink)' : `var(${L[3]})`}">${ic(L[0], 14, 2.2, st==='working'?'spin':'')}</span>
     <span class="body">
       <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${bkHTML(s)}
@@ -1018,7 +1040,7 @@ function pinTile(s, i){
   const key = i < 9 ? `⌃${i + 1}` : '';
   const title = `${s.n}${tip ? ' · ' + tip : ''}${s.o && s.ns && s.a !== 'shell' ? '\n' + s.ns : ''}${key ? `\n${key} opens it. ${key} again takes you back.` : ''}\nDrag to change the order. Right-click to unpin or turn it off.`;
   const small = (word ? `<span class="w" style="color:${front ? 'inherit' : `var(${color === '--faint' ? '--muted' : color})`}">${word}</span>` : '') + (word && rest ? ' · ' : '') + esc(rest);
-  return `<button class="pin${front ? ' sel' : ''}${s.o ? '' : ' off'}" data-k="${esc(s.k)}" title="${esc(title)}">
+  return `<button class="pin${front ? ' sel' : ''}${s.o ? '' : ' off'}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}" title="${esc(title)}">
     <span class="pi" style="color:${front ? 'inherit' : `var(${color})`}">${ic(icon, 14, 2.2, st === 'working' && s.o ? 'spin' : '')}</span>
     <span class="pt"><b>${esc(s.n)}</b><small>${small || '&nbsp;'}</small></span>${s.o ? (offArm === s.k
       ? `<span class="poff arm" data-pinoff="${esc(s.k)}" role="button" aria-label="Click again to turn off ${esc(s.n)}" title="Click again to turn it off. Move away or press Esc to keep it running.">${ic('power', 12, 2.2)}Turn off?</span>`
@@ -1040,7 +1062,17 @@ document.addEventListener('mouseout', e => {
   if (pin && pin.isConnected && pin.dataset.k === offArm && !pin.contains(e.relatedTarget)) setOffArm(null);
 });
 document.addEventListener('keydown', e => { if (offArm && e.key === 'Escape') setOffArm(null); });
+// Sessions that wait for your OK to run something (the agent's permission dialog).
+const asksOK = s => s.o && !s.el && s.st === 'permission';
+function renderApprove(){
+  const el = $('#approve');
+  const asks = data.s.filter(asksOK);
+  el.hidden = !asks.length;
+  el.innerHTML = asks.length ? `<span class="cap">Waiting for your OK · ${asks.length}</span>` + asks.map(s =>
+    `<button class="apbtn" data-k="${esc(s.k)}" title="${esc(s.n)} waits for your OK to run something. Click to go to it, then answer in its terminal.">${ic('hand', 18, 2.4)}<span class="pt"><b>${esc(s.n)}</b><small>Approve: it waits for your OK${s.m ? ' · on ' + esc(s.m) : ''}</small></span><span class="go">Go</span></button>`).join('') : '';
+}
 function renderPins(){
+  renderApprove();
   const el = $('#pins');
   const pins = data.s.filter(isPin).sort((a, b) => a.pn - b.pn);
   el.hidden = !pins.length;

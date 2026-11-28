@@ -402,6 +402,8 @@ const NEEDS = new Set(['permission','question','review','heads_up','wrong_login'
 // Pinned sessions stay in the Pinned row: never in the lists or the counts.
 const isPin = s => s.pn != null;
 const LOGIN_ICON = {'simplero.com':'brief','corre.li':'person','correli.me':'star'};
+// Codex, Grok and Antigravity show their own name where a Claude session shows its login.
+const loginIcon = s => s.a && s.a !== 'claude' ? 'term' : LOGIN_ICON[s.lg] || 'person';
 const stateOf = s => (s.u && NEEDS.has(s.st)) ? 'urgent' : (s.st || 'info');
 const needsYou = s => { const st = stateOf(s); return st === 'urgent' || NEEDS.has(st); };
 // The agent finished what you asked: Done, Answered, or a message you marked as handled.
@@ -873,7 +875,7 @@ function itemHTML(s, ci){
         <span class="age">${ago(s.la)}</span>
       </span>
       <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>
-      <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(LOGIN_ICON[s.lg]||'person',10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
+      <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
     </span></div>`;
 }
 
@@ -960,7 +962,7 @@ function nowCard(){
       ${reps.length ? `<div class="replies">${reps.map(r => `<button class="reply" data-send="${esc(r[1])}" data-k="${esc(s.k)}">${esc(r[0])}</button>`).join('')}</div>` : ''}</div>
     ${s.sd ? `<div class="said"><b>What it said:</b> ${esc(s.sd)}</div>` : ''}
     ${s.lm ? `<div class="said"><b>Your last message${s.lma ? ' · ' + ago(s.lma) + ' ago' : ''}:</b> ${esc(s.lm)}</div>` : ''}
-    <div class="meta"><span class="chip">${ic(LOGIN_ICON[s.lg]||'person',10,2.2)} ${esc(s.lg)}</span>${s.cwd ? `<span class="chip mono">${esc(s.cwd)}</span>` : ''}${s.br ? `<span class="chip mono">⎇ ${esc(s.br)}</span>` : ''}</div>`;
+    <div class="meta"><span class="chip">${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}</span>${s.cwd ? `<span class="chip mono">${esc(s.cwd)}</span>` : ''}${s.br ? `<span class="chip mono">⎇ ${esc(s.br)}</span>` : ''}</div>`;
   el.classList.add('on');
 }
 

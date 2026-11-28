@@ -1104,7 +1104,10 @@ final class Switchboard {
                 ["t": t.title, "s": t.state, "x": t.status ?? "", "l": t.links] as [String: Any]
             },
             "bl": br?.later ?? [], "bd": br?.drift == true, "ba": Int(br?.at ?? 0), "pr": prs,
-            "lg": e.agent == "shell" ? NSNull() as Any : SBLogins.short(e.login_dir) as Any, "ld": n(e.login_dir), "a": n(e.agent),
+            // A Claude login belongs to Claude sessions only: Codex, Grok and Antigravity show their own
+            // name there, and a login card's filter does not list them.
+            "lg": e.agent == "shell" ? NSNull() as Any : (e.agent == "claude" || e.agent == nil ? SBLogins.short(e.login_dir) : Self.otherAgents[e.agent!]?.name ?? e.agent!) as Any,
+            "ld": e.agent == "claude" || e.agent == nil ? n(e.login_dir) : NSNull(), "a": n(e.agent),
             "st": st, "u": s?.urgent == true, "ns": String(ns.prefix(160)), "t": String((s?.title ?? "").prefix(60)),
             "sd": String((s?.said ?? "").prefix(300)), "lm": String((e.last_message ?? "").prefix(300)),
             "lma": Int(e.last_message_at ?? 0), "wl": String((e.working_line ?? "").prefix(160)),

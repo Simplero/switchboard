@@ -196,8 +196,10 @@ body.dragging-pins,body.dragging-pins *{cursor:grabbing!important}
 .tchip{border:1px dashed var(--line2);border-radius:6px;padding:2px 8px;font-size:11.5px;background:transparent;color:var(--muted);display:inline-flex;align-items:center;gap:4px}
 .tchip[aria-pressed=true]{border-style:solid;border-color:var(--ink);color:var(--ink);font-weight:650}
 .tchip[aria-pressed=true]::before{content:"✓"}
-.item.sel .ucb{color:inherit;border-color:currentColor}
-.ucb{flex:none;font-size:10.5px;font-weight:700;color:var(--needs);border:1px solid color-mix(in srgb,var(--needs) 55%,transparent);border-radius:4px;padding:0 4px;line-height:14px;margin-left:4px}
+/* Uncommitted work: on the meta line (open rows) or before the time (closed rows), never next to the name. */
+.ucm{flex:none;color:var(--needs);font-weight:650}
+.item.sel .ucm{color:inherit}
+.old .ucm{font-size:11px}
 .list{flex:1;min-height:0;overflow-y:auto;padding:2px 6px 24px}
 .group{display:flex;align-items:center;gap:6px;padding:12px 8px 4px;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .group .n{color:var(--faint);font-weight:600}
@@ -828,8 +830,8 @@ function parkedHTML(s){
 }
 
 // Changes it did not commit yet, in its work tree: a warning sign and the count.
-function ucHTML(s){
-  return s.uc > 0 ? `<span class="ucb" title="${s.uc} ${s.uc === 1 ? 'file' : 'files'} with changes that are not committed yet, in the work tree of this session. Open it and click the files chip above its terminal to see them.">⚠ ${s.uc}</span>` : '';
+function ucHTML(s, long){
+  return s.uc > 0 ? `<span class="ucm" title="${s.uc} ${s.uc === 1 ? 'file' : 'files'} with changes that are not committed yet, in the work tree of this session. Open it and click the files chip above its terminal to see them.">${long ? '· ' : ''}⚠ ${s.uc}${long ? ' uncommitted' : ''}</span>` : '';
 }
 
 // The session's Board column (⌘B): a dot in the column's color and the column's name.
@@ -853,7 +855,7 @@ function itemHTML(s, ci){
     const app = s.be === 'claude-app';
     return `<div class="old" data-k="${esc(s.k)}" title="${s.ar ? 'In the Archive. Click to resume it here (it leaves the Archive).' : app ? 'From the Claude app, not running. Click to resume it here.' : s.pk ? 'Parked: its work is on a parked/… branch. Click to resume it here.' : 'Not running. It stays here until you archive it. Click to resume it here.'}">
       <span style="color:var(--faint)">${ic(L[0],11,2)}</span>
-      <span class="nm">${esc(s.n)}</span>${ucHTML(s)}${bkHTML(s)}${app ? '<span class="tag">Claude app</span>' : ''}<span class="tt">${esc(s.t || s.ns || (app ? s.lm : '') || '')}</span>
+      <span class="nm">${esc(s.n)}</span>${bkHTML(s)}${app ? '<span class="tag">Claude app</span>' : ''}<span class="tt">${esc(s.t || s.ns || (app ? s.lm : '') || '')}</span>${ucHTML(s)}
       <span class="age">${ago(s.ca || s.la)}</span></div>`;
   }
   const st = stateOf(s), fresh = isNewAnswer(s);
@@ -867,11 +869,11 @@ function itemHTML(s, ci){
   return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}" data-k="${esc(s.k)}">
     <span class="ico" title="${esc(tip)}" style="color:${sel ? 'var(--sel-ink)' : `var(${L[3]})`}">${ic(L[0], 14, 2.2, st==='working'?'spin':'')}</span>
     <span class="body">
-      <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${ucHTML(s)}${bkHTML(s)}
+      <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${bkHTML(s)}
         <span class="age">${ago(s.la)}</span>
       </span>
       <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>
-      <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(LOGIN_ICON[s.lg]||'person',10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${s.cwd ? `<span class="dir${s.mv || s.ml ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
+      <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(LOGIN_ICON[s.lg]||'person',10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
     </span></div>`;
 }
 

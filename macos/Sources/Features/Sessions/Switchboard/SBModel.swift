@@ -186,6 +186,9 @@ struct SBEntry: Codable {
     /// The work tree it last worked in (its slot, or the folder its conversation was in): its
     /// changes are looked at there also while it does not run.
     var wt_folder: String?
+    /// Its own id for simplero-slot (SWITCHBOARD_SESSION in its terminal): the same for every
+    /// run of the conversation, so a resumed session keeps its slot.
+    var owner: String?
 
     /// The end of the terminal, for the summary. Not saved.
     var tail: String? = nil
@@ -195,7 +198,7 @@ struct SBEntry: Codable {
              closed_at, closed_reason, opening_at, workspace_id, surface_id, pid, last_seen, resume_cmd, backend,
              screen, working_line, last_message, last_message_at, last_activity, artifacts, summary, summary_key,
              split, state, parked, archived, archived_at, ack_key, was, closing, tab_title, shared_ws,
-             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen, wt_folder
+             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen, wt_folder, owner
     }
 
     init(key: String, agent: String?) {

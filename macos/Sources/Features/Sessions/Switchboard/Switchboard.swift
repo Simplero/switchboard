@@ -413,6 +413,7 @@ final class Switchboard {
             every[key] = min(every[key] ?? 600, e.isOpen ? 60 : 600)
         }
         if changed { save() }
+        writeSlotOwners()
         worktreeOf = of
         worktrees = worktrees.filter { k, _ in of.values.contains(k) }
         let stale = Set(every.filter { k, t in now - (worktrees[k]?.at ?? 0) >= t }.keys)
@@ -776,6 +777,8 @@ final class Switchboard {
                 n.custom_name = false
                 return n
             }()
+            if let o = pendingOwners.removeValue(forKey: sf), e.owner == nil { e.owner = o }
+            if e.owner == nil { e.owner = UUID().uuidString.lowercased() }
             if let given = pendingNames.removeValue(forKey: sf) {
                 e.name = given.name
                 e.custom_name = true
@@ -1359,15 +1362,51 @@ final class Switchboard {
     }
 
     /// A terminal for an agent: a new session, or a tab of the session `tabOf` is in.
+    /// `owner`: the session's id for simplero-slot (SWITCHBOARD_SESSION); a new one for a new session.
     private func openAgentTerminal(cwd: String?, command: String, loginDir: String?, focus: Bool,
-                                   split: Bool = false, tabOf: String? = nil) -> String? {
+                                   split: Bool = false, tabOf: String? = nil, owner: String? = nil) -> String? {
         var env: [String: String] = [:]
         if let d = loginDir, d != "~/.claude" { env["CLAUDE_CONFIG_DIR"] = SBPaths.expand(d) }
+        let owner = owner ?? UUID().uuidString.lowercased()
+        env["SWITCHBOARD_SESSION"] = owner
         let folder = SBPaths.expand(cwd ?? Self.defaultFolder)
         // No fixed title: it would hide the one Claude sets (its own name, or the /rename name).
         guard let made = SessionsAPI.openTab(cwd: folder, input: command + "\n", env: env, focus: focus, split: split, tabOf: tabOf) else { return nil }
         recentNew[made.id] = now
+        pendingOwners[made.id] = owner
         return made.id
+    }
+
+    /// The SWITCHBOARD_SESSION a terminal was opened with, until its session has a row.
+    private var pendingOwners: [String: String] = [:]
+
+    /// Which conversation works where, for simplero-slot (~/.cache/simplero-slot/switchboard.json):
+    /// every session here that is not archived, by the id simplero-slot sees (Claude's own
+    /// conversation id, else SWITCHBOARD_SESSION), with its process and the work tree it works in.
+    /// simplero-slot gives no slot away while its conversation is listed here.
+    private var slotOwnersWritten = ""
+    private var slotOwnersAt: Double = 0
+    private func writeSlotOwners() {
+        var convs: [String: [String: Any]] = [:]
+        for e in reg.sessions.values where e.machine == nil && e.agent != nil && e.agent != "shell" && e.archived != true {
+            var v: [String: Any] = ["open": e.isOpen, "name": e.name ?? ""]
+            if e.isOpen, let pid = e.pid { v["pid"] = pid }
+            if let w = e.wt_folder { v["wt"] = SBPaths.expand(w) }
+            if e.agent == "claude", let sid = e.session_id { convs["claude:" + sid] = v }
+            if let o = e.owner { convs["sb:" + o] = v }
+        }
+        guard let body = try? JSONSerialization.data(withJSONObject: convs, options: [.sortedKeys]) else { return }
+        let text = String(decoding: body, as: UTF8.self)
+        // Again when it changed, and once a minute so simplero-slot sees Switchboard runs.
+        guard text != slotOwnersWritten || now - slotOwnersAt >= 60 else { return }
+        slotOwnersWritten = text
+        slotOwnersAt = now
+        let out = "{\"at\":\(Int(now)),\"convs\":\(text)}"
+        let dir = SBPaths.home + "/.cache/simplero-slot"
+        SBFiles.queue.async {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            _ = SBFiles.writeAtomic(Data(out.utf8), dir + "/switchboard.json")
+        }
     }
 
     // MARK: Actions
@@ -1494,7 +1533,10 @@ final class Switchboard {
         }
         // A session on another machine: the terminal here only runs ssh (its folder is there).
         let here = e.machine == nil ? e.cwd : "~"
-        guard let sf = openAgentTerminal(cwd: here, command: cmd, loginDir: e.machine == nil ? e.login_dir : nil, focus: focus, split: split, tabOf: tabOf) else {
+        // The same SWITCHBOARD_SESSION as before: simplero-slot gives it its own slot back.
+        let owner = e.owner ?? UUID().uuidString.lowercased()
+        if e.owner == nil { update(k) { $0.owner = owner } }
+        guard let sf = openAgentTerminal(cwd: here, command: cmd, loginDir: e.machine == nil ? e.login_dir : nil, focus: focus, split: split, tabOf: tabOf, owner: owner) else {
             return (false, "Switchboard could not open a terminal.", nil)
         }
         update(k) { x in

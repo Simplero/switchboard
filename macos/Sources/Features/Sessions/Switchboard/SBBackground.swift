@@ -587,12 +587,28 @@ enum SBBackground {
         return "Claude Code-credentials-" + hash.prefix(8)
     }
 
-    /// Plan usage of one login ({"h5": {"p", "r"}, "wk": {"p", "r"}}), read with the token
-    /// Claude Code keeps in the keychain. Never refreshes the token: Claude Code does that.
-    static func fetchUsage(_ loginDir: String) -> [String: Any]? {
+    /// What one read of a login found.
+    struct UsageRead {
+        /// Plan usage ({"h5": {"p", "r"}, "wk": {"p", "r"}, "rs"}); nil when the API did not answer.
+        var usage: [String: Any]?
+        /// When the sign-in ends (refreshTokenExpiresAt, epoch seconds), if the keychain says.
+        var signInEnds: Double?
+        /// The API refused a token that is not out of date: the sign-in stopped working.
+        var refused = false
+    }
+
+    /// Plan usage of one login, read with the token Claude Code keeps in the keychain, and when
+    /// its sign-in ends. Never refreshes the token: Claude Code does that. Nil when the keychain
+    /// has no sign-in for the login. Reads only the token and the two times, never prints them.
+    static func fetchUsage(_ loginDir: String) -> UsageRead? {
         guard let r = run("/usr/bin/security", ["find-generic-password", "-s", keychainService(loginDir), "-w"], timeout: 5),
               let j = try? JSONSerialization.jsonObject(with: Data(SBScreen.strip(r.out).utf8)) as? [String: Any],
-              let token = (j["claudeAiOauth"] as? [String: Any])?["accessToken"] as? String else { return nil }
+              let oauth = j["claudeAiOauth"] as? [String: Any],
+              let token = oauth["accessToken"] as? String else { return nil }
+        func secs(_ x: Any?) -> Double? { (x as? NSNumber).map { $0.doubleValue / 1000 } }
+        var read = UsageRead(signInEnds: secs(oauth["refreshTokenExpiresAt"]))
+        // A token past its time is only stale: Claude Code gets a new one when it next runs.
+        let fresh = secs(oauth["expiresAt"]).map { $0 > Date().timeIntervalSince1970 + 60 } ?? false
         // cedar_ember: the limit resets the account has left. Only Claude Code's own client
         // name gets them (another name gets "ineligible: surface").
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")!)
@@ -602,12 +618,15 @@ enum SBBackground {
         req.timeoutInterval = 8
         let sem = DispatchSemaphore(value: 0)
         var body: Data?
+        var status = 0
         URLSession.shared.dataTask(with: req) { d, resp, _ in
-            if (resp as? HTTPURLResponse)?.statusCode == 200 { body = d }
+            status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200 { body = d }
             sem.signal()
         }.resume()
         _ = sem.wait(timeout: .now() + 10)
-        guard let body, let d = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        if (status == 401 || status == 403) && fresh { read.refused = true }
+        guard let body, let d = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return read }
         func part(_ x: Any?) -> Any {
             guard let x = x as? [String: Any], let u = x["utilization"] as? Double else { return NSNull() }
             return ["p": Int(u.rounded()), "r": x["resets_at"] ?? NSNull()]
@@ -629,7 +648,8 @@ enum SBBackground {
                 for _ in 0..<left { resets.append([label, ends ?? NSNull(), x["usable_now"] as? Bool ?? false, kind]) }
             }
         }
-        return ["h5": part(d["five_hour"]), "wk": part(d["seven_day"]), "rs": resets]
+        read.usage = ["h5": part(d["five_hour"]), "wk": part(d["seven_day"]), "rs": resets]
+        return read
     }
 
     // MARK: Artifact links

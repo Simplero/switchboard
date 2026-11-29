@@ -801,6 +801,7 @@ final class Switchboard {
                 n.custom_name = false
                 return n
             }()
+            let shownBefore = e.isOpen && e.surface_id == sf
             if let o = pendingOwners.removeValue(forKey: sf), e.owner == nil { e.owner = o }
             if e.owner == nil { e.owner = UUID().uuidString.lowercased() }
             if let given = pendingNames.removeValue(forKey: sf) {
@@ -838,6 +839,7 @@ final class Switchboard {
             // You switch logins on purpose (quota), so the running login is the truth.
             // Reopen always uses the login a session last ran with.
             e.login_dir = a.loginDir
+            if a.kind == "claude", a.machine == nil { noteLoginError(key, e, screen, new: !shownBefore) }
             let st = SBScreen.state(screen)
             e.screen = st
             e.working_line = st == "working" ? SBScreen.workingLine(screen) : ""
@@ -894,6 +896,8 @@ final class Switchboard {
         pendingNames = pendingNames.filter { now - $0.value.at < 300 }
         needsSince = needsSince.filter { seen.contains($0.key) }
         answeredAt = answeredAt.filter { seen.contains($0.key) }
+        loginErrorSeen = loginErrorSeen.filter { seen.contains($0.key) }
+        loginErrorQuiet = loginErrorQuiet.filter { seen.contains($0.key) && now < $0.value }
         let liveIDs = Set(terms.map(\.id))
         screenMemo = screenMemo.filter { liveIDs.contains($0.key) }
         for (ws, ts) in byWS where !agentWSs.contains(ws) {
@@ -1020,22 +1024,28 @@ final class Switchboard {
         publish()
     }
 
-    /// Every 60 s: plan usage (every 3 minutes), artifact links.
+    /// Every 60 s: plan usage and sign-ins (every 3 minutes; every minute for 10 minutes after
+    /// Sign in again), artifact links.
     private func slowWork() {
         let sessions = reg.sessions.values.compactMap { e in e.session_id.map { ($0, e.login_dir) } }
-        let fetchUsage = now - usageAt >= 180
+        let fetchUsage = now - usageAt >= (now < signInWatchUntil ? 60 : 180)
         if fetchUsage { usageAt = now }
         Task.detached(priority: .utility) {
             var fresh: [String: [String: Any]] = [:]
+            var reads: [String: SBBackground.UsageRead] = [:]
             if fetchUsage {
-                for d in SBLogins.dirs { if let u = SBBackground.fetchUsage(d) { fresh[d] = u } }
+                for d in SBLogins.dirs {
+                    guard let r = SBBackground.fetchUsage(d) else { continue }
+                    reads[d] = r
+                    if let u = r.usage { fresh[d] = u }
+                }
             }
             SBBackground.indexArtifacts(sessions.map { (sid: $0.0, loginDir: $0.1) })
             let arts = SBBackground.artifactsBySession()
             await MainActor.run {
                 let sb = Switchboard.shared
                 sb.artifacts = arts
-                if fetchUsage { sb.updateUsage(fresh) }
+                if fetchUsage { sb.updateSignIns(reads); sb.updateUsage(fresh) }
             }
         }
     }
@@ -1212,8 +1222,10 @@ final class Switchboard {
                 let st = SBMachines.status[m.name]
                 return ["n": m.name, "ok": st.map { $0.ok as Any } ?? NSNull(), "msg": st?.message ?? ""]
             },
-            "s": rows.map(compact), "ot": [], "grp": [], "use": usage,
+            "s": rows.map(compact), "ot": [], "grp": [], "use": usageWithSignIns,
             "lfull": fullLogins, "lroom": loginWithRoom ?? NSNull(),
+            // The logins whose sign-in stopped working (use[d].out says since when).
+            "lout": signedOutLogins,
             // Move all to: per login, how many of its sessions wait to move to another login.
             "lmw": Dictionary(uniqueKeysWithValues: SBLogins.dirs.map { ($0, loginMovesWaiting(from: $0)) }),
         ]
@@ -1490,6 +1502,7 @@ final class Switchboard {
             let r = newClaude(msg["login"] as? String ?? "~/.claude", focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
                               prompt: msg["prompt"] as? String, name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
             return (r.ok, r.message)
+        case "signin": return signInAgain(msg["login"] as? String ?? "")
         case "resume_id": return await resumeID(msg["id"] as? String ?? "", login: msg["login"] as? String)
         case "resume_conv": return await resumeConversation(msg["key"] as? String ?? "", force: msg["force"] as? Bool == true)
         case "restore": return await restore(msg["keys"] as? [String])
@@ -1550,10 +1563,10 @@ final class Switchboard {
         if runningElsewhere(k) != nil {
             return (false, "“\(e.name ?? "This session")” still runs outside Switchboard (\(elsewhereName(e))). Click its row in the sidebar to move it here.", nil)
         }
-        // Its login is almost out: it starts with the login that has room (see switchOffFullLogins).
+        // Its login is almost out or signed out: it starts with the login that has room (see switchOffFullLogins).
         if e.agent == "claude", e.backend != "claude-app", !switching.contains(k),
-           fullLogins.contains(SBLogins.norm(e.login_dir)), let to = loginWithRoom {
-            SessionSwitchLog.did("“\(e.name ?? k)” starts on \(SBLogins.short(to)): \(SBLogins.short(e.login_dir)) is almost out")
+           leaves(SBLogins.norm(e.login_dir), remote: e.machine != nil), let to = loginWithRoom {
+            SessionSwitchLog.line("“\(e.name ?? k)” starts on \(SBLogins.short(to)): \(leaveReason(SBLogins.norm(e.login_dir)))")
             update(k) { $0.login_dir = to }
             e.login_dir = to
         }
@@ -2069,45 +2082,176 @@ final class Switchboard {
         SBLogins.dirs.filter { (usePct($0, "wk") ?? 0) >= Self.loginFullAt || (usePct($0, "h5") ?? 0) >= Self.loginFullAt }
     }
 
-    /// Where sessions go from a login that is almost out: of the logins with room (under 95% of
-    /// the week, under 90% of the 5 hours), the one whose week resets first. What it has left
-    /// is lost at that reset, so it is used first.
+    /// Where sessions go from a login that is almost out or signed out: of the logins with room
+    /// (under 95% of the week, under 90% of the 5 hours, signed in), the one whose week resets
+    /// first. What it has left is lost at that reset, so it is used first.
     var loginWithRoom: String? {
         SBLogins.dirs
             .filter { d in
                 guard let wk = usePct(d, "wk") else { return false }   // usage not known: not signed in
-                return wk < 95 && (usePct(d, "h5") ?? 0) < 90
+                return wk < 95 && (usePct(d, "h5") ?? 0) < 90 && signedOutSince(d) == nil
             }
             .min { a, b in (weekResets(a) ?? .distantFuture, usePct(a, "wk") ?? 100) < (weekResets(b) ?? .distantFuture, usePct(b, "wk") ?? 100) }
     }
 
-    /// Each scan: every running Claude session on a login that is almost out switches to the
-    /// login with room once its turn is over (not working, no permission question, nothing typed
-    /// in its prompt; the session in front after 15 s of that, the others after 3 s). One that
-    /// its limit stopped mid-turn gets "continue". Sessions that do not run switch when they open.
+    /// The logins whose sessions leave: almost out, or signed out.
+    var leavingLogins: [String] { SBLogins.dirs.filter { leaves($0, remote: false) } }
+
+    /// Sessions of this login leave it. A session on another machine uses that machine's sign-in,
+    /// so only the plan limit counts for it.
+    func leaves(_ d: String, remote: Bool) -> Bool {
+        fullLogins.contains(d) || (!remote && signedOutSince(d) != nil)
+    }
+
+    /// Why sessions leave a login, for the switch log.
+    private func leaveReason(_ d: String) -> String {
+        "\(SBLogins.short(d)) \(signedOutSince(d) != nil ? "signed out" : "almost out")"
+    }
+
+    /// Each scan: every running Claude session on a login that is almost out or signed out
+    /// switches to the login with room once its turn is over (not working, no permission
+    /// question, nothing typed in its prompt; the session in front after 15 s of that, the others
+    /// after 3 s). One that its limit or the sign-in error stopped mid-turn gets "continue".
+    /// Sessions that do not run switch when they open.
     private func switchOffFullLogins() {
-        let full = Set(fullLogins)
-        guard !full.isEmpty else { limitFreeSince = [:]; limitNoRoomNoted = false; return }
+        let leaving = Set(leavingLogins)
+        guard !leaving.isEmpty else { limitFreeSince = [:]; limitNoRoomNoted = false; return }
         guard let to = loginWithRoom else {
-            if !limitNoRoomNoted { limitNoRoomNoted = true; SessionSwitchLog.did("logins almost out (\(full.map { SBLogins.short($0) }.sorted().joined(separator: ", "))), and no login has room") }
+            if !limitNoRoomNoted { limitNoRoomNoted = true; SessionSwitchLog.line("logins almost out or signed out (\(leaving.map { leaveReason($0) }.sorted().joined(separator: ", "))), and no login has room") }
             return
         }
         limitNoRoomNoted = false
         for (k, e) in reg.sessions where e.isOpen && e.agent == "claude" && e.backend != "claude-app" && e.session_id != nil
-            && full.contains(SBLogins.norm(e.login_dir)) && e.move_to == nil && !switching.contains(k) && !moving.contains(k) {
+            && leaves(SBLogins.norm(e.login_dir), remote: e.machine != nil) && e.move_to == nil && !switching.contains(k) && !moving.contains(k)
+            && !(e.surface_id.map { signInSurfaces[$0] != nil } ?? false) {
             let front = e.surface_id != nil && e.surface_id == SessionsStore.shared.focusedSurfaceID
             guard moveBlocker(k, asked: true) == nil else { limitFreeSince[k] = nil; continue }
             guard let since = limitFreeSince[k] else { limitFreeSince[k] = now; continue }
             guard now - since >= (front ? 15 : 3) else { continue }
             limitFreeSince[k] = nil
-            let stopped = e.surface_id.flatMap { SessionsAPI.surface(id: $0) }.flatMap { SessionsAPI.activeText(of: $0) }.map(SBScreen.hitLimit) ?? false
-            let name = e.name ?? "This session", from = SBLogins.short(e.login_dir)
+            let screen = e.surface_id.flatMap { SessionsAPI.surface(id: $0) }.flatMap { SessionsAPI.activeText(of: $0) }
+            let stopped = screen.map { SBScreen.hitLimit($0) || SBScreen.loginFailed($0) } ?? false
+            let name = e.name ?? "This session", from = SBLogins.short(e.login_dir), why = leaveReason(SBLogins.norm(e.login_dir))
             Task { @MainActor in
                 let (ok, message) = await self.switchLogin(k, to, focus: front, typeAfter: stopped ? "continue" : nil)
-                SessionSwitchLog.did("“\(name)” \(from) → \(SBLogins.short(to)) (\(from) almost out)\(ok ? "" : ": " + message)")
+                SessionSwitchLog.line("“\(name)” \(from) → \(SBLogins.short(to)) (\(why))\(ok ? "" : ": " + message)")
                 self.publish()
             }
         }
+    }
+
+    // MARK: Sign-ins: a login whose sign-in ends or stopped working
+
+    /// When each login's sign-in ends (the keychain's refreshTokenExpiresAt, epoch seconds).
+    private(set) var signInEnds: [String: Double] = [:]
+    /// Since when a login is signed out: a session showed Claude's sign-in error, or the usage
+    /// API refused a token that is not out of date.
+    private var signedOutAt: [String: Double] = [:]
+    /// Per session: the last lines of the sign-in error on its screen that counted already, or
+    /// that were there before the login worked again. The same error counts once.
+    private var loginErrorSeen: [String: String] = [:]
+
+    /// Since when a login is signed out, or nil when it works. A sign-in whose end has passed is
+    /// signed out from that time.
+    func signedOutSince(_ d: String) -> Double? {
+        if let t = signedOutAt[d] { return t }
+        if let end = signInEnds[d], end <= now { return end }
+        return nil
+    }
+
+    /// The logins whose sign-in stopped working.
+    var signedOutLogins: [String] { SBLogins.dirs.filter { signedOutSince($0) != nil } }
+
+    /// The usage of each login for the pages, with when its sign-in ends ("se") and since when
+    /// it is signed out ("out"), both epoch seconds.
+    private var usageWithSignIns: [String: Any] {
+        var out = usage
+        for d in SBLogins.dirs {
+            var u = (usage[d] as? [String: Any]) ?? [:]
+            u["se"] = signInEnds[d].map { Int($0) } ?? NSNull()
+            u["out"] = signedOutSince(d).map { Int($0) } ?? NSNull()
+            out[d] = u
+        }
+        return out
+    }
+
+    /// The first 20 s a terminal shows a session: a resumed conversation shows its old messages,
+    /// and an old sign-in error among them does not count.
+    private var loginErrorQuiet: [String: Double] = [:]
+
+    /// Each scan, for an open Claude session on this Mac: its screen shows Claude's sign-in error.
+    /// `new`: this terminal shows the session for the first time.
+    private func noteLoginError(_ k: String, _ e: SBEntry, _ screen: String, new: Bool) {
+        if new { loginErrorQuiet[k] = now + 20 }
+        guard SBScreen.loginFailed(screen) else { loginErrorSeen[k] = nil; return }
+        let tail = SBScreen.lastLines(screen).joined(separator: "\n")
+        guard loginErrorSeen[k] != tail else { return }
+        loginErrorSeen[k] = tail
+        if now < (loginErrorQuiet[k] ?? 0) { return }
+        markSignedOut(SBLogins.norm(e.login_dir), because: "“\(e.name ?? k)” shows the sign-in error")
+    }
+
+    private func markSignedOut(_ d: String, because why: String) {
+        guard signedOutAt[d] == nil else { return }
+        signedOutAt[d] = now
+        SessionSwitchLog.did("\(SBLogins.short(d)) signed out: \(why)")
+    }
+
+    /// The login works again. The sign-in errors on its sessions' screens are old now: they do
+    /// not count again (a new error does).
+    private func markSignedIn(_ d: String, because why: String) {
+        for (k, e) in reg.sessions where e.isOpen && e.agent == "claude" && e.machine == nil && SBLogins.norm(e.login_dir) == d {
+            guard let sf = e.surface_id else { continue }
+            let screen = screenOf(sf)
+            if SBScreen.loginFailed(screen) { loginErrorSeen[k] = SBScreen.lastLines(screen).joined(separator: "\n") }
+        }
+        guard signedOutAt.removeValue(forKey: d) != nil else { return }
+        SessionSwitchLog.did("\(SBLogins.short(d)) signed in again: \(why)")
+    }
+
+    /// Every 3 minutes, from the usage reads: when each sign-in ends, and which logins stopped
+    /// working. A new sign-in in the keychain or an answer from the usage API means it works.
+    func updateSignIns(_ reads: [String: SBBackground.UsageRead]) {
+        for (d, r) in reads {
+            if let end = r.signInEnds {
+                if let old = signInEnds[d], old != end { markSignedIn(d, because: "a new sign-in") }
+                signInEnds[d] = end
+            }
+            if r.usage != nil { markSignedIn(d, because: "the usage API answers") }
+            else if r.refused { markSignedOut(d, because: "the usage API refused its token") }
+        }
+    }
+
+    /// For checks (/sb/limits): when a login's sign-in ends ("se", epoch seconds, or null), and
+    /// whether it is signed out ("out"), until the next usage read (3 minutes).
+    func setSignInForCheck(_ x: [String: Any]) {
+        for (d, v) in x {
+            guard SBLogins.dirs.contains(d), let v = v as? [String: Any] else { continue }
+            if v.keys.contains("se") { signInEnds[d] = (v["se"] as? NSNumber)?.doubleValue }
+            if let out = v["out"] as? Bool {
+                if out { markSignedOut(d, because: "a check") } else { markSignedIn(d, because: "a check") }
+            }
+        }
+        usageAt = now
+        publish()
+    }
+
+    /// The terminals that Sign in again opened (terminal id → when). They stay on their login.
+    private var signInSurfaces: [String: Double] = [:]
+    /// Until then the usage reads come every minute, not every 3 minutes: a new sign-in shows soon.
+    private(set) var signInWatchUntil: Double = 0
+
+    /// Sign in again: a new Claude session of the login, in front, whose first message is /login.
+    /// You finish the sign-in in the browser. The next usage read sees the new sign-in.
+    func signInAgain(_ d: String) -> (Bool, String) {
+        guard SBLogins.dirs.contains(d) else { return (false, "Unknown login \(d).") }
+        SessionSwitchLog.did("Sign in again: \(SBLogins.short(d))")
+        let r = newClaude(d, focus: true, prompt: "/login")
+        guard r.ok else { return (false, r.message) }
+        signInSurfaces = signInSurfaces.filter { now - $0.value < 1800 }
+        if let sf = r.surface { signInSurfaces[sf] = now }
+        signInWatchUntil = now + 600
+        return (true, "Finish the sign-in to \(SBLogins.short(d)) in the browser.")
     }
 
     /// Each scan: the sessions that wait to move and are free now (on two looks 3 s apart) move.

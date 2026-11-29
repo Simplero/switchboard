@@ -671,10 +671,15 @@ final class SessionsAPI {
             let surf = (sel?.windowController as? BaseTerminalController)?.surfaceTree.root?.leaves().map { String($0.id.uuidString.prefix(8)) } ?? []
             return (200, ["trace": SessionsAPI.keyTrace, "now": SessionsAPI.responderName(sel?.firstResponder), "tab_terminals": surf])
         case ("GET", "/sb/limits"), ("POST", "/sb/limits"):
-            // For checks: the logins almost out and the login with room. POST {"use": {login:
-            // {"wk": {"p", "r"}, "h5": {"p"}}}} sets plan usage until the next fetch (3 minutes).
-            if req.method == "POST", let u = req.json["use"] as? [String: Any] { Switchboard.shared.setUsageForCheck(u) }
-            return (200, ["full": Switchboard.shared.fullLogins, "room": (Switchboard.shared.loginWithRoom as Any?) ?? NSNull()])
+            // For checks: the logins almost out, the logins signed out and the login with room.
+            // POST {"use": {login: {"wk": {"p", "r"}, "h5": {"p"}}}} sets plan usage, and
+            // {"signin": {login: {"se": epoch seconds or null, "out": true/false}}} when a sign-in
+            // ends and whether it is signed out, until the next fetch (3 minutes).
+            let sb = Switchboard.shared
+            if req.method == "POST", let u = req.json["use"] as? [String: Any] { sb.setUsageForCheck(u) }
+            if req.method == "POST", let x = req.json["signin"] as? [String: Any] { sb.setSignInForCheck(x) }
+            return (200, ["full": sb.fullLogins, "out": sb.signedOutLogins, "leaving": sb.leavingLogins,
+                          "se": sb.signInEnds.mapValues { Int($0) }, "room": (sb.loginWithRoom as Any?) ?? NSNull()])
         case ("GET", "/sb/switchlog"):
             // For checks: the end of the log of session switches, and the sidebar's away state.
             let text = (try? String(contentsOfFile: SessionSwitchLog.path, encoding: .utf8)) ?? ""

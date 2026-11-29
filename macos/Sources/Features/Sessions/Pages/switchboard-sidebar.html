@@ -129,6 +129,19 @@ button{font:inherit;color:inherit;cursor:default}
 .apbtn .go{margin-left:auto;flex:none;font-size:12px;font-weight:750;border:1.5px solid currentColor;border-radius:6px;padding:1px 8px}
 @keyframes apb{0%,100%{box-shadow:0 0 0 3px var(--alert-soft)}50%{box-shadow:0 0 0 7px var(--alert-soft)}}
 @media (prefers-reduced-motion: reduce){.apbtn{animation:none}}
+/* A login whose sign-in stopped working, or ends in less than 2 days: above the pins too, with
+   an icon and words (never color alone). Sign in again opens Claude's /login. */
+.sibtn{display:flex;align-items:center;gap:10px;width:100%;border:1.5px solid var(--alert);border-radius:10px;padding:8px 11px;background:var(--alert-soft);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.sibtn.soon{border-color:var(--needs);background:var(--needs-soft)}
+.sibtn > svg{flex:none;color:var(--alert)}
+.sibtn.soon > svg{color:var(--needs)}
+.sibtn:hover{filter:brightness(1.04)}
+.sibtn .pt{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.sibtn b{font-size:13px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sibtn small{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sibtn .go{margin-left:auto;flex:none;font-size:12px;font-weight:750;border:1.5px solid currentColor;border-radius:6px;padding:1px 8px;white-space:nowrap}
+.subbtn .rs.so{color:var(--alert);font-weight:700}
+.subbtn .rs.so.soon{color:var(--needs)}
 .item.approve:not(.sel){background:var(--alert-soft)}
 .item.approve{box-shadow:inset 4px 0 0 var(--alert)}
 .item.approve .ico{color:var(--alert)!important}
@@ -330,6 +343,7 @@ svg{flex-shrink:0}
       <span class="key" id="qkey">⌘O</span>
     </label>
     </div>
+    <div id="signin" class="oklist" hidden></div>
     <div id="approve" class="oklist" hidden></div>
     <div id="pins" class="pins" hidden></div>
     <div class="row"><span class="cap">Columns</span><span class="seg" id="colseg"></span></div>
@@ -1000,9 +1014,9 @@ function idHitHTML(){
     ? `<button class="newbtn" data-resume="${esc(idHit.id)}" data-login="">Go to it</button>`
     : `<span class="lbl">Resume with</span>` + logins.map(([d, n]) => {
         // A login that is almost out cannot take it: Switchboard would move it at once.
-        const full = (data?.lfull || []).includes(d), room = !full && (data?.lfull || []).includes(idHit.login) && data?.lroom === d;
-        const tags = [d === idHit.login ? 'last used' : '', full ? 'almost out' : '', room ? 'has room' : ''].filter(Boolean).join(', ');
-        return `<button class="newbtn" data-resume="${esc(idHit.id)}" data-login="${d}"${full ? ' disabled title="This login is almost out. Pick a login with room."' : ''}>${n}${tags ? ' · ' + tags : ''}</button>`;
+        const so = (data?.lout || []).includes(d), full = so || (data?.lfull || []).includes(d), room = !full && leaving(idHit.login) && data?.lroom === d;
+        const tags = [d === idHit.login ? 'last used' : '', so ? 'signed out' : full ? 'almost out' : '', room ? 'has room' : ''].filter(Boolean).join(', ');
+        return `<button class="newbtn" data-resume="${esc(idHit.id)}" data-login="${d}"${full ? ` disabled title="This login is ${so ? 'signed out' : 'almost out'}. Pick a login with room."` : ''}>${n}${tags ? ' · ' + tags : ''}</button>`;
       }).join('');
   return `<div class="idhit">
     <div class="t">${esc(idHit.title || 'Conversation ' + short + '…')}</div>
@@ -1071,7 +1085,39 @@ function renderApprove(){
   el.innerHTML = asks.length ? `<span class="cap">Waiting for your OK · ${asks.length}</span>` + asks.map(s =>
     `<button class="apbtn" data-k="${esc(s.k)}" title="${esc(s.n)} waits for your OK to run something. Click to go to it, then answer in its terminal.">${ic('hand', 18, 2.4)}<span class="pt"><b>${esc(s.n)}</b><small>Approve: it waits for your OK${s.m ? ' · on ' + esc(s.m) : ''}</small></span><span class="go">Go</span></button>`).join('') : '';
 }
+// Sign-ins: when a login's sign-in ends (use[d].se) and since when it is signed out (use[d].out),
+// epoch seconds. Shown when it is signed out, or ends in less than 2 days.
+const SIGNIN_WARN = 48 * 3600;
+function signIn(d){
+  const u = (data?.use || {})[d] || {}, now = Date.now() / 1000;
+  if (u.out != null || (data?.lout || []).includes(d)) return {out: true, since: u.out};
+  if (u.se != null && u.se - now < SIGNIN_WARN) return {out: false, left: u.se - now};
+  return null;
+}
+// "in 5 hours", "in 2 days".
+function inWords(x){
+  const n = (v, w) => `in ${v} ${w}${v === 1 ? '' : 's'}`;
+  return x < 3600 ? n(Math.max(1, Math.round(x / 60)), 'minute') : x < 172800 ? n(Math.round(x / 3600), 'hour') : n(Math.round(x / 86400), 'day');
+}
+// A login that is almost out or signed out: its sessions leave it.
+const leaving = d => (data?.lfull || []).includes(d) || (data?.lout || []).includes(d);
+function renderSignIns(){
+  const el = $('#signin');
+  const rows = LOGINS.map(d => [d, signIn(d)]).filter(x => x[1]);
+  el.hidden = !rows.length;
+  const room = LOGINS.includes(data.lroom) ? data.lroom : null;
+  el.innerHTML = rows.map(([d, x]) => {
+    const name = loginName(d);
+    const head = x.out ? `${name} is signed out` : `${name} sign-in ends ${inWords(x.left)}`;
+    const sub = x.out
+      ? (room ? `Its Claude sessions move to ${loginName(room)} when their turn is over.` : 'No other login has room for its sessions.')
+      : 'Sign in again before then. Its sessions keep working.';
+    const tip = `${head}${x.out && x.since ? ' (since ' + ago(x.since) + ' ago)' : ''}. ${sub} Click Sign in again: a new Claude session of ${name} opens /login. Finish the sign-in in the browser.`;
+    return `<button class="sibtn${x.out ? '' : ' soon'}" data-signin="${d}" title="${esc(tip)}">${ic(x.out ? 'warn' : 'clock', 18, 2.4)}<span class="pt"><b>${esc(head)}</b><small>${esc(sub)}</small></span><span class="go">Sign in again</span></button>`;
+  }).join('');
+}
 function renderPins(){
+  renderSignIns();
   renderApprove();
   const el = $('#pins');
   const pins = data.s.filter(isPin).sort((a, b) => a.pn - b.pn);
@@ -1160,16 +1206,21 @@ function subHTML(d){
   const rs = u.rs || [], full = rs.filter(r => (r[3] || 'week') === 'week').length;
   // Almost out (98%): Switchboard moves its sessions to the login with room (lroom).
   const out = (data.lfull || []).includes(d), room = LOGINS.includes(data.lroom) ? data.lroom : null;
-  const tip = [used == null ? `${name}: usage not known yet.` : `${name}: ${used}% of this week used${reset ? ', resets in ' + inT(reset) : ''}.`,
+  // Signed out, or the sign-in ends in less than 2 days: words in the tooltip and a mark on the button.
+  const si = signIn(d);
+  const tip = [...(si && si.out ? [`${name} is signed out${si.since ? ' (since ' + ago(si.since) + ' ago)' : ''}. ${room ? `Its Claude sessions move to ${loginName(room)} when their turn is over.` : 'No other login has room for its sessions.'} Sign in again: the button above the pins.`]
+      : si ? [`${name} sign-in ends ${inWords(si.left)}. Sign in again: the button above the pins.`] : []),
+    used == null ? `${name}: usage not known yet.` : `${name}: ${used}% of this week used${reset ? ', resets in ' + inT(reset) : ''}.`,
     ...(u.h5 && u.h5.p != null ? [`${u.h5.p}% of the 5-hour window used.`] : []),
     ...resetLines(rs),
     ...(out && room ? [`Almost out: its Claude sessions move to ${loginName(room)} when their turn is over.`] : out ? ['Almost out, and no other login has room.'] : []),
-    ...(!out && (data.lfull || []).length && room === d ? ['Claude sessions of a login that is almost out move here: its week resets first.'] : []),
+    ...(!out && LOGINS.some(leaving) && room === d ? ['Claude sessions of a login that is almost out or signed out move here: its week resets first.'] : []),
     ...((data.lmw || {})[d] ? [`${data.lmw[d]} of its sessions move to another login when their turn is over.`] : []),
     on ? 'Click to show the sessions of every login.' : `Click to show only the ${name} sessions.`,
     'Right-click to move all its sessions to another login.'].join('\n');
   return `<button class="subbtn${used != null && used >= 90 ? ' hi' : ''}" data-sub="${d}" aria-pressed="${on}" title="${esc(tip)}">`
     + `<span class="ln"><span class="nm">${on ? ic('check', 9, 3) : ''}${esc(name)}</span>`
+    + (si ? `<span class="rs so${si.out ? '' : ' soon'}" aria-label="${si.out ? 'signed out' : 'sign-in ends ' + inWords(si.left)}">${ic('warn', 10, 2.6)}</span>` : '')
     + (full ? `<span class="rs gr" aria-label="${full} full week ${full === 1 ? 'reset' : 'resets'} left">${ic('reset', 9, 2.4)}${full}</span>` : '')
     + `</span><span class="ln">${graph}<span class="pct">${used == null ? '–' : used + '%'}</span>`
     + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inT(reset)}</span>` : '') + `</span></button>`;
@@ -1245,10 +1296,10 @@ const nfWarm = () => bridge('newWarm', nf.agent === 'claude' ? {login: nf.login,
 // Where Claude runs: this Mac (empty), or another machine. Remembered, like the login.
 const machineList = () => (data && data.machines) || [];
 const lastMachine = () => { const m = store.get('newMachine', ''); return machineList().some(x => x.n === m) ? m : ''; };
-// The login you used last, unless it is almost out: then the one Switchboard moves sessions to.
+// The login you used last, unless it is almost out or signed out: then the one Switchboard moves sessions to.
 const lastLogin = () => {
   const l0 = store.get('newLogin', '~/.claude'), l = LOGINS.includes(l0) ? l0 : '~/.claude';
-  return (data?.lfull || []).includes(l) && LOGINS.includes(data?.lroom) ? data.lroom : l;
+  return leaving(l) && LOGINS.includes(data?.lroom) ? data.lroom : l;
 };
 const nfMsg = $('#nfmsg'), nfName = $('#nfname');
 const LOGIN_NAMES = {'~/.claude':'simplero.com','~/.claude-ccl':'corre.li','~/.claude-ccm':'correli.me'};
@@ -1490,6 +1541,8 @@ document.addEventListener('click', e => {
   if (t.closest('#newform')) return;
   const nb = t.closest('[data-new]'); if (nb){ openNew(nb.dataset.new); return; }
   if (t.closest('[data-newq]')){ newFromQuery(); return; }
+  const si = t.closest('[data-signin]');
+  if (si){ op({op: 'signin', login: si.dataset.signin}); return; }
   const sb = t.closest('[data-sub]');
   if (sb){ loginFilter = loginFilter === sb.dataset.sub ? null : sb.dataset.sub; store.set('loginFilter', loginFilter); render(); return; }
   const cb = t.closest('[data-colboard]');

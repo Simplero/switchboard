@@ -102,11 +102,27 @@ enum SBScreen {
         return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    /// The last n lines of the screen that are not empty.
+    static func lastLines(_ screen: String, _ n: Int = 15) -> [String] {
+        Array(lines(screen).filter { !strip($0).isEmpty }.suffix(n))
+    }
+
     /// Claude stopped at its plan limit ("You've hit your limit", "usage limit reached") in the
     /// last lines of the screen.
     static func hitLimit(_ screen: String) -> Bool {
-        let last = lines(screen).filter { !strip($0).isEmpty }.suffix(15).joined(separator: "\n").lowercased()
+        let last = lastLines(screen).joined(separator: "\n").lowercased()
         return last.contains("hit your limit") || last.contains("usage limit reached") || last.contains("limit reached ∙") || last.contains("limit reached ·")
+    }
+
+    /// Claude's sign-in error: "Please run /login · API Error: 401 OAuth access token has expired",
+    /// "Not logged in · Please run /login". The words must start a line (after Claude's ⎿ or ⏺),
+    /// or, for the status line, come after "·" or a wide gap. A conversation that only talks
+    /// about the error does not count.
+    static let loginError = re(#"^\s*(?:[⎿⏺●✗]\s*)?(?:please run /login|not logged in\b|api error: 401\b.*oauth access token has expired)|(?:\s{2,}|·\s*)not logged in · (?:please )?run /login"#, .caseInsensitive)
+
+    /// Claude's sign-in stopped working: its error is in the last lines of the screen.
+    static func loginFailed(_ screen: String) -> Bool {
+        lastLines(screen).contains { matches(loginError, $0) }
     }
 
     /// "permission", "working" or "idle".

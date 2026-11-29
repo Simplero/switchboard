@@ -695,6 +695,7 @@ final class SessionsAPI {
                 case "note": b.toggleNote()
                 case "noteplace": b.notePos = nil; b.noteShown = true   // its first place
                 case "system": b.openFrontInSystemBrowser()                 // "Open in browser"
+                case "phone": b.front.map { $0.setPhone(!$0.phone) }        // Phone (⌘⇧M), on or off
                 default: break
                 }
                 if let k = req.json["key"] as? String {

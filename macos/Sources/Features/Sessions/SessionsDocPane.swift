@@ -107,6 +107,33 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     var openedURL: URL?
     /// Counts the looks for a Review line, so an older look stops when the link opens again.
     var reviewGen = 0
+
+    // MARK: Phone (⌘⇧M)
+
+    /// The tab shows its page as an iPhone does: 393 × 852 points (iPhone 16), with the iPhone
+    /// Safari user agent, so a server that checks it sends its mobile page.
+    @Published private(set) var phone = false
+    static let phoneSize = CGSize(width: 393, height: 852)
+    static let phoneAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    /// Where the page was scrolled before the reload for the other user agent.
+    private var scrollAfterLoad: Double?
+
+    /// Phone on or off. A page that shows reloads once, so its server gets the new user agent;
+    /// it scrolls back to about where it was.
+    func setPhone(_ on: Bool, reload: Bool = true) {
+        guard on != phone else { return }
+        phone = on
+        webView.customUserAgent = on ? Self.phoneAgent : nil
+        browser?.noteChanged()   // the page's place changes, and the tab's choice is saved
+        guard reload, webView.url != nil else { return }
+        webView.evaluateJavaScript("window.scrollY") { [weak self] v, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.scrollAfterLoad = (v as? NSNumber)?.doubleValue
+                self.webView.reload()
+            }
+        }
+    }
     private var observers: [NSKeyValueObservation] = []
     private var lastSignIn: Date = .distantPast
 
@@ -197,6 +224,8 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let y = scrollAfterLoad, y > 0 { webView.evaluateJavaScript("window.scrollTo(0, \(y))") }
+        scrollAfterLoad = nil
         fetchFavicon()
         browser?.changed()
         noteMissingStyles()
@@ -404,6 +433,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return nil
         }
         let page = DocPage(configuration: configuration)
+        page.setPhone(phone, reload: false)   // a tab opened from a phone tab is a phone tab too
         page.isDoc = action.request.url.map(SessionsDocPanes.isDoc) ?? false
         page.url = action.request.url
         browser.add(page, after: self)

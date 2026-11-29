@@ -482,6 +482,7 @@ final class SessionBrowser: ObservableObject {
                     t["n"] = ["a": p.noteAgent, "you": p.noteYou, "at": p.noteAt, "shown": p.noteShown, "own": p.noteFromHelper] as [String: Any]
                 }
                 if let o = p.openedURL { t["o"] = o.absoluteString }
+                if p.phone { t["ph"] = true }
                 return t
             },
             "at": Date().timeIntervalSince1970,
@@ -502,6 +503,7 @@ final class SessionBrowser: ObservableObject {
             page.isDoc = r["d"] as? Bool ?? SessionsDocPanes.isDoc(u)
             page.setPending(u, title: r["t"] as? String ?? "")
             page.openedURL = (r["o"] as? String).flatMap(URL.init(string:))
+            if r["ph"] as? Bool == true { page.setPhone(true, reload: false) }
             if let n = r["n"] as? [String: Any] {
                 page.noteAgent = n["a"] as? String ?? ""
                 page.noteYou = n["you"] as? String ?? ""
@@ -653,6 +655,7 @@ extension SessionsDocPanes {
     ///   ⌘\   Bigger / Smaller
     ///   ⌘J   show the note with the keyboard in it; again, hide it
     ///   ⌘⇧O  open the page in front in your own browser (its tab stays)
+    ///   ⌘⇧M  the tab in front as on a phone (iPhone 16), or full width again
     ///   ⌘T ⌘W ⌘⇧T   new tab, close the tab, open the last closed tab again: only while the
     ///        browser has the keyboard (else they stay Ghostty's: new tab, close)
     func handleKey(_ event: NSEvent) -> Bool {
@@ -671,6 +674,11 @@ extension SessionsDocPanes {
             // ⌘⇧O: the page in front opens in your own browser (while the browser shows).
             if ch == "o", let b, b.isOpen {
                 if !event.isARepeat { b.openFrontInSystemBrowser() }
+                return true
+            }
+            // ⌘⇧M: the tab in front as on a phone, or full width again.
+            if ch == "m", let b, let f = b.front {
+                if !event.isARepeat { f.setPhone(!f.phone) }
                 return true
             }
             guard ch == "t", inBrowser, let b else { return false }
@@ -728,6 +736,7 @@ extension SessionsAPI {
         let tabs: [[String: Any]] = b.shownTabs.map { p in
             ["title": p.name, "url": p.url?.absoluteString ?? "", "doc": p.isDoc, "front": p === b.front,
              "note": p.noteAgent, "you": p.noteYou, "note_shown": p.noteShown, "note_own": p.noteFromHelper,
+             "phone": p.phone,
              "loading": p.loading, "loaded": p.webView.url != nil, "favicon": p.favicon != nil]
         }
         let web = b.front?.webView
@@ -1011,6 +1020,11 @@ private struct BrowserToolbar: View {
 
     private var pills: [Pill] {
         var out = [Pill(symbol: "pencil", word: "Note", key: "⌘J", help: "Note: show the sticky note, with the keyboard in it (⌘J)", primary: false) { browser.toggleNote() }]
+        // Phone: on, it is filled and has a check mark (not only another color).
+        out.append(Pill(symbol: page.phone ? "checkmark" : "iphone", word: "Phone", key: "⌘⇧M",
+                        help: page.phone ? "Phone is on: the page shows as on an iPhone. Click to show it full width again (⌘⇧M)"
+                                         : "Phone: show this page as on an iPhone, 393 × 852 (⌘⇧M)",
+                        primary: page.phone) { page.setPhone(!page.phone) })
         if popped {
             out.append(Pill(symbol: "arrow.up.forward.app", word: "Open in browser", key: "⌘⇧O",
                             help: "Open in browser: open this page in your own browser (⌘⇧O)", primary: false) { browser.openFrontInSystemBrowser() })
@@ -1355,12 +1369,13 @@ final class BrowserPageHolder: NSView {
             return
         }
         // Another tab's page leaves.
-        for v in subviews where v !== web { v.removeFromSuperview() }
+        for v in subviews where v !== web && v !== bezel { v.removeFromSuperview() }
+        if bezel.superview !== self { addSubview(bezel, positioned: .below, relativeTo: nil) }
         if web.superview !== self {
             web.removeFromSuperview()
             web.frame = bounds
             web.autoresizingMask = [.width, .height]
-            addSubview(web, positioned: .below, relativeTo: nil)
+            addSubview(web, positioned: .above, relativeTo: bezel)   // over the phone frame
         }
         // The note: on top of the whole window (the window's frame view holds it, above the
         // content), so it lies over the terminal and the page and takes no room.
@@ -1375,9 +1390,32 @@ final class BrowserPageHolder: NSView {
         needsLayout = true
     }
 
+    /// Phone: the frame around the page, on a plain background.
+    private let bezel = PhoneBezel()
+
     override func layout() {
         super.layout()
-        if let web = browser.front?.webView, web.superview === self { web.frame = bounds }
+        if let page = browser.front, page.webView.superview === self {
+            let web = page.webView
+            if page.phone {
+                // An iPhone 16 in the middle; shorter when the place is not 852 points tall.
+                let size = DocPage.phoneSize, pad: CGFloat = 16
+                let h = min(size.height, max(200, bounds.height - 2 * pad)), w = min(size.width, max(200, bounds.width - 2 * pad))
+                web.autoresizingMask = []
+                web.frame = NSRect(x: ((bounds.width - w) / 2).rounded(), y: max(pad, ((bounds.height - h) / 2).rounded()), width: w, height: h)
+                web.wantsLayer = true
+                web.layer?.cornerRadius = 22
+                web.layer?.masksToBounds = true
+                bezel.isHidden = false
+                bezel.frame = bounds
+                bezel.phone = web.frame
+            } else {
+                web.layer?.cornerRadius = 0
+                web.frame = bounds
+                web.autoresizingMask = [.width, .height]
+                bezel.isHidden = true
+            }
+        }
         placeNote()
     }
 
@@ -1402,6 +1440,26 @@ final class BrowserPageHolder: NSView {
 
     deinit {
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+    }
+}
+
+/// Phone: a plain background over the whole page place, and a thin rounded frame around the
+/// phone-sized page.
+final class PhoneBezel: NSView {
+    var phone: NSRect = .zero { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        (dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.9, alpha: 1)).setFill()
+        bounds.fill()
+        let frame = NSBezierPath(roundedRect: phone.insetBy(dx: -5, dy: -5), xRadius: 27, yRadius: 27)
+        (dark ? NSColor(white: 0.03, alpha: 1) : NSColor(white: 0.16, alpha: 1)).setFill()
+        frame.fill()
+        // A thin light edge, so the phone shows on a dark background too.
+        frame.lineWidth = 1.5
+        (dark ? NSColor(white: 0.42, alpha: 1) : NSColor(white: 0.55, alpha: 1)).setStroke()
+        frame.stroke()
     }
 }
 

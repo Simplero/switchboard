@@ -246,7 +246,8 @@ final class SBAccount: NSObject, ObservableObject {
 
     enum Failure: Error { case answer }
 
-    private static func request(_ path: String, key: String) -> URLRequest {
+    /// A call to Simplero's mobile API with the person's key (SBAlerts uses it too).
+    static func request(_ path: String, key: String) -> URLRequest {
         var req = URLRequest(url: URL(string: server + "/api/mobile/v1/" + path)!)
         req.setValue(key, forHTTPHeaderField: "X-API-Key")
         req.setValue("application/json", forHTTPHeaderField: "Accept")

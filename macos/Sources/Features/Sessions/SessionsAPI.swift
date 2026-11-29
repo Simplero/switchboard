@@ -680,6 +680,12 @@ final class SessionsAPI {
             if req.method == "POST", let x = req.json["signin"] as? [String: Any] { sb.setSignInForCheck(x) }
             return (200, ["full": sb.fullLogins, "out": sb.signedOutLogins, "leaving": sb.leavingLogins,
                           "se": sb.signInEnds.mapValues { Int($0) }, "room": (sb.loginWithRoom as Any?) ?? NSNull()])
+        case ("GET", "/sb/alerts"), ("POST", "/sb/alerts"):
+            // For checks: each open session's blocked state and the phone alerts sent and
+            // dismissed (SBAlerts). POST {"after": {"approval": s, "stuck": s}, "at_mac": true |
+            // false | null, "reset": true} changes the waits and whether you count as at the Mac.
+            if req.method == "POST" { SBAlerts.shared.setForCheck(req.json) }
+            return (200, SBAlerts.shared.checkInfo())
         case ("GET", "/sb/switchlog"):
             // For checks: the end of the log of session switches, and the sidebar's away state.
             let text = (try? String(contentsOfFile: SessionSwitchLog.path, encoding: .utf8)) ?? ""

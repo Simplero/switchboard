@@ -342,6 +342,7 @@ final class Switchboard {
         if let app { mergeClaudeApp(app) }
         SBSpares.shared.tick()
         publish()
+        SBAlerts.shared.tick()
         if t0 - linksAt >= Self.linksEvery { linksAt = t0; refreshLinks() }
     }
 
@@ -2086,8 +2087,11 @@ final class Switchboard {
         ((usage[d] as? [String: Any])?[window] as? [String: Any])?["p"] as? Int
     }
 
-    private func weekResets(_ d: String) -> Date? {
-        guard let r = ((usage[d] as? [String: Any])?["wk"] as? [String: Any])?["r"] as? String else { return nil }
+    private func weekResets(_ d: String) -> Date? { resetsAt(d, "wk") }
+
+    /// When a login's week ("wk") or 5 hours ("h5") resets, from the last usage read.
+    func resetsAt(_ d: String, _ window: String) -> Date? {
+        guard let r = ((usage[d] as? [String: Any])?[window] as? [String: Any])?["r"] as? String else { return nil }
         return Self.isoDate(r)
     }
 

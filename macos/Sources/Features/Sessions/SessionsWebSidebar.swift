@@ -1073,10 +1073,11 @@ enum SessionsLinkOpener {
     /// before Ghostty opens it, used once).
     static var systemBrowserUntil = Date.distantPast
 
-    /// ⌘⇧-click on a terminal: open the link under the mouse in your own browser. True when
-    /// there was a link (the click then does nothing else).
-    @MainActor static func openLinkInSystemBrowser(_ view: Ghostty.SurfaceView, _ event: NSEvent) -> Bool {
-        systemBrowserUntil = Date().addingTimeInterval(1.5)
+    /// ⌘-click (the session's browser) or ⌘⇧-click (`systemBrowser`: your own browser) on a
+    /// terminal: open the link under the mouse. True when there was a link (the click then does
+    /// nothing else).
+    @MainActor static func openLinkUnderMouse(_ view: Ghostty.SurfaceView, _ event: NSEvent, systemBrowser: Bool) -> Bool {
+        if systemBrowser { systemBrowserUntil = Date().addingTimeInterval(1.5) }
         let opened = view.openLinkOnFocusClick(event)
         if !opened { systemBrowserUntil = .distantPast }
         return opened

@@ -661,6 +661,24 @@ final class SessionsAPI {
                 if let n = req.json["note"] as? String { b.setNote(n, fromHelper: true) }
                 if let y = req.json["you"] as? String { b.noteYou = y }
                 if let f = req.json["fold"] as? Bool { b.noteFolded = f; b.noteShown = true }
+                // {"click": [x, y], "mods": "command" | "command+shift"}: a real mouse click on the page
+                // in front, at that point (CSS pixels from its top left corner), with those keys held.
+                if let xy = req.json["click"] as? [Double], xy.count == 2, let web = b.front?.webView, let w = web.window {
+                    let m = req.json["mods"] as? String
+                    let flags: NSEvent.ModifierFlags = m == "command+shift" ? [.command, .shift] : m == "command" ? [.command] : []
+                    let p = web.convert(NSPoint(x: xy[0], y: web.isFlipped ? xy[1] : web.bounds.height - xy[1]), to: nil)
+                    for type in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                        guard let ev = NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                          windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                                          pressure: type == .leftMouseUp ? 0 : 1) else { continue }
+                        switch type {
+                        case .mouseMoved: web.mouseMoved(with: ev)
+                        case .leftMouseDown: web.mouseDown(with: ev)
+                        default: web.mouseUp(with: ev)
+                        }
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                    }
+                }
                 if let xy = req.json["note_at"] as? [Double], xy.count == 2 { b.notePos = CGPoint(x: xy[0], y: xy[1]); b.noteShown = true }
                 let shown = b.shownTabs
                 let tab = (req.json["tab"] as? Int).flatMap { shown.indices.contains($0) ? shown[$0] : nil } ?? b.front

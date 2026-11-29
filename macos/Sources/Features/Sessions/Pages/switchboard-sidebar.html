@@ -1085,13 +1085,14 @@ function renderApprove(){
   el.innerHTML = asks.length ? `<span class="cap">Waiting for your OK · ${asks.length}</span>` + asks.map(s =>
     `<button class="apbtn" data-k="${esc(s.k)}" title="${esc(s.n)} waits for your OK to run something. Click to go to it, then answer in its terminal.">${ic('hand', 18, 2.4)}<span class="pt"><b>${esc(s.n)}</b><small>Approve: it waits for your OK${s.m ? ' · on ' + esc(s.m) : ''}</small></span><span class="go">Go</span></button>`).join('') : '';
 }
-// Sign-ins: when a login's sign-in ends (use[d].se) and since when it is signed out (use[d].out),
-// epoch seconds. Shown when it is signed out, or ends in less than 2 days.
-const SIGNIN_WARN = 48 * 3600;
+// Sign-ins: when a login's sign-in ends at the latest (use[d].se) and since when it is signed out
+// (use[d].out), epoch seconds. Claude Code says a sign-in can end up to 3 days before that date, so
+// the warning counts from that earliest day. Shown when it is signed out, or can end within 2 days.
+const SIGNIN_WARN = 48 * 3600, SIGNIN_EARLY = 3 * 86400;
 function signIn(d){
   const u = (data?.use || {})[d] || {}, now = Date.now() / 1000;
   if (u.out != null || (data?.lout || []).includes(d)) return {out: true, since: u.out};
-  if (u.se != null && u.se - now < SIGNIN_WARN) return {out: false, left: u.se - now};
+  if (u.se != null && u.se - SIGNIN_EARLY - now < SIGNIN_WARN) return {out: false, left: u.se - SIGNIN_EARLY - now};
   return null;
 }
 // "in 5 hours", "in 2 days".
@@ -1099,6 +1100,8 @@ function inWords(x){
   const n = (v, w) => `in ${v} ${w}${v === 1 ? '' : 's'}`;
   return x < 3600 ? n(Math.max(1, Math.round(x / 60)), 'minute') : x < 172800 ? n(Math.round(x / 3600), 'hour') : n(Math.round(x / 86400), 'day');
 }
+// When a sign-in can end: "in 30 hours", or "any time now" once its earliest day came.
+const endWords = x => x <= 0 ? 'any time now' : inWords(x);
 // A login that is almost out or signed out: its sessions leave it.
 const leaving = d => (data?.lfull || []).includes(d) || (data?.lout || []).includes(d);
 function renderSignIns(){
@@ -1108,7 +1111,7 @@ function renderSignIns(){
   const room = LOGINS.includes(data.lroom) ? data.lroom : null;
   el.innerHTML = rows.map(([d, x]) => {
     const name = loginName(d);
-    const head = x.out ? `${name} is signed out` : `${name} sign-in ends ${inWords(x.left)}`;
+    const head = x.out ? `${name} is signed out` : `${name} sign-in can end ${endWords(x.left)}`;
     const sub = x.out
       ? (room ? `Its Claude sessions move to ${loginName(room)} when their turn is over.` : 'No other login has room for its sessions.')
       : 'Sign in again before then. Its sessions keep working.';
@@ -1209,7 +1212,7 @@ function subHTML(d){
   // Signed out, or the sign-in ends in less than 2 days: words in the tooltip and a mark on the button.
   const si = signIn(d);
   const tip = [...(si && si.out ? [`${name} is signed out${si.since ? ' (since ' + ago(si.since) + ' ago)' : ''}. ${room ? `Its Claude sessions move to ${loginName(room)} when their turn is over.` : 'No other login has room for its sessions.'} Sign in again: the button above the pins.`]
-      : si ? [`${name} sign-in ends ${inWords(si.left)}. Sign in again: the button above the pins.`] : []),
+      : si ? [`${name} sign-in can end ${endWords(si.left)}. Sign in again: the button above the pins.`] : []),
     used == null ? `${name}: usage not known yet.` : `${name}: ${used}% of this week used${reset ? ', resets in ' + inT(reset) : ''}.`,
     ...(u.h5 && u.h5.p != null ? [`${u.h5.p}% of the 5-hour window used.`] : []),
     // No session of this login runs, so its token is old and the API does not answer: the last read.
@@ -1222,7 +1225,7 @@ function subHTML(d){
     'Right-click to move all its sessions to another login.'].join('\n');
   return `<button class="subbtn${used != null && used >= 90 ? ' hi' : ''}" data-sub="${d}" aria-pressed="${on}" title="${esc(tip)}">`
     + `<span class="ln"><span class="nm">${on ? ic('check', 9, 3) : ''}${esc(name)}</span>`
-    + (si ? `<span class="rs so${si.out ? '' : ' soon'}" aria-label="${si.out ? 'signed out' : 'sign-in ends ' + inWords(si.left)}">${ic('warn', 10, 2.6)}</span>` : '')
+    + (si ? `<span class="rs so${si.out ? '' : ' soon'}" aria-label="${si.out ? 'signed out' : 'sign-in can end ' + endWords(si.left)}">${ic('warn', 10, 2.6)}</span>` : '')
     + (full ? `<span class="rs gr" aria-label="${full} full week ${full === 1 ? 'reset' : 'resets'} left">${ic('reset', 9, 2.4)}${full}</span>` : '')
     + `</span><span class="ln">${graph}<span class="pct">${used == null ? '–' : used + '%'}</span>`
     + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inT(reset)}</span>` : '') + `</span></button>`;

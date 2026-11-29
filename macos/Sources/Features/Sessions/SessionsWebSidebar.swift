@@ -149,12 +149,6 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         webView.evaluateJavaScript("window.Sessions && Sessions.setColFolder(\(col), \(json)[0])")
     }
 
-    func setColMachine(_ col: Int, _ m: String) {
-        guard let data = try? JSONSerialization.data(withJSONObject: [m]),
-              let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.Sessions && Sessions.setColMachine(\(col), \(json)[0])")
-    }
-
     func setColBoard(_ col: Int, _ id: String) {
         guard let data = try? JSONSerialization.data(withJSONObject: [id]),
               let json = String(data: data, encoding: .utf8) else { return }
@@ -285,25 +279,6 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             }
             for (f, n) in folders {
                 menu.addItem(item("\(f)  (\(n))", checked: f == current) { [weak self] in self?.setColFolder(col, f) })
-            }
-            let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
-            let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
-            menu.popUp(positioning: nil, at: point, in: webView)
-        case "colMachineMenu":
-            // A column shows the sessions that run on one machine, or on all of them.
-            // Each entry: [value ("-" = this Mac), name, running sessions].
-            let col = body["col"] as? Int ?? 0
-            let current = body["current"] as? String ?? ""
-            menuActions = []
-            let menu = NSMenu()
-            let head = NSMenuItem(title: "Show the sessions that run on:", action: nil, keyEquivalent: "")
-            head.isEnabled = false
-            menu.addItem(head)
-            menu.addItem(item("All machines", checked: current.isEmpty) { [weak self] in self?.setColMachine(col, "") })
-            menu.addItem(.separator())
-            for m in body["machines"] as? [[Any]] ?? [] {
-                guard m.count == 3, let v = m[0] as? String, let name = m[1] as? String else { continue }
-                menu.addItem(item("\(name)  (\((m[2] as? Int) ?? 0))", checked: v == current) { [weak self] in self?.setColMachine(col, v) })
             }
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)

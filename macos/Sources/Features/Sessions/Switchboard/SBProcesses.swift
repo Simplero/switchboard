@@ -73,11 +73,16 @@ enum SBProcesses {
     /// The conversation an Antigravity CLI (agy) process runs: it keeps
     /// ~/.gemini/antigravity-cli/presence/<conversation id>.lock open.
     static func agyConversation(_ pid: pid_t) -> String? {
-        for path in openFiles(pid) where path.contains("/antigravity-cli/presence/") && path.hasSuffix(".lock") {
-            let id = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
-            if !id.isEmpty { return id }
+        func lock(_ p: pid_t) -> String? {
+            for path in openFiles(p) where path.contains("/antigravity-cli/presence/") && path.hasSuffix(".lock") {
+                let id = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+                if !id.isEmpty { return id }
+            }
+            return nil
         }
-        return nil
+        // Its own files first; then its child processes (a wrapper script that starts the real agy).
+        if let id = lock(pid) { return id }
+        return withChildren(pid).dropFirst().lazy.compactMap(lock).first
     }
 
     /// The paths of the files a process has open.

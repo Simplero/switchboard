@@ -354,7 +354,8 @@ enum SBConversation {
         /// command and its output); its response_item lines repeat the same, so they are left out.
         /// Older files have only user_message and agent_message events.
         private func parseCodex(_ line: Data, at pos: UInt64) -> [String] {
-            guard line.range(of: Data(#""type":"event_msg""#.utf8)) != nil,
+            // A quick look before decoding (a space after the colon or not: both are JSON).
+            guard line.range(of: Data(#""event_msg""#.utf8)) != nil,
                   let j = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   j["type"] as? String == "event_msg", let p = j["payload"] as? [String: Any] else { return [] }
             let at = (j["timestamp"] as? String).flatMap(Self.anyDate) ?? 0

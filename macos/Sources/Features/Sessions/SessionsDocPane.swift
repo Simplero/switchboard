@@ -94,6 +94,19 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     @Published var needsPhoneLink = false
     /// A tab that came back after a restart loads when you first look at it.
     private(set) var pendingURL: URL?
+
+    // The tab's sticky note: the session's part (its Review line for this page, or what it gave
+    // with switchboard-open --note), your part, when the session wrote it, and whether it shows.
+    @Published var noteAgent = "" { didSet { if noteAgent != oldValue { browser?.noteChanged() } } }
+    @Published var noteYou = "" { didSet { if noteYou != oldValue { browser?.noteChanged() } } }
+    @Published var noteAt: Double = 0
+    @Published var noteShown = false { didSet { if noteShown != oldValue { browser?.noteChanged() } } }
+    /// The session gave this note with switchboard-open --note: a Review line does not replace it.
+    var noteFromHelper = false
+    /// The link the tab opened with (before the page sent it on); its Review line is found by it.
+    var openedURL: URL?
+    /// Counts the looks for a Review line, so an older look stops when the link opens again.
+    var reviewGen = 0
     private var observers: [NSKeyValueObservation] = []
     private var lastSignIn: Date = .distantPast
 
@@ -186,6 +199,39 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         fetchFavicon()
         browser?.changed()
+        noteMissingStyles()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Self.log("\(webView.url?.absoluteString ?? "a page") did not load: \(error.localizedDescription)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Self.log("\(webView.url?.absoluteString ?? "a page") did not load: \(error.localizedDescription)")
+    }
+
+    /// A page that loaded with stylesheets that did not apply (a dev server page without its
+    /// CSS was seen once, and could not be made again): which ones, and how their loads ended,
+    /// in browser.log in Switchboard's data folder.
+    private func noteMissingStyles() {
+        let js = "(function(){var l=[].slice.call(document.querySelectorAll('link[rel~=\"stylesheet\"]')).filter(function(x){return !x.sheet&&!x.disabled});"
+            + "if(!l.length)return '';var r=performance.getEntriesByType('resource');"
+            + "return l.map(function(x){var e=r.filter(function(y){return y.name===x.href})[0];"
+            + "return x.href+(e?' (status '+e.responseStatus+', '+e.transferSize+' bytes, '+Math.round(e.duration)+' ms)':' (no request)')}).join('; ')})()"
+        let page = webView.url?.absoluteString ?? ""
+        webView.evaluateJavaScript(js) { v, _ in
+            guard let s = v as? String, !s.isEmpty else { return }
+            MainActor.assumeIsolated { Self.log("\(page) loaded without these stylesheets: \(s)") }
+        }
+    }
+
+    static func log(_ line: String) {
+        let text = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
+        SBFiles.queue.async {
+            let path = SBPaths.data + "/browser.log"
+            if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
+            else { FileManager.default.createFile(atPath: path, contents: Data(text.utf8)) }
+        }
     }
 
     /// Phone Link just signed in: the page that waited on the login page comes now.

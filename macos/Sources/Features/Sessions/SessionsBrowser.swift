@@ -10,10 +10,11 @@ import WebKit
 // - Tabs: web pages on the left, Simplero Docs on the right (amber, with a page sign ▤).
 // - Toolbar: back, forward, reload, the address (a web address, or words to search for),
 //   Note (⌘J), Bigger (⌘\), Pop out.
-// - The sticky note: the session's text, then yours ("You"). It sits in a column of its own on
-//   the left of the page, so it never covers the page; drag it onto the page to put it there,
-//   and back to the left edge to put it in its column again. The session writes it with
-//   `switchboard-open URL --note "…"` and reads it with `switchboard-note`.
+// - The sticky note: the session's text, then yours ("You"). A small note over the window that
+//   takes no room of its own. It starts over the right edge of the terminal, just left of the
+//   page, so it does not cover the page; drag it by its top bar to any place (also over the
+//   page). The session writes it with `switchboard-open URL --note "…"` and reads it with
+//   `switchboard-note`.
 // - Bigger: the terminal folds into a thin rail with the session's state; ⌘\ brings it back.
 // - Pop out: the browser, its tabs and its note go into a window of their own.
 //
@@ -47,32 +48,39 @@ final class SessionBrowser: ObservableObject {
     /// The browser is in a window of its own.
     @Published private(set) var popped = false { didSet { SessionsDocPanes.shared.layoutChanged() } }
 
-    // The sticky note: the session's part, your part ("You"), when the session wrote it, and
-    // where it sits (points from the top right corner of the page).
-    @Published var noteAgent = "" { didSet { if noteAgent != oldValue { changed() } } }
-    @Published var noteYou = "" { didSet { if noteYou != oldValue { changed() } } }
-    @Published var noteAt: Double = 0
-    @Published var noteShown = false { didSet { if noteShown != oldValue { SessionsDocPanes.shared.layoutChanged(); changed() } } }
-    @Published var noteFolded = false { didSet { if noteFolded != oldValue { SessionsDocPanes.shared.layoutChanged(); changed() } } }
-    /// The note sits in its column on the left of the page (the start), not over the page.
-    @Published var noteDocked = true { didSet { if noteDocked != oldValue { SessionsDocPanes.shared.layoutChanged(); changed() } } }
-    @Published var notePos = CGPoint(x: 18, y: 18)
-    /// The note is being dragged (its place is not held inside the page meanwhile).
-    var draggingNote = false
+    // The sticky note belongs to a tab (DocPage): its text, the session's part and yours ("You").
+    // These are the note of the tab in front. The browser keeps how the note shows: folded or
+    // not, and where it sits: from the top left corner of the page to the note's top left
+    // corner (nil: its first place, just left of the page).
+    var noteAgent: String { get { front?.noteAgent ?? "" } set { front?.noteAgent = newValue } }
+    var noteYou: String { get { front?.noteYou ?? "" } set { front?.noteYou = newValue } }
+    var noteAt: Double { front?.noteAt ?? 0 }
+    /// The note of the tab in front shows (a tab with no note shows none).
+    var noteShown: Bool { get { front?.noteShown ?? false } set { front?.noteShown = newValue } }
+    /// A tab's note changed: the note view and the page's place show it, and it is saved.
+    func noteChanged() {
+        objectWillChange.send()
+        changed()
+    }
+    @Published var noteFolded = false { didSet { if noteFolded != oldValue { changed() } } }
+    @Published var notePos: CGPoint?
+    /// Where the note shows now (its place after it is kept inside the window), for a drag.
+    var noteShownAt = CGPoint.zero
+    /// The tallest the note gets: 40% of the window it is in. Its text scrolls past that.
+    @Published var noteMaxHeight: CGFloat = 400
+    static let noteWidth: CGFloat = 260
 
     /// Tabs you closed, last one last (⌘⇧T opens it again).
     private var closedTabs: [(url: URL, doc: Bool)] = []
     /// The address fields (one per place the browser shows; the one in the window the page is in counts).
     let addressFields = NSHashTable<NSTextField>.weakObjects()
-    /// The places the page shows (one per window); a note dropped on the page goes into the one in front.
-    let pageHolders = NSHashTable<BrowserPageHolder>.weakObjects()
     private(set) var popWindow: NSWindow?
     private var popDelegate: PopOutDelegate?
 
-    /// The note over the page is a view of its own (so it stays over the web view, and a
-    /// picture of the window can draw it last).
+    /// The note is a view of its own on top of the window (over the terminal, the page and all
+    /// else), so it takes no room in the layout.
     lazy var noteView: NSHostingView<StickyNoteView> = {
-        let v = NSHostingView(rootView: StickyNoteView(browser: self, docked: false))
+        let v = NSHostingView(rootView: StickyNoteView(browser: self))
         v.appearance = NSAppearance(named: .aqua)   // a sticky note is yellow paper, also in dark mode
         v.wantsLayer = true
         v.layer?.masksToBounds = false
@@ -82,25 +90,6 @@ final class SessionBrowser: ObservableObject {
         v.layer?.shadowOffset = CGSize(width: 0, height: -8)
         return v
     }()
-
-    /// The note in its column on the left of the page.
-    lazy var dockView: NSHostingView<StickyNoteView> = {
-        let v = NSHostingView(rootView: StickyNoteView(browser: self, docked: true))
-        v.appearance = NSAppearance(named: .aqua)
-        return v
-    }()
-
-    /// The note that shows now: in its column, or over the page.
-    var activeNoteView: NSView { noteDocked ? dockView : noteView }
-
-    /// The width of the note's column (0 while the note is over the page or hidden). Folded,
-    /// the column is only the note's top bar, turned on its side.
-    var noteColumnWidth: CGFloat {
-        guard isOpen, noteShown, noteDocked else { return 0 }
-        return noteFolded ? Self.foldedColumn : Self.noteColumn
-    }
-    static let noteColumn: CGFloat = 296
-    static let foldedColumn: CGFloat = 34
 
     init(ws: String, key: String) {
         self.ws = ws
@@ -134,16 +123,47 @@ final class SessionBrowser: ObservableObject {
     /// Open a link as a tab. A tab that shows the same page already comes to the front and loads
     /// it again (the session opens it again after a change).
     func open(_ url: URL, show: Bool = true) {
-        if let same = tabs.first(where: { Self.samePage($0.url, url) }) {
+        if let same = tab(for: url) {
             if show { front = same }
+            same.openedURL = url
+            same.noteFromHelper = false   // opened again: the session's newest Review line counts (or a new --note)
             same.load(url)
             changed()
+            fillReview(same)
             return
         }
         let page = DocPage()
         page.isDoc = SessionsDocPanes.isDoc(url)
+        page.openedURL = url
         add(page, show: show)
         page.load(url)
+        fillReview(page)
+    }
+
+    /// The tab that shows this link (also after the page sent it on: by the link it opened with).
+    func tab(for url: URL) -> DocPage? {
+        tabs.first { Self.samePage($0.url, url) || Self.samePage($0.openedURL, url) }
+    }
+
+    /// The tab's note from the session's own words: the "Review:" line the session wrote under
+    /// this link (SBReview). The conversation may get it a moment after the link opened: look
+    /// again every 3 seconds, for 30 seconds. A note the session gave with switchboard-open
+    /// --note stays.
+    func fillReview(_ page: DocPage) {
+        guard let link = page.openedURL else { return }
+        page.reviewGen += 1
+        let gen = page.reviewGen, key = key
+        Task { @MainActor [weak self, weak page] in
+            for _ in 0..<11 {
+                guard let page, page.reviewGen == gen, !page.noteFromHelper else { return }
+                if let e = Switchboard.shared.entry(key), let r = await SBReview.review(for: link, entry: e) {
+                    guard page.reviewGen == gen, !page.noteFromHelper else { return }
+                    if page.noteAgent != r { self?.setNote(r, on: page) }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
     }
 
     private static func samePage(_ a: URL?, _ b: URL) -> Bool {
@@ -227,6 +247,7 @@ final class SessionBrowser: ObservableObject {
 
     /// The last tab closed: the browser closes, and the terminal has the keyboard again.
     private func lastTabClosed() {
+        noteView.removeFromSuperview()
         big = false
         if popped { popIn() }
         focusTerminal()
@@ -239,7 +260,6 @@ final class SessionBrowser: ObservableObject {
         tabs = []
         front = nil
         noteView.removeFromSuperview()
-        dockView.removeFromSuperview()
     }
 
     /// What you typed in the address field: a web address, or words to search for.
@@ -301,7 +321,6 @@ final class SessionBrowser: ObservableObject {
         // The pages leave the session window, so the window of their own takes them.
         for p in tabs { p.webView.removeFromSuperview() }
         noteView.removeFromSuperview()
-        dockView.removeFromSuperview()
         if SBPaths.quiet { w.orderFront(nil) } else { w.makeKeyAndOrderFront(nil) }
         changed()
     }
@@ -315,7 +334,6 @@ final class SessionBrowser: ObservableObject {
         popDelegate = nil
         for p in tabs where p.webView.window === w { p.webView.removeFromSuperview() }
         if noteView.window === w { noteView.removeFromSuperview() }
-        if dockView.window === w { dockView.removeFromSuperview() }
         w?.contentView = nil
         w?.orderOut(nil)
         popped = false
@@ -330,7 +348,7 @@ final class SessionBrowser: ObservableObject {
         guard let r = w.firstResponder else { return false }
         if let v = r as? NSView {
             if let web = (v as? DocWebView) ?? v.enclosingDocWebView, tabs.contains(where: { $0.webView === web }) { return true }
-            if v.isDescendant(of: noteView) || v.isDescendant(of: dockView) { return true }
+            if v.isDescendant(of: noteView) { return true }
         }
         // A text field's editor: the address field or the find field.
         if let f = (r as? NSTextView)?.delegate as? NSTextField {
@@ -384,13 +402,16 @@ final class SessionBrowser: ObservableObject {
 
     // MARK: The note
 
-    /// The session wrote its note (switchboard-open --note): it shows, unfolded.
-    func setNote(_ text: String) {
-        noteAgent = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        noteAt = Date().timeIntervalSince1970
-        noteShown = true
+    /// The session wrote the note of a tab (its Review line, or switchboard-open --note): it
+    /// shows, unfolded. No tab given: the tab in front.
+    func setNote(_ text: String, on tab: DocPage? = nil, fromHelper: Bool = false) {
+        guard let page = tab ?? front else { return }
+        if fromHelper { page.noteFromHelper = true }
+        page.noteAgent = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        page.noteAt = Date().timeIntervalSince1970
+        page.noteShown = true
         noteFolded = false
-        changed()
+        noteChanged()
     }
 
     /// The note as the session reads it (switchboard-note): its part, then yours.
@@ -414,29 +435,8 @@ final class SessionBrowser: ObservableObject {
     }
 
     var noteHasKeyboard: Bool {
-        let note = activeNoteView
-        guard let r = note.window?.firstResponder as? NSView else { return false }
-        return r.isDescendant(of: note)
-    }
-
-    /// You dropped the note at a place on the screen (`grab`: where you held its top bar, from
-    /// its top left corner). On the page: it stays there, over the page. Left of the page (on
-    /// its column, or past the page's left edge): back into its column.
-    /// `grab` nil: the note was over the page already (it only goes back into its column).
-    func dropNote(atScreen p: NSPoint, grab: CGPoint?) {
-        let place = front?.webView.window
-        guard let holder = pageHolders.allObjects.first(where: { $0.window != nil && $0.window === place })
-                ?? pageHolders.allObjects.first(where: { $0.window?.isKeyWindow == true }),
-              let w = holder.window else { return }
-        let local = holder.convert(w.convertPoint(fromScreen: p), from: nil)   // flipped: from the top left
-        if local.x < 0 {
-            noteDocked = true
-        } else if let grab, holder.bounds.contains(local) {
-            let left = local.x - grab.x, top = local.y - grab.y
-            notePos = CGPoint(x: holder.bounds.width - left - 280, y: top)
-            noteDocked = false
-        }
-        changed()
+        guard let r = noteView.window?.firstResponder as? NSView else { return false }
+        return r.isDescendant(of: noteView)
     }
 
     /// Your part of the note takes the keyboard. The note may join the page a moment later.
@@ -444,7 +444,7 @@ final class SessionBrowser: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             var texts: [NSTextView] = []
-            var stack: [NSView] = [self.activeNoteView]
+            var stack: [NSView] = [self.noteView]
             while let v = stack.popLast() {
                 if let t = v as? NSTextView { texts.append(t) } else { stack += v.subviews.reversed() }
             }
@@ -470,11 +470,18 @@ final class SessionBrowser: ObservableObject {
     var state: [String: Any] {
         let kept = shownTabs.filter { $0.url != nil && $0.url?.absoluteString != "about:blank" }
         var d: [String: Any] = [
-            "tabs": kept.map { ["u": $0.url?.absoluteString ?? "", "t": $0.title, "d": $0.isDoc] as [String: Any] },
+            "tabs": kept.map { p in
+                var t: [String: Any] = ["u": p.url?.absoluteString ?? "", "t": p.title, "d": p.isDoc]
+                if !p.noteAgent.isEmpty || !p.noteYou.isEmpty || p.noteShown {
+                    t["n"] = ["a": p.noteAgent, "you": p.noteYou, "at": p.noteAt, "shown": p.noteShown, "own": p.noteFromHelper] as [String: Any]
+                }
+                if let o = p.openedURL { t["o"] = o.absoluteString }
+                return t
+            },
             "at": Date().timeIntervalSince1970,
-            "note": ["a": noteAgent, "you": noteYou, "at": noteAt, "shown": noteShown, "fold": noteFolded,
-                     "dock": noteDocked, "px": Double(notePos.x), "py": Double(notePos.y)] as [String: Any],
+            "note": ["fold": noteFolded] as [String: Any],
         ]
+        if let p = notePos, var n = d["note"] as? [String: Any] { n["nx"] = Double(p.x); n["ny"] = Double(p.y); d["note"] = n }
         if let f = front, let i = kept.firstIndex(where: { $0 === f }) { d["f"] = i }
         return d
     }
@@ -488,6 +495,14 @@ final class SessionBrowser: ObservableObject {
             let page = DocPage()
             page.isDoc = r["d"] as? Bool ?? SessionsDocPanes.isDoc(u)
             page.setPending(u, title: r["t"] as? String ?? "")
+            page.openedURL = (r["o"] as? String).flatMap(URL.init(string:))
+            if let n = r["n"] as? [String: Any] {
+                page.noteAgent = n["a"] as? String ?? ""
+                page.noteYou = n["you"] as? String ?? ""
+                page.noteAt = (n["at"] as? NSNumber)?.doubleValue ?? 0
+                page.noteShown = n["shown"] as? Bool ?? false
+                page.noteFromHelper = n["own"] as? Bool ?? false
+            }
             page.browser = self
             tabs.append(page)
         }
@@ -495,13 +510,8 @@ final class SessionBrowser: ObservableObject {
         if !order.isEmpty { front = order[min(max(0, st["f"] as? Int ?? 0), order.count - 1)] }
         front?.loadIfPending()
         if let n = st["note"] as? [String: Any] {
-            noteAgent = n["a"] as? String ?? ""
-            noteYou = n["you"] as? String ?? ""
-            noteAt = (n["at"] as? NSNumber)?.doubleValue ?? 0
-            noteShown = n["shown"] as? Bool ?? false
             noteFolded = n["fold"] as? Bool ?? false
-            noteDocked = n["dock"] as? Bool ?? true
-            notePos = CGPoint(x: (n["px"] as? NSNumber)?.doubleValue ?? 18, y: (n["py"] as? NSNumber)?.doubleValue ?? 18)
+            if let x = (n["nx"] as? NSNumber)?.doubleValue, let y = (n["ny"] as? NSNumber)?.doubleValue { notePos = CGPoint(x: x, y: y) }
         }
     }
 }
@@ -548,7 +558,7 @@ final class BrowserStore {
             if b.key.hasPrefix("ws:"), let k = panes.sessionKey(b.ws) { b.key = k }
             guard !b.key.hasPrefix("ws:") else { continue }   // not known yet: nothing to come back to
             let st = b.state
-            let keep = !((st["tabs"] as? [Any]) ?? []).isEmpty || !b.noteAgent.isEmpty || !b.noteYou.isEmpty
+            let keep = !((st["tabs"] as? [Any]) ?? []).isEmpty
             saved[b.key] = keep ? st : nil
         }
         guard let d = try? JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]) else { return }
@@ -705,6 +715,7 @@ extension SessionsAPI {
         guard let b = SessionsDocPanes.shared.browsers[ws] else { return ["open": false, "tabs": []] }
         let tabs: [[String: Any]] = b.shownTabs.map { p in
             ["title": p.name, "url": p.url?.absoluteString ?? "", "doc": p.isDoc, "front": p === b.front,
+             "note": p.noteAgent, "you": p.noteYou, "note_shown": p.noteShown, "note_own": p.noteFromHelper,
              "loading": p.loading, "loaded": p.webView.url != nil, "favicon": p.favicon != nil]
         }
         let web = b.front?.webView
@@ -715,8 +726,8 @@ extension SessionsAPI {
             "page_window": web?.window === b.popWindow && b.popped ? "popout" : web?.window === window ? "session" : web?.window == nil ? "none" : "other",
             "page_frame": web.map { w in let f = w.convert(w.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] } ?? [],
             "note": ["agent": b.noteAgent, "you": b.noteYou, "at": b.noteAt, "shown": b.noteShown, "folded": b.noteFolded,
-                     "docked": b.noteDocked, "column": b.noteColumnWidth, "pos": [b.notePos.x, b.notePos.y],
-                     "frame": { let v = b.activeNoteView; guard v.window != nil else { return [] as [CGFloat] }
+                     "pos": b.notePos.map { [$0.x, $0.y] } ?? [], "shown_at": [b.noteShownAt.x, b.noteShownAt.y],
+                     "frame": { let v = b.noteView; guard v.window != nil else { return [] as [CGFloat] }
                                 let f = v.convert(v.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] }(),
                      "text": b.noteText],
             "keyboard": keyWindow.map { b.hasKeyboard(in: $0) ? (b.noteHasKeyboard ? "note" : (($0.firstResponder as? NSTextView)?.delegate is AddressTextField ? "address" : "browser")) : SessionsAPI.responderName($0.firstResponder) } ?? "nothing",
@@ -735,7 +746,6 @@ extension SessionsAPI {
         while let v = stack0.popLast() {
             if let h = v as? SessionsWebHolder { h.adopt() }
             else if let h = v as? BrowserPageHolder { h.adopt() }
-            else if let h = v as? NoteDockHolder { h.adopt() }
             else { stack0 += v.subviews }
         }
         root.layoutSubtreeIfNeeded()
@@ -754,7 +764,7 @@ extension SessionsAPI {
             if v.isHidden || v.bounds.width < 1 || v.bounds.height < 1 { continue }
             if let w = v as? WKWebView { webs.append(w); continue }
             if let t = v as? Ghostty.SurfaceView { terms.append(t); continue }
-            if SessionsDocPanes.shared.browsers.values.contains(where: { $0.noteView === v || $0.dockView === v }) { notes.append(v); continue }
+            if SessionsDocPanes.shared.browsers.values.contains(where: { $0.noteView === v }) { notes.append(v); continue }
             stack += v.subviews
         }
         let rect = { (v: NSView) in v.convert(v.bounds, to: root) }
@@ -865,135 +875,15 @@ struct BrowserPaneView: View {
     var popped = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            NoteColumn(browser: browser)
-            VStack(spacing: 0) {
-                BrowserTabRow(browser: browser)
-                if let page = browser.front {
-                    BrowserToolbar(browser: browser, page: page, popped: popped)
-                    PageStrips(page: page)
-                }
-                BrowserPageHolderView(browser: browser)
+        VStack(spacing: 0) {
+            BrowserTabRow(browser: browser)
+            if let page = browser.front {
+                BrowserToolbar(browser: browser, page: page, popped: popped)
+                PageStrips(page: page)
             }
+            BrowserPageHolderView(browser: browser)
         }
         .background(BP.bar)
-    }
-}
-
-/// The note's column on the left of the page: the note at its top. Folded: a thin strip with
-/// the note's top bar on its side (+ unfolds it, ✕ hides it).
-private struct NoteColumn: View {
-    @ObservedObject var browser: SessionBrowser
-
-    var body: some View {
-        if browser.noteShown && browser.noteDocked {
-            Group {
-                if browser.noteFolded {
-                    VStack(spacing: 8) {
-                        Button { browser.noteFolded = false } label: {
-                            Image(systemName: "plus").font(.system(size: 10, weight: .bold)).frame(width: 22, height: 22).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Unfold the note")
-                        .accessibilityLabel("Unfold the note")
-                        Button { browser.noteShown = false } label: {
-                            Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 22, height: 22).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Hide the note (⌘J shows it again)")
-                        .accessibilityLabel("Hide the note")
-                        let label = "Note · " + browser.sessionName
-                        let w = ceil((label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width) + 4
-                        Text(label).font(.system(size: 12)).lineLimit(1).fixedSize()
-                            .frame(width: w, height: 16).rotationEffect(.degrees(-90)).frame(width: 16, height: w)
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundStyle(BP.paperHead)
-                    .padding(.top, 8)
-                    .frame(width: SessionBrowser.foldedColumn - 8)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(BP.paperTop))
-                    .padding(4)
-                    .clipped()
-                } else {
-                    NoteDockHolderView(browser: browser)
-                }
-            }
-            .frame(width: browser.noteColumnWidth)
-            .frame(maxHeight: .infinity)
-            .background(BP.strip)
-            .overlay(alignment: .trailing) { Rectangle().fill(BP.line).frame(width: 1) }
-        }
-    }
-}
-
-/// Holds the note of the column in one window (like the page, it moves into the window in front).
-private struct NoteDockHolderView: NSViewRepresentable {
-    let browser: SessionBrowser
-    func makeNSView(context: Context) -> NoteDockHolder { NoteDockHolder(browser: browser) }
-    func updateNSView(_ v: NoteDockHolder, context: Context) { v.browser = browser; v.adoptIfFront() }
-}
-
-final class NoteDockHolder: NSView {
-    var browser: SessionBrowser
-    private var keyObserver: Any?
-    private var sub: AnyCancellable?
-
-    override var isFlipped: Bool { true }
-
-    init(browser: SessionBrowser) {
-        self.browser = browser
-        super.init(frame: .zero)
-        sub = browser.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.adoptIfFront(); self?.needsLayout = true } }
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
-        keyObserver = nil
-        guard let window else {
-            // This place left its window (Bigger, Smaller, another tab): the place that shows the
-            // browser now takes the page and the note. Without this, they stayed in the place
-            // that left, and the new place was empty.
-            let b = browser
-            DispatchQueue.main.async { MainActor.assumeIsolated { b.objectWillChange.send() } }
-            return
-        }
-        keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.adopt() }
-        }
-        adoptIfFront()
-        // The place it replaces may leave its window only after this one joined.
-        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.adoptIfFront() } }
-    }
-
-    @MainActor func adoptIfFront() {
-        guard let window, browser.popped == (window === browser.popWindow) else { return }
-        let v = browser.dockView
-        if window.isKeyWindow || v.superview == nil || v.window == nil || v.superview === self { adopt() }
-    }
-
-    @MainActor func adopt() {
-        guard let window, browser.popped == (window === browser.popWindow) else { return }
-        let v = browser.dockView
-        if v.superview !== self { v.removeFromSuperview(); addSubview(v) }
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        let v = browser.dockView
-        guard v.superview === self else { return }
-        let h = min(v.fittingSize.height, max(40, bounds.height - 16))
-        v.frame = NSRect(x: 8, y: 8, width: 280, height: h).integral
-    }
-
-    deinit {
-        if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
     }
 }
 
@@ -1410,7 +1300,6 @@ final class BrowserPageHolder: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     private func watch() {
-        browser.pageHolders.add(self)
         sub = browser.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.adoptIfFront(); self?.needsLayout = true } }
         }
@@ -1450,19 +1339,21 @@ final class BrowserPageHolder: NSView {
             return
         }
         // Another tab's page leaves.
-        for v in subviews where v !== web && v !== note { v.removeFromSuperview() }
+        for v in subviews where v !== web { v.removeFromSuperview() }
         if web.superview !== self {
             web.removeFromSuperview()
             web.frame = bounds
             web.autoresizingMask = [.width, .height]
             addSubview(web, positioned: .below, relativeTo: nil)
         }
-        if browser.noteShown && !browser.noteDocked {
-            if note.superview !== self {
+        // The note: on top of the whole window (the window's frame view holds it, above the
+        // content), so it lies over the terminal and the page and takes no room.
+        if browser.noteShown, let top = window.contentView?.superview ?? window.contentView {
+            if note.superview !== top {
                 note.removeFromSuperview()
-                addSubview(note, positioned: .above, relativeTo: web)
+                top.addSubview(note, positioned: .above, relativeTo: nil)
             }
-        } else if note.superview === self {
+        } else if note.window === window {
             note.removeFromSuperview()
         }
         needsLayout = true
@@ -1474,20 +1365,23 @@ final class BrowserPageHolder: NSView {
         placeNote()
     }
 
-    /// The note at its place from the top right corner, always inside the page.
+    /// The note at its place from the page's top left corner (first: just left of the page, near
+    /// its top; in a window of its own: the window's top left corner), always inside the window.
     private func placeNote() {
         let note = browser.noteView
-        guard note.superview === self else { return }
-        let size = note.fittingSize
-        let w = min(size.width, max(120, bounds.width - 16)), h = min(size.height, max(40, bounds.height - 16))
-        let x = max(8, min(bounds.width - browser.notePos.x - w, bounds.width - w - 8))
-        let y = max(8, min(browser.notePos.y, bounds.height - h - 8))
-        note.frame = NSRect(x: x, y: y, width: w, height: h).integral
-        // Keep the place it shows at (after a drag past the edge, or a smaller window).
-        if !browser.draggingNote, bounds.width > 200, bounds.height > 100 {
-            let held = CGPoint(x: bounds.width - x - w, y: y)
-            if abs(held.x - browser.notePos.x) > 1 || abs(held.y - browser.notePos.y) > 1 { browser.notePos = held }
-        }
+        guard let window, let top = note.superview, note.window === window, let content = window.contentView else { return }
+        let maxH = max(120, (content.bounds.height * 0.4).rounded())
+        if abs(browser.noteMaxHeight - maxH) > 1 { browser.noteMaxHeight = maxH }
+        let page = convert(bounds, to: top), area = content.convert(content.bounds, to: top)
+        let w = SessionBrowser.noteWidth, h = min(note.fittingSize.height, maxH)
+        let off = browser.notePos ?? (browser.popped ? CGPoint(x: 12, y: 12) : CGPoint(x: -(w + 10), y: 16))
+        // Kept inside the window, 4 points from its edges.
+        let left = max(area.minX + 4 - page.minX, min(off.x, area.maxX - 4 - w - page.minX))
+        let pageTop = top.isFlipped ? page.minY : page.maxY, areaTop = top.isFlipped ? area.minY : area.maxY
+        let down = max(4 - abs(pageTop - areaTop), min(off.y, area.height - 4 - h - abs(pageTop - areaTop)))
+        browser.noteShownAt = CGPoint(x: left, y: down)
+        let y = top.isFlipped ? pageTop + down : pageTop - down - h
+        note.frame = NSRect(x: page.minX + left, y: y, width: w, height: h).integral
     }
 
     deinit {
@@ -1499,40 +1393,48 @@ final class BrowserPageHolder: NSView {
 /// ✕ hides it (⌘J shows it again).
 struct StickyNoteView: View {
     @ObservedObject var browser: SessionBrowser
-    /// In its column (a drag moves it onto the page), or over the page (a drag moves it there).
-    let docked: Bool
-    @State private var dragStart: CGPoint?
+    /// A drag: where the mouse and the note were when it started.
+    @State private var dragStart: (mouse: NSPoint, at: CGPoint)?
+    /// The height of the note's text, for its own scroll past the tallest it gets.
+    @State private var textHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
             header
             if !browser.noteFolded {
-                VStack(alignment: .leading, spacing: 0) {
-                    NoteEditor(text: $browser.noteAgent, placeholder: "No note from the session yet.", color: BP.paperInk, maxLines: 16)
-                        .accessibilityLabel("The session's note")
-                    Rectangle()
-                        .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                        .foregroundStyle(BP.paperLine)
-                        .frame(height: 1)
-                        .padding(.horizontal, 5)
-                        .padding(.top, 8)
-                    Text("You")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(BP.paperLabel)
-                        .padding(.leading, 5).padding(.top, 7).padding(.bottom, 1)
-                    NoteEditor(text: $browser.noteYou, placeholder: "Your notes for the session…", color: BP.paperMine, maxLines: 10)
-                        .accessibilityLabel("Your note")
+                ScrollView(.vertical) {
+                    text.background(GeometryReader { g in Color.clear.preference(key: NoteHeightKey.self, value: g.size.height) })
                 }
-                .padding(.horizontal, 9)
-                .padding(.top, 9)
-                .padding(.bottom, 11)
+                .frame(height: min(max(textHeight, 40), max(60, browser.noteMaxHeight - 30)))
+                .onPreferenceChange(NoteHeightKey.self) { textHeight = $0 }
             }
         }
-        .frame(width: 280)
+        .frame(width: SessionBrowser.noteWidth)
         .background(BP.paper)
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(BP.paperLine.opacity(docked ? 0.6 : 0)))
         .environment(\.colorScheme, .light)
+    }
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NoteEditor(text: $browser.noteAgent, placeholder: "No note from the session yet.", color: BP.paperInk, maxLines: 400)
+                .accessibilityLabel("The session's note")
+            Rectangle()
+                .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .foregroundStyle(BP.paperLine)
+                .frame(height: 1)
+                .padding(.horizontal, 5)
+                .padding(.top, 8)
+            Text("You")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(BP.paperLabel)
+                .padding(.leading, 5).padding(.top, 7).padding(.bottom, 1)
+            NoteEditor(text: $browser.noteYou, placeholder: "Your notes on this page…", color: BP.paperMine, maxLines: 200)
+                .accessibilityLabel("Your note")
+        }
+        .padding(.horizontal, 9)
+        .padding(.top, 9)
+        .padding(.bottom, 11)
     }
 
     private var header: some View {
@@ -1564,27 +1466,17 @@ struct StickyNoteView: View {
         .background(BP.paperTop)
         .contentShape(Rectangle())
         .onHover { inside in if inside { NSCursor.openHand.push() } else { NSCursor.pop() } }
-        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
-            .onChanged { v in
-                if docked { NSCursor.closedHand.set(); return }   // it lands where you drop it
-                if dragStart == nil { dragStart = browser.notePos; browser.draggingNote = true }
-                let s = dragStart ?? browser.notePos
-                // The place is held from the top right corner: right is a smaller x.
-                browser.notePos = CGPoint(x: s.x - v.translation.width, y: s.y + v.translation.height)
+        // By the mouse on the screen: the note moves while you drag it, so its own coordinates do too.
+        .gesture(DragGesture(minimumDistance: 2)
+            .onChanged { _ in
+                let m = NSEvent.mouseLocation
+                if dragStart == nil { dragStart = (m, browser.noteShownAt) }
+                guard let s = dragStart else { return }
+                browser.notePos = CGPoint(x: s.at.x + m.x - s.mouse.x, y: s.at.y - (m.y - s.mouse.y))
             }
-            .onEnded { v in
+            .onEnded { _ in
                 dragStart = nil
-                browser.draggingNote = false
-                if docked {
-                    // Dropped on the page: it stays there. Dropped near its column: nothing changes.
-                    if abs(v.translation.width) > 40 || abs(v.translation.height) > 40 {
-                        browser.dropNote(atScreen: NSEvent.mouseLocation, grab: CGPoint(x: 40, y: 15))
-                    }
-                } else {
-                    // Past the page's left edge: back into its column. Else it stays where it is.
-                    browser.dropNote(atScreen: NSEvent.mouseLocation, grab: nil)
-                    if !browser.noteDocked { browser.notePos = browser.notePos }   // the page holds it inside again
-                }
+                browser.notePos = browser.noteShownAt   // where it shows: inside the window
                 browser.changed()
             })
     }
@@ -1596,6 +1488,11 @@ struct StickyNoteView: View {
         let ago = d < 60 ? "just now" : d < 3600 ? "\(Int(d / 60)) min ago" : d < 86400 ? "\(Int(d / 3600)) h ago" : "\(Int(d / 86400)) d ago"
         return "\(browser.sessionName) · \(ago)"
     }
+}
+
+private struct NoteHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// A text you can edit that is as tall as its text (up to `maxLines`; then it scrolls).
@@ -1717,5 +1614,108 @@ private struct BrowserRail: View {
         if d < 3600 { return "\(d / 60)m" }
         if d < 86400 { return "\(d / 3600)h \((d % 3600) / 60)m" }
         return "\(d / 86400)d"
+    }
+}
+
+// MARK: - The Review line of a link
+
+/// When a session gives you a link, it writes one line under it that starts with "Review:":
+/// what changed on that page and what to do there. That line becomes the note of the link's
+/// tab. Read from the session's conversation (any agent, on this Mac or another machine).
+enum SBReview {
+    /// One reader per conversation, kept, so a second look reads only what is new.
+    nonisolated(unsafe) private static var readers: [String: SBConversation.Reader] = [:]
+    private static let queue = DispatchQueue(label: "switchboard.review")
+
+    /// The Review line under this link in the session's last 10 agent messages, newest first.
+    @MainActor static func review(for link: URL, entry e: SBEntry) async -> String? {
+        guard let sid = e.session_id else { return nil }
+        let kind = e.agent.flatMap { SBConversation.kinds.contains($0) ? $0 : nil } ?? "claude"
+        let machine = SBMachines.named(e.machine)
+        let items: [SBConversation.Item] = await withCheckedContinuation { cont in
+            queue.async {
+                let id = kind + ":" + sid
+                if let r = readers[id] {
+                    _ = r.poll()
+                    cont.resume(returning: r.items)
+                    return
+                }
+                // Its file on its machine; a Claude conversation of another machine also here, when it was synced.
+                var path: String?, on: SBMachines.Machine?
+                if let m = machine, let p = SBConversation.remoteFile(m, kind: kind, sid: sid) { path = p; on = m }
+                if path == nil, machine == nil || kind == "claude" { path = SBConversation.localFile(kind: kind, sid: sid) }
+                guard let path else { cont.resume(returning: []); return }
+                let r = SBConversation.Reader(path: path, kind: kind, machine: on)
+                readers[id] = r
+                cont.resume(returning: r.start())
+            }
+        }
+        let said = items.filter { $0.role == "ai" }.suffix(10).reversed().map(\.text)
+        return find(link, in: Array(said))
+    }
+
+    /// The first message (newest first) with the link and a Review line under it. A link with
+    /// the same address wins over one with the same page but another query.
+    static func find(_ link: URL, in messages: [String]) -> String? {
+        let want = norm(link)
+        for text in messages {
+            var near: String?
+            let lines = text.components(separatedBy: "\n")
+            for (i, line) in lines.enumerated() {
+                for u in urls(in: line) {
+                    let n = norm(u)
+                    let same = n.full == want.full
+                    guard same || n.page == want.page, let r = reviewLine(after: i, in: lines) else { continue }
+                    if same { return r }
+                    near = near ?? r
+                }
+            }
+            if let near { return near }
+        }
+        return nil
+    }
+
+    /// The line under the link: past the end of its code block and empty lines (at most 3).
+    private static func reviewLine(after i: Int, in lines: [String]) -> String? {
+        var j = i + 1, skipped = 0
+        while j < lines.count, skipped < 3 {
+            let t = lines[j].trimmingCharacters(in: .whitespaces)
+            if !(t.isEmpty || t.hasPrefix("```")) { break }
+            j += 1
+            skipped += 1
+        }
+        guard j < lines.count else { return nil }
+        // "Review: …", also written as "**Review:** …" or as a quote ("> Review: …").
+        var t = lines[j].trimmingCharacters(in: .whitespaces)
+        while let c = t.first, "*_>- ".contains(c) { t.removeFirst() }
+        guard t.lowercased().hasPrefix("review:") else { return nil }
+        t = String(t.dropFirst("review:".count))
+        while let c = t.first, "*_ ".contains(c) { t.removeFirst() }
+        let r = t.trimmingCharacters(in: .whitespaces)
+        return r.isEmpty ? nil : r
+    }
+
+    private static func urls(in line: String) -> [URL] {
+        guard let re = try? NSRegularExpression(pattern: #"https?://[^\s<>"'`\])]+"#) else { return [] }
+        let ns = line as NSString
+        return re.matches(in: line, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            var s = ns.substring(with: m.range)
+            while let c = s.last, ".,;:!?*".contains(c) { s.removeLast() }
+            return URL(string: s)
+        }
+    }
+
+    /// A link without autologin_user and a trailing slash: the whole address, and the page
+    /// (host and path).
+    static func norm(_ u: URL) -> (full: String, page: String) {
+        var c = URLComponents(url: u, resolvingAgainstBaseURL: false) ?? URLComponents()
+        c.fragment = nil
+        c.scheme = c.scheme?.lowercased()
+        c.host = c.host?.lowercased()
+        while c.path.count > 1 && c.path.hasSuffix("/") { c.path.removeLast() }
+        let q = (c.queryItems ?? []).filter { $0.name != "autologin_user" }.sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+        c.queryItems = q.isEmpty ? nil : q
+        let page = (c.host ?? "") + (c.port.map { ":\($0)" } ?? "") + (c.path.isEmpty ? "/" : c.path)
+        return (c.string ?? u.absoluteString, page)
     }
 }

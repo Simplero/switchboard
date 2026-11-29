@@ -580,12 +580,11 @@ struct SessionsSidebarContainer<Content: View>: View {
                 ToolPaneView(page: panes.toolPage(kind)) { panes.tool = nil }
                     .frame(width: paneShown(total: total))
             }
-            // The session's browser: on the right, from the top of the window to the bottom. Its
-            // note column comes on top of the page's width (the page keeps its width), as long as
-            // the terminal keeps 420 points. Bigger: it is drawn over the window (above), and its
-            // place here stays empty, so the terminal keeps its size.
+            // The session's browser: on the right, from the top of the window to the bottom.
+            // Bigger: it is drawn over the window (above), and its place here stays empty, so the
+            // terminal keeps its size.
             else if let b = shownBrowser {
-                let w = min(paneShown(total: total) + b.noteColumnWidth, max(320, total - leftWidth - 7 - 420))
+                let w = paneShown(total: total)
                 ResizeHandle { dx in
                     // Start from the width on screen (it can be less than the saved one).
                     if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }

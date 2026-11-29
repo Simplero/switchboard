@@ -628,9 +628,12 @@ final class SessionsAPI {
             let ws = SessionsAPI.session(ofTTY: tty) ?? SessionsDocPanes.shownSession
             let route = url.map { SessionsDocPanes.belongsInBrowser($0) && ws != nil ? "tab" : "browser" } ?? "note"
             if req.json["dry"] as? Bool != true {
-                if let note, let ws { SessionsDocPanes.shared.browser(ws, create: true)?.setNote(note) }
                 if let url {
                     if route == "tab", let ws { SessionsDocPanes.shared.open(url, session: ws) } else { SessionsLinkOpener.open(url, nextToSession: false) }
+                }
+                // The note of the link's tab (no link: of the tab in front). It wins over a Review line.
+                if let note, let ws, let b = SessionsDocPanes.shared.browser(ws, create: true) {
+                    b.setNote(note, on: url.flatMap { b.tab(for: $0) }, fromHelper: true)
                 }
             }
             return (200, ["route": route, "session": (ws as Any?) ?? NSNull(), "terminal": (term?.id as Any?) ?? NSNull()])
@@ -640,8 +643,8 @@ final class SessionsAPI {
             // {"you": text} yours; {"key": "l" | "\\" | "j" | "t" | "w", "shift": true} a key as
             // you press it (with "give": "page" | "address" | "terminal" first: who has the keyboard);
             // {"act": "bigger" | "smaller" | "popout" | "popin" | "newtab" | "closetab" | "reopen" |
-            // "front" | "closeall" | "note" | "dock" | "float", "tab": index in the tab row};
-            // {"note_at": [x, y]} the note over the page at that place; {"fold": true} folds the note. GET (or the answer): the state.
+            // "front" | "closeall" | "note" | "noteplace" (the note's first place), "tab": index in the tab row};
+            // {"note_at": [x, y]} the note at that place (points from the page's top left corner); {"fold": true} folds the note. GET (or the answer): the state.
             let id = req.method == "GET" ? req.query["id"] : req.json["id"] as? String
             guard let view = surface(id), let controller = BaseTerminalController.controller(owning: view) as? TerminalController
             else { return (404, ["error": "no such terminal"]) }
@@ -651,10 +654,10 @@ final class SessionsAPI {
             if req.method == "POST" {
                 let b = panes.browser(ws, create: true)!
                 for u in req.json["open"] as? [String] ?? [] { if let url = URL(string: u) { panes.open(url, session: ws) } }
-                if let n = req.json["note"] as? String { b.setNote(n) }
+                if let n = req.json["note"] as? String { b.setNote(n, fromHelper: true) }
                 if let y = req.json["you"] as? String { b.noteYou = y }
                 if let f = req.json["fold"] as? Bool { b.noteFolded = f; b.noteShown = true }
-                if let xy = req.json["note_at"] as? [Double], xy.count == 2 { b.notePos = CGPoint(x: xy[0], y: xy[1]); b.noteDocked = false; b.noteShown = true }
+                if let xy = req.json["note_at"] as? [Double], xy.count == 2 { b.notePos = CGPoint(x: xy[0], y: xy[1]); b.noteShown = true }
                 let shown = b.shownTabs
                 let tab = (req.json["tab"] as? Int).flatMap { shown.indices.contains($0) ? shown[$0] : nil } ?? b.front
                 switch req.json["act"] as? String {
@@ -668,8 +671,7 @@ final class SessionsAPI {
                 case "front": if let tab { b.select(tab) }
                 case "closeall": b.closeAll()
                 case "note": b.toggleNote()
-                case "dock": b.noteDocked = true; b.noteShown = true
-                case "float": b.noteDocked = false; b.noteShown = true
+                case "noteplace": b.notePos = nil; b.noteShown = true   // its first place
                 default: break
                 }
                 if let k = req.json["key"] as? String {

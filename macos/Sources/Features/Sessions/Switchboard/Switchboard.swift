@@ -2091,6 +2091,22 @@ final class Switchboard {
 
     private func weekResets(_ d: String) -> Date? { resetsAt(d, "wk") }
 
+    /// How a login stands, for its line in a login menu: "42% left · resets Tue 4 PM · ↻ 1 free
+    /// reset". Nil when nothing is known about it (not signed in yet).
+    func loginStanding(_ d: String) -> String? {
+        if signedOutSince(d) != nil { return "signed out" }
+        var parts: [String] = []
+        if let p = usePct(d, "wk") { parts.append("\(max(0, 100 - p))% of the week left") }
+        if let r = resetsAt(d, "wk"), r.timeIntervalSinceNow > 0 {
+            let f = DateFormatter()
+            f.dateFormat = r.timeIntervalSinceNow < 6 * 86400 ? "EEE h a" : "MMM d, h a"
+            parts.append("resets \(f.string(from: r))")
+        }
+        let free = (((usage[d] as? [String: Any])?["rs"] as? [[Any]]) ?? []).filter { ($0.count > 3 ? $0[3] as? String : "week") == "week" }.count
+        if free > 0 { parts.append("↻ \(free) free reset\(free == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// When a login's week ("wk") or 5 hours ("h5") resets, from the last usage read.
     func resetsAt(_ d: String, _ window: String) -> Date? {
         guard let r = ((usage[d] as? [String: Any])?[window] as? [String: Any])?["r"] as? String else { return nil }

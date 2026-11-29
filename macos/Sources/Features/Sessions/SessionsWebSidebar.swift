@@ -369,6 +369,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                     store.send(["op": "switch", "k": k, "login": dir])
                 }
                 if dir == current { i.action = nil }
+                Self.addStanding(i, dir)
                 menu.addItem(i)
             }
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
@@ -500,6 +501,16 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     @objc private func runMenuItem(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < menuActions.count else { return }
         menuActions[sender.tag]()
+    }
+
+    /// A login's menu line also says how it stands: what is left of its week, when it resets,
+    /// and its free resets, in a lighter color after the name.
+    @MainActor static func addStanding(_ i: NSMenuItem, _ dir: String) {
+        guard let more = Switchboard.shared.loginStanding(dir) else { return }
+        let t = NSMutableAttributedString(string: i.title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+        t.append(NSAttributedString(string: "   " + more, attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                                                                       .foregroundColor: NSColor.secondaryLabelColor]))
+        i.attributedTitle = t
     }
 
     private func item(_ title: String, checked: Bool = false, _ action: @escaping () -> Void) -> NSMenuItem {
@@ -715,9 +726,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             }))
         }
         menu.addItem(submenu("Switch login", SBLogins.dirs.map { d in
-            item(store.payload?.spares?[d]?.lg ?? SBLogins.short(d), checked: s.ld == d) {
+            let i = item(store.payload?.spares?[d]?.lg ?? SBLogins.short(d), checked: s.ld == d) {
                 if s.ld != d { store.send(["op": "switch", "k": s.k, "login": d]) }
             }
+            Self.addStanding(i, d)
+            return i
         }))
         if s.a == "claude" && s.k.hasPrefix("claude:") {
             if s.m == nil { menu.addItem(submenu("Move to folder", moveItems(s))) }

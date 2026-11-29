@@ -32,18 +32,25 @@ enum SBPaths {
 }
 
 /// The Claude logins (config folders): the three base ones, then the folders listed in
-/// logins.json in Switchboard's data folder (["~/.claude-work"]). Read once at launch;
-/// no file: only the base three.
+/// logins.json in Switchboard's data folder (["~/.claude-work"]). Read again when the file
+/// changes, so a login you add shows without a restart; no file: only the base three.
 enum SBLogins {
     static let base = ["~/.claude", "~/.claude-ccl", "~/.claude-ccm"]
-    static let dirs: [String] = {
-        var out = base
+    private static var dirsRead: (at: Date?, list: [String]) = (nil, base)
+    private static let dirsLock = NSLock()
+    static var dirs: [String] {
+        dirsLock.lock(); defer { dirsLock.unlock() }
         let path = SBPaths.data + "/logins.json"
-        guard let data = FileManager.default.contents(atPath: path),
-              let list = try? JSONSerialization.jsonObject(with: data) as? [String] else { return out }
-        for d in list.map({ norm($0) }) where !out.contains(d) { out.append(d) }
+        let at = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        if at == dirsRead.at { return dirsRead.list }
+        var out = base
+        if let data = FileManager.default.contents(atPath: path),
+           let list = try? JSONSerialization.jsonObject(with: data) as? [String] {
+            for d in list.map({ norm($0) }) where !out.contains(d) { out.append(d) }
+        }
+        dirsRead = (at, out)
         return out
-    }()
+    }
     private static var cache: [String: String] = [:]
     /// Not signed in when last read: read again after a minute, so a new sign-in shows.
     private static var missAt: [String: Double] = [:]
@@ -74,16 +81,16 @@ enum SBLogins {
     }
 
     /// The name a login shows: the domain of its email (simplero.com, corre.li, correli.me).
-    /// When an earlier login has that domain too: the part before the @. An added login that
-    /// is not signed in yet: its folder name without ".claude-".
+    /// When an earlier login has that domain too: the part before the @. An added login (from
+    /// logins.json): always its folder name without ".claude-" (~/.claude-calgmail → calgmail).
     static func short(_ dir: String?) -> String {
         let d = norm(dir)
-        let e = email(d)
-        guard let at = e.firstIndex(of: "@") else {
-            if base.contains(d) { return e }
+        if !base.contains(d) {
             let name = (d as NSString).lastPathComponent
             return name.hasPrefix(".claude-") ? String(name.dropFirst(".claude-".count)) : name
         }
+        let e = email(d)
+        guard let at = e.firstIndex(of: "@") else { return e }
         let domain = e[e.index(after: at)...]
         let earlier = dirs.prefix { $0 != d }
         if earlier.contains(where: { x in email(x).split(separator: "@").last == domain }) { return String(e[..<at]) }

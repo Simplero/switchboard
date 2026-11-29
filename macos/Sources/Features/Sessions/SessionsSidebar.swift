@@ -152,6 +152,8 @@ final class SessionsStore: ObservableObject {
                r === page || r.isDescendant(of: page) {
                 return event
             }
+            // The browser's keys: ⌘L, ⌘\, ⌘J, and ⌘T ⌘W ⌘⇧T while the browser has the keyboard.
+            if SessionsDocPanes.shared.handleKey(event) { return nil }
             // ⌘F ⌘G ⇧⌘G while the pane's page has you (the page or its find field has the keyboard,
             // or you last clicked there): find on that page, not in the terminal. After you were in
             // another app the terminal has the keyboard again, and ⌘F searched the terminal; and
@@ -389,6 +391,7 @@ final class SessionsStore: ObservableObject {
         now = Int(Date().timeIntervalSince1970)
         refreshFocus()
         SessionsWeb.banner.pushBannerContext()
+        SessionsDocPanes.shared.browserTick()
     }
 
     /// Close windows that hold one plain shell nobody used, when other session windows exist.
@@ -503,6 +506,17 @@ struct SessionsSidebarContainer<Content: View>: View {
 
     private var withSidebar: some View {
         GeometryReader { geo in layout(total: geo.size.width) }
+            // Bigger (⌘\): the browser covers the terminal column; the terminal keeps its size underneath.
+            .overlay {
+                if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue, let b = shownBrowser, b.big {
+                    GeometryReader { geo in
+                        HStack(spacing: 0) {
+                            Color.clear.frame(width: leftWidth).allowsHitTesting(false)
+                            BigBrowserView(browser: b).frame(width: max(0, geo.size.width - leftWidth))
+                        }
+                    }
+                }
+            }
             // ⌘B: the Board takes the whole window. The sessions stay underneath (their
             // terminals keep running and keep their place); ⌘B or esc goes back.
             .overlay {
@@ -515,8 +529,16 @@ struct SessionsSidebarContainer<Content: View>: View {
     /// The pane's width: what you dragged it to, but never so wide that the terminal gets
     /// less than 420 points (nor narrower than 320).
     private func paneShown(total: CGFloat) -> CGFloat {
-        let left = visible ? CGFloat(width) + 7 : 22
-        return max(320, min(CGFloat(paneWidth), total - left - 7 - 420))
+        max(320, min(CGFloat(paneWidth), total - leftWidth - 7 - 420))
+    }
+
+    /// The width of the sidebar and its divider (or the thin show-sidebar strip).
+    private var leftWidth: CGFloat { visible ? CGFloat(width) + 7 : 22 }
+
+    /// The browser of this window's session, while it has tabs and is not in a window of its own.
+    private var shownBrowser: SessionBrowser? {
+        guard let ws = sessionID, let b = panes.browsers[ws], b.isOpen, !b.popped else { return nil }
+        return b
     }
 
     private func layout(total: CGFloat) -> some View {
@@ -558,15 +580,22 @@ struct SessionsSidebarContainer<Content: View>: View {
                 ToolPaneView(page: panes.toolPage(kind)) { panes.tool = nil }
                     .frame(width: paneShown(total: total))
             }
-            // A Doc opened from the panel: on the right, next to the session it belongs to.
-            else if let ws = sessionID, let page = panes.pages[ws] {
+            // The session's browser: on the right, from the top of the window to the bottom. Its
+            // note column comes on top of the page's width (the page keeps its width), as long as
+            // the terminal keeps 420 points. Bigger: it is drawn over the window (above), and its
+            // place here stays empty, so the terminal keeps its size.
+            else if let b = shownBrowser {
+                let w = min(paneShown(total: total) + b.noteColumnWidth, max(320, total - leftWidth - 7 - 420))
                 ResizeHandle { dx in
                     // Start from the width on screen (it can be less than the saved one).
                     if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
                     paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))
                 } ended: { paneDragStart = nil }
-                DocPaneView(page: page) { panes.close(session: ws) }
-                    .frame(width: paneShown(total: total))
+                if b.big {
+                    Color.clear.frame(width: w)
+                } else {
+                    BrowserPaneView(browser: b).frame(width: w)
+                }
             }
         }
     }

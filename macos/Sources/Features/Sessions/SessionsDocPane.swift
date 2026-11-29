@@ -2,16 +2,20 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// A page next to a session: a Simplero Doc you click in the panel (or ⌘-click in the terminal)
-/// opens on the right of the terminal, beside the work it belongs to, instead of in another
-/// browser tab. One page per session; it stays while you switch sessions and comes back with
-/// the session. "Open in browser" sends it to your browser as before.
+/// The browser next to a session (SessionsBrowser.swift): every link the session's terminal
+/// opens, and every link you click in the panel, opens as a tab on the right of the terminal,
+/// beside the work it belongs to. Each session has its own tabs and note; they stay while you
+/// switch sessions and come back with the session.
 @MainActor
 final class SessionsDocPanes: ObservableObject {
     static let shared = SessionsDocPanes()
 
-    /// Session id (TerminalController.sessionsWorkspace) → its page.
-    @Published private(set) var pages: [String: DocPage] = [:]
+    /// Session id (TerminalController.sessionsWorkspace) → its browser.
+    @Published var browsers: [String: SessionBrowser] = [:]
+    /// Session id → the tab in front of its browser (no entry while the browser has no tabs).
+    var pages: [String: DocPage] { browsers.compactMapValues { $0.front } }
+    /// Every tab of every browser.
+    var allPages: [DocPage] { browsers.values.flatMap { $0.tabs } }
     /// A page of Switchboard's own in the pane, over the Doc (SBTools): "board" or "session".
     @Published var tool: String?
 
@@ -22,29 +26,27 @@ final class SessionsDocPanes: ObservableObject {
         return (host == "simplero.com" || host.hasSuffix(".simplero.com")) && url.path.hasPrefix("/admin/docs")
     }
 
-    /// Pages that stay in the pane when you click on (Simplero itself); others open in your browser.
-    nonisolated static func staysInPane(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        return isDoc(url) || host == "simplero.com" || host.hasSuffix(".simplero.com") || host.hasSuffix(".simplero.me")
-            || host == "simplero.test" || host.hasSuffix(".simplero.test")
-    }
-
+    /// Open a link as a tab in the browser of a session. The browser opens; the keyboard stays
+    /// where it is (you may be typing in the terminal).
     func open(_ url: URL, session ws: String) {
-        // In this session (⌘I) is over the Doc: close it, so the Doc you clicked is in front.
+        // In this session (⌘I) is over the browser: close it, so the page you opened is in front.
         if tool == SBToolPage.Kind.session.rawValue { tool = nil }
-        let page = pages[ws] ?? DocPage()
-        pages[ws] = page
-        page.load(url)
+        browser(ws, create: true)?.open(url)
     }
 
+    /// Close every tab of a session's browser (its note stays).
     func close(session ws: String) {
-        pages[ws]?.webView.stopLoading()
-        pages[ws] = nil
+        browsers[ws]?.closeAll()
     }
 
     /// The session of the window in front, if it is a session window.
     static var frontSession: String? {
         (NSApp.keyWindow?.windowController as? TerminalController)?.sessionsWorkspace
+    }
+
+    /// The session in front, also while Switchboard is not the active app.
+    static var shownSession: String? {
+        frontSession ?? (SessionsAPI.mainWindow()?.windowController as? TerminalController)?.sessionsWorkspace
     }
 
     /// Simplero's login page (the pane is not signed in, or its sign-in ran out).
@@ -72,24 +74,37 @@ final class SessionsDocPanes: ObservableObject {
     }
 }
 
-/// One page in the pane, with its own history.
+/// One tab of a session's browser, with its own history.
 @MainActor
-final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let webView: WKWebView
+    /// The browser this tab is in.
+    weak var browser: SessionBrowser?
+    /// A Simplero Doc: the tab sits on the right of the tab row, with a page sign (▤).
+    /// Decided when the tab opens, so a tab does not jump to the other side when you click on.
+    var isDoc = false
     @Published var title = ""
+    @Published var url: URL?
+    @Published var favicon: NSImage?
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var loading = false
     /// The page is Simplero's login and the Mac is not signed in to Phone Link (so the pane
     /// cannot sign itself in): the bar offers Phone Link.
     @Published var needsPhoneLink = false
+    /// A tab that came back after a restart loads when you first look at it.
+    private(set) var pendingURL: URL?
     private var observers: [NSKeyValueObservation] = []
     private var lastSignIn: Date = .distantPast
 
-    override init() {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()   // stays signed in between runs
-        SBFrameZoom.prepare(config.userContentController)   // a zoomed Doc zooms its HTML pages too
+    /// `configuration`: the one WebKit gives for a page that opens a new window (it is already
+    /// set up, with the same sign-ins as the page that opened it).
+    init(configuration given: WKWebViewConfiguration? = nil) {
+        let config = given ?? WKWebViewConfiguration()
+        if given == nil {
+            config.websiteDataStore = .default()   // stays signed in between runs
+            SBFrameZoom.prepare(config.userContentController)   // a zoomed Doc zooms its HTML pages too
+        }
         let web = DocWebView(frame: .zero, configuration: config)
         webView = web
         super.init()
@@ -97,8 +112,10 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        if #available(macOS 13.3, *) { webView.isInspectable = true }   // Develop › Web Inspector, right-click › Inspect Element
         observers = [
             webView.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? "" } },
+            webView.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { self?.urlChanged(w.url) } },
             webView.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoBack = w.canGoBack } },
             webView.observe(\.canGoForward) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoForward = w.canGoForward } },
             webView.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
@@ -112,7 +129,63 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func load(_ url: URL) {
         generation += 1
+        pendingURL = nil
+        self.url = url
         webView.load(URLRequest(url: url))
+    }
+
+    /// A tab that came back after a restart: its address and title, without loading it yet.
+    func setPending(_ url: URL, title: String) {
+        pendingURL = url
+        self.url = url
+        self.title = title
+    }
+
+    /// Load a tab that came back after a restart (you look at it now).
+    func loadIfPending() {
+        if let u = pendingURL { load(u) }
+    }
+
+    /// The tab's name: the page title, else its host.
+    var name: String {
+        if !title.isEmpty { return title }
+        if let u = url, u.absoluteString != "about:blank" { return u.host ?? u.absoluteString }
+        return "New tab"
+    }
+
+    private var iconHost = ""
+
+    private func urlChanged(_ u: URL?) {
+        guard let u else { return }
+        url = u
+        // Another site: its own icon (or its letter until the icon comes).
+        if (u.host ?? "") != iconHost { iconHost = u.host ?? ""; favicon = Self.icons[iconHost] }
+        browser?.changed()
+    }
+
+    /// Site icons, by host, while the app runs.
+    private static var icons: [String: NSImage] = [:]
+
+    /// The icon of the page: its <link rel=icon>, else /favicon.ico.
+    private func fetchFavicon() {
+        let host = webView.url?.host ?? ""
+        guard !host.isEmpty, Self.icons[host] == nil else { return }
+        let js = "(function(){var l=document.querySelector('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]');return l?l.href:location.origin+'/favicon.ico';})()"
+        webView.evaluateJavaScript(js) { [weak self] v, _ in
+            MainActor.assumeIsolated {
+                guard let s = v as? String, let u = URL(string: s), ["http", "https", "data"].contains(u.scheme ?? "") else { return }
+                Task { @MainActor in
+                    guard let (data, _) = try? await URLSession.shared.data(from: u), let img = NSImage(data: data), img.isValid else { return }
+                    Self.icons[host] = img
+                    if self?.webView.url?.host == host { self?.favicon = img }
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        fetchFavicon()
+        browser?.changed()
     }
 
     /// Phone Link just signed in: the page that waited on the login page comes now.
@@ -203,8 +276,9 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
-    /// Simplero pages stay here; a link to anywhere else opens in your browser. Simplero's login
-    /// page signs in by itself with the Mac's Phone Link sign-in, then shows the page you wanted.
+    /// Every web page stays in this browser. A link to an app (mailto:, zoommtg:…) opens that app.
+    /// Simplero's login page signs in by itself with the Mac's Phone Link sign-in, then shows
+    /// the page you wanted.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         if action.targetFrame?.isMainFrame != false, let url = action.request.url, SessionsDocPanes.isLoginPage(url) {
@@ -227,77 +301,125 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         } else if action.targetFrame?.isMainFrame != false {
             needsPhoneLink = false
         }
-        if action.navigationType == .linkActivated, let url = action.request.url,
-           ["http", "https"].contains(url.scheme ?? ""), !SessionsDocPanes.staysInPane(url) {
-            SessionsLinkOpener.open(url, nextToSession: false)
+        if let url = action.request.url, let scheme = url.scheme?.lowercased(),
+           !["http", "https", "about", "data", "blob", "file", "javascript"].contains(scheme) {
+            NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
             return
         }
-        decisionHandler(.allow)
+        // A file the page cannot show (a PDF it can; a zip it cannot) is a download.
+        decisionHandler(action.shouldPerformDownload ? .download : .allow)
     }
 
-    /// A link that wants a new window: a Simplero page here, anything else in your browser.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(response.canShowMIMEType || !response.isForMainFrame ? .allow : .download)
+    }
+
+    // MARK: Downloads (into ~/Downloads)
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping @MainActor (URL?) -> Void) {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Downloads")
+        // A file with the same name stays: the new one gets " 2", " 3"…
+        let base = (suggestedFilename as NSString).deletingPathExtension, ext = (suggestedFilename as NSString).pathExtension
+        var dest = dir.appendingPathComponent(suggestedFilename)
+        var n = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            n += 1
+        }
+        completionHandler(dest)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {}
+
+    // MARK: New windows, and the page's own questions (alert, confirm, prompt, file upload)
+
+    /// A link with target=_blank or window.open: a new tab next to this one.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url {
-            if SessionsDocPanes.staysInPane(url) { webView.load(URLRequest(url: url)) } else { SessionsLinkOpener.open(url, nextToSession: false) }
+        guard let browser else {
+            if let url = action.request.url { webView.load(URLRequest(url: url)) }
+            return nil
         }
-        return nil
+        let page = DocPage(configuration: configuration)
+        page.isDoc = action.request.url.map(SessionsDocPanes.isDoc) ?? false
+        page.url = action.request.url
+        browser.add(page, after: self)
+        return page.webView
+    }
+
+    /// The page closed itself (window.close()): its tab closes.
+    func webViewDidClose(_ webView: WKWebView) {
+        browser?.close(self)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor () -> Void) {
+        let a = NSAlert()
+        a.messageText = frame.request.url?.host ?? "This page says"
+        a.informativeText = message
+        a.addButton(withTitle: "OK")
+        ask(a) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void) {
+        let a = NSAlert()
+        a.messageText = frame.request.url?.host ?? "This page asks"
+        a.informativeText = message
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        ask(a) { completionHandler($0 == .alertFirstButtonReturn) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (String?) -> Void) {
+        let a = NSAlert()
+        a.messageText = frame.request.url?.host ?? "This page asks"
+        a.informativeText = prompt
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = defaultText ?? ""
+        a.accessoryView = field
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = field
+        ask(a) { completionHandler($0 == .alertFirstButtonReturn ? field.stringValue : nil) }
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        let p = NSOpenPanel()
+        p.canChooseFiles = true
+        p.canChooseDirectories = parameters.allowsDirectories
+        p.allowsMultipleSelection = parameters.allowsMultipleSelection
+        if let w = webView.window {
+            p.beginSheetModal(for: w) { r in MainActor.assumeIsolated { completionHandler(r == .OK ? p.urls : nil) } }
+        } else {
+            completionHandler(p.runModal() == .OK ? p.urls : nil)
+        }
+    }
+
+    /// A question of the page: on its window when it has one.
+    private func ask(_ a: NSAlert, _ done: @escaping @MainActor (NSApplication.ModalResponse) -> Void) {
+        if let w = webView.window {
+            a.beginSheetModal(for: w) { r in MainActor.assumeIsolated { done(r) } }
+        } else {
+            done(a.runModal())
+        }
     }
 }
 
-/// The pane: a bar (back, forward, reload, title, find, open in browser, close) over the page,
-/// and the find bar under it while you search the page (⌘F).
-struct DocPaneView: View {
+/// Find on the page (⌘F), under the browser's toolbar: ↩ next, ⇧↩ previous, esc closes it.
+struct FindBar: View {
     @ObservedObject var page: DocPage
-    let close: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                bar("chevron.left", "Back") { page.webView.goBack() }.disabled(!page.canGoBack)
-                bar("chevron.right", "Forward") { page.webView.goForward() }.disabled(!page.canGoForward)
-                bar(page.loading ? "xmark" : "arrow.clockwise", page.loading ? "Stop loading" : "Reload") {
-                    if page.loading { page.webView.stopLoading() } else { page.webView.reload() }
-                }
-                Text(page.title.isEmpty ? (page.webView.url?.host ?? "") : page.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .help(page.webView.url?.absoluteString ?? "")
-                bar("magnifyingglass", "Find on this page (⌘F)") { page.openFind() }
-                bar("arrow.up.right.square", "Open this page in your browser", word: "Browser") {
-                    if let u = page.webView.url { SessionsLinkOpener.open(u, nextToSession: false) }
-                }
-                bar("xmark", "Close this page", word: "Close", action: close)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 44)
-            Divider()
-            if page.finding {
-                findBar
-                Divider()
-            }
-            if page.needsPhoneLink {
-                HStack(spacing: 8) {
-                    Image(systemName: "key").font(.system(size: 11))
-                    Text("Sign in once with Phone Link, and pages here sign in by themselves.")
-                        .font(.system(size: 12)).lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button("Phone Link…") { PhoneLinkWindow.show() }.controlSize(.small)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.accentColor.opacity(0.12))
-                Divider()
-            }
-            DocWebHolderView(page: page)
-        }
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    /// Find on the page: ↩ next, ⇧↩ previous, esc closes it.
-    private var findBar: some View {
         HStack(spacing: 6) {
             FindField(page: page, text: page.findText)
                 .onChange(of: page.findText) { _ in page.find() }
@@ -313,16 +435,14 @@ struct DocPaneView: View {
         .padding(.vertical, 6)
     }
 
-    /// A button of the bar: a big symbol (and a word for the ones a symbol does not make clear)
-    /// on a soft background, so it reads as a button.
     private func bar(_ symbol: String?, _ help: String, word: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if let symbol { Image(systemName: symbol).font(.system(size: 15, weight: .semibold)) }
-                if let word { Text(word).font(.system(size: 13, weight: .semibold)) }
+                if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)) }
+                if let word { Text(word).font(.system(size: 12.5, weight: .semibold)) }
             }
             .padding(.horizontal, word == nil ? 0 : 9)
-            .frame(minWidth: 34, minHeight: 30)
+            .frame(minWidth: 30, minHeight: 26)
             .contentShape(Rectangle())
         }
         .buttonStyle(PaneButtonStyle())
@@ -333,7 +453,7 @@ struct DocPaneView: View {
 
 /// The find bar's field (AppKit, so ⌘F can give it the keyboard for sure): ↩ next, ⇧↩ previous,
 /// esc closes the bar.
-private struct FindField: NSViewRepresentable {
+struct FindField: NSViewRepresentable {
     let page: DocPage
     /// The text, so SwiftUI updates the field when the text changes from outside it.
     let text: String
@@ -387,7 +507,7 @@ private struct FindField: NSViewRepresentable {
 }
 
 /// The pane's buttons: a soft rounded background that gets darker on hover and on a press.
-private struct PaneButtonStyle: ButtonStyle {
+struct PaneButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { PaneButton(configuration: configuration) }
 
     private struct PaneButton: View {
@@ -469,54 +589,5 @@ extension NSView {
         var v: NSView? = superview
         while let x = v { if let d = x as? DocWebView { return d }; v = x.superview }
         return nil
-    }
-}
-
-/// Holds the page's web view in one window. A session's tabs are separate windows, so the web
-/// view moves into the one in front (like the sidebar).
-struct DocWebHolderView: NSViewRepresentable {
-    let page: DocPage
-    func makeNSView(context: Context) -> DocWebHolder { DocWebHolder(page: page) }
-    func updateNSView(_ nsView: DocWebHolder, context: Context) { nsView.page = page; nsView.adoptIfFront() }
-}
-
-final class DocWebHolder: NSView {
-    var page: DocPage
-    private var observer: Any?
-
-    init(page: DocPage) {
-        self.page = page
-        super.init(frame: .zero)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
-        guard let window else { return }
-        observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.adopt() }
-        }
-        adoptIfFront()
-    }
-
-    @MainActor func adoptIfFront() {
-        guard let window else { return }
-        if window.isKeyWindow || page.webView.superview == nil { adopt() }
-    }
-
-    @MainActor func adopt() {
-        let web = page.webView
-        guard web.superview !== self else { return }
-        web.removeFromSuperview()
-        web.frame = bounds
-        web.autoresizingMask = [.width, .height]
-        addSubview(web)
-    }
-
-    deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 }

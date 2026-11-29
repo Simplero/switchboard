@@ -545,6 +545,8 @@ window.Sessions = {
   // A column's folder filter, from its menu ("" = all folders).
   setColFolder(ci, p){ const c = colState[ci]; if (!c) return; if (p) c.dir = p; else delete c.dir; store.set('col' + ci, c); render(); },
   // A column's Board column filter, from its menu ("" = any column, "-" = not on the Board).
+  // A column's machine filter, from its menu ("" = all machines, "-" = this Mac).
+  setColMachine(ci, m){ const c = colState[ci]; if (!c) return; if (m) c.mach = m; else delete c.mach; store.set('col' + ci, c); render(); },
   setColBoard(ci, id){ const c = colState[ci]; if (!c) return; if (id) c.bcol = id; else delete c.bcol; store.set('col' + ci, c); render(); },
   setFolder(p){ if (p){ newCwd = p; if (!nfMachine()) bridge('newFolder', {cwd: p}); render(); if (nf.open) nfStatus(); } },
   // Files dropped on the page (the app knows their paths; the page only their names).
@@ -766,6 +768,7 @@ const heldNeeds = s => wantsYou(s) || !!needsMemo[s.k];
 function groupKey(c, s){
   if (c.group === 'login') return s.lg || '';
   if (c.group === 'folder') return (s.rm ? s.rm + ':' : '') + (s.cwd || '~');
+  if (c.group === 'machine') return s.m || 'This Mac';
   return s.c || 'Work';
 }
 // Seed the stable orders once from what the list showed before (A–Z and visit time),
@@ -805,6 +808,7 @@ function cmp(c){
 // Priority, Uncommitted and Board column: they narrow every list of the column (Running, Not
 // running, Archive, Anywhere), together with the other filters.
 const extraOk = (c, s) => (!c.pri || s.pri) && (!c.unc || s.uc > 0)
+  && (!c.mach || (c.mach === '-' ? !s.m : s.m === c.mach))
   && (!c.bcol || (c.bcol === '-' ? !s.bk : !!s.bk && s.bk.i === c.bcol));
 
 function rowsFor(ci){
@@ -966,6 +970,14 @@ function colFolders(){
   return [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+// A column's machine filter: '-' is this Mac, else the machine's name.
+const machName = v => v === '-' ? 'This Mac' : v;
+function colMachines(){
+  const n = new Map([['-', 0]]);
+  for (const m of machineList()) n.set(m.n, 0);
+  for (const s of (data && data.s) || []) if (!isPin(s) && (s.o || s.el)) n.set(s.m || '-', (n.get(s.m || '-') || 0) + 1);
+  return [...n].map(([v, c]) => [v, machName(v), c]);
+}
 function colControls(ci){
   const c = colState[ci], count = f => data.s.filter(s => s.o && !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s) && f(s)).length;
   // Counts for Priority and Uncommitted: the sessions of the list you look at, without that filter.
@@ -983,9 +995,9 @@ function colControls(ci){
   return `<div class="ctrl">
     <div class="chips" title="Where it runs">${wchip('here','Running')}${wchip('off','Not running')}${wchip('archive','Archive')}${wchip('any','Anywhere')}</div>
     ${stopped ? '' : `<div class="chips">${fchip('needs','Needs you',count(wantsYou),'The agent asks you something, or has a new answer you have not looked at yet')}${fchip('working','Busy',count(s=>stateOf(s)==='working'))}${fchip('done','Finished',count(isFinished),'The agent finished what you asked: Done, Answered, or marked as handled')}${fchip('all','All',count(()=>true))}</div>
-    <div class="row" title="Group">${pills('group',[['none','Flat'],['class','Class'],['login','Login'],['folder','Dir']])}</div>`}
+    <div class="row" title="Group">${pills('group',[['none','Flat'],['class','Class'],['login','Login'],['folder','Dir'],['machine','Mac']])}</div>`}
     <div class="chips"><button class="tchip" data-tf="pri" aria-pressed="${!!c.pri}" title="Only priority sessions: marked as priority, or in a priority column of the Board">★ Priority ${tcount('pri', s => s.pri)}</button><button class="tchip" data-tf="unc" aria-pressed="${!!c.unc}" title="Only sessions that left changes that are not committed in their work tree (in the shared checkout: files they changed themselves)">⚠ Uncommitted ${tcount('unc', s => s.uc > 0)}</button><button class="colfolder${c.bcol ? ' on' : ''}" data-colboard="${ci}" title="${c.bcol ? 'Only sessions in ' + esc(bcolName) + '. Click to pick another Board column or all of them.' : 'Only sessions in one column of the Board (⌘B): click to pick it.'}">${ic('board',10,2.2)}<span>${esc(bcolName)}</span>${ic('chev',8,2.6)}</button></div>
-    <div class="row"><button class="colfolder${c.dir ? ' on' : ''}" data-colfolder="${ci}" title="${c.dir ? 'Only sessions in ' + esc(c.dir) + '. Click to pick another folder or all of them.' : 'Only sessions in one folder: click to pick it.'}">${ic('folder',10,2.2)}<span>${esc(c.dir || 'All folders')}</span>${ic('chev',8,2.6)}</button></div>
+    <div class="row"><button class="colfolder${c.dir ? ' on' : ''}" data-colfolder="${ci}" title="${c.dir ? 'Only sessions in ' + esc(c.dir) + '. Click to pick another folder or all of them.' : 'Only sessions in one folder: click to pick it.'}">${ic('folder',10,2.2)}<span>${esc(c.dir || 'All folders')}</span>${ic('chev',8,2.6)}</button><button class="colfolder${c.mach ? ' on' : ''}" style="flex:none" data-colmach="${ci}" title="${c.mach ? 'Only sessions that run on ' + esc(machName(c.mach)) + '. Click to pick another machine or all of them.' : 'Only sessions that run on one machine: click to pick it.'}">${ic('server',10,2.2)}<span>${esc(c.mach ? machName(c.mach) : 'All machines')}</span>${ic('chev',8,2.6)}</button></div>
     ${stopped ? '' : `<div class="row" title="Sort. Manual: drag rows to put them in your order.">${pills('sort',[['needs','Needs'],['visited','Visited'],['active','Active'],['manual','Manual'],['name','A–Z']])}</div>`}
   </div>`;
 }
@@ -1561,6 +1573,12 @@ document.addEventListener('click', e => {
   if (cb){
     const ci = +cb.dataset.colboard, r = cb.getBoundingClientRect();
     bridge('colBoardMenu', {col: ci, current: colState[ci].bcol || '', x: r.left, y: r.bottom + 4});
+    return;
+  }
+  const cm = t.closest('[data-colmach]');
+  if (cm){
+    const ci = +cm.dataset.colmach, r = cm.getBoundingClientRect();
+    bridge('colMachineMenu', {col: ci, machines: colMachines(), current: colState[ci].mach || '', x: r.left, y: r.bottom + 4});
     return;
   }
   const cf = t.closest('[data-colfolder]');

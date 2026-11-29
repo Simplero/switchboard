@@ -109,9 +109,9 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if op == "draft" { store.pageHasYou = false }
             store.send(o)
         case "link":
-            // A Doc opens in the pane, so the tool page makes room for it.
+            // A web page opens in the session's browser, so the tool page makes room for it.
             guard let s = body["url"] as? String, let url = URL(string: s) else { return }
-            if SessionsDocPanes.isDoc(url) || SessionsDocPanes.staysInPane(url) { SessionsDocPanes.shared.tool = nil }
+            if SessionsDocPanes.belongsInBrowser(url) { SessionsDocPanes.shared.tool = nil }
             SessionsLinkOpener.open(url)
         case "close":
             SessionsDocPanes.shared.tool = nil

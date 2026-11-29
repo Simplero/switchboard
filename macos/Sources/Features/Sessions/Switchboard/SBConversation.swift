@@ -59,18 +59,30 @@ enum SBConversation {
         /// The same over ssh, from another machine.
         static let firstReadRemote: UInt64 = 3_000_000
         static let keep = 400
+        /// A hand-off to another agent (Continue in) reads much more and keeps more items.
+        static let longRead: UInt64 = 40_000_000
+        static let longReadRemote: UInt64 = 12_000_000
+        static let longKeep = 5000
+        /// How much of the file's end the first read takes, here and over ssh, and how many items stay.
+        private let window: UInt64
+        private let remoteWindow: UInt64
+        private let keepItems: Int
 
-        init(path: String, kind: String = "claude", machine: SBMachines.Machine? = nil) {
+        /// `long`: read much more of the file (a hand-off), not only the recent part the phone shows.
+        init(path: String, kind: String = "claude", machine: SBMachines.Machine? = nil, long: Bool = false) {
             self.path = path
             self.kind = kind
             self.machine = machine
+            window = long ? Self.longRead : Self.firstRead
+            remoteWindow = long ? Self.longReadRemote : Self.firstReadRemote
+            keepItems = long ? Self.longKeep : Self.keep
         }
 
         /// The first read: the last items of the conversation.
         func start() -> [Item] {
             if let machine { return startRemote(machine) }
             let size = Self.size(path)
-            offset = size > Self.firstRead ? size - Self.firstRead : 0
+            offset = size > window ? size - window : 0
             let skipFirst = offset > 0      // the first line is cut in the middle
             _ = readNew(skippingFirstLine: skipFirst)
             return items
@@ -103,7 +115,7 @@ enum SBConversation {
         private var remoteStarted = false
 
         private func startRemote(_ m: SBMachines.Machine) -> [Item] {
-            guard let r = SBConversation.remoteRead(m, path, from: nil) else { return [] }
+            guard let r = SBConversation.remoteRead(m, path, from: nil, max: remoteWindow) else { return [] }
             remoteStarted = true
             offset = r.from
             partial = Data()
@@ -113,7 +125,7 @@ enum SBConversation {
 
         private func pollRemote(_ m: SBMachines.Machine) -> [Item]? {
             guard remoteStarted else { return startRemote(m) }
-            guard let r = SBConversation.remoteRead(m, path, from: offset) else { return [] }
+            guard let r = SBConversation.remoteRead(m, path, from: offset, max: remoteWindow) else { return [] }
             if r.from != offset {
                 // A new file under the same name (rare): start again.
                 items = []
@@ -168,8 +180,8 @@ enum SBConversation {
         }
 
         private func trim() {
-            guard items.count > Self.keep + 100 else { return }
-            items.removeFirst(items.count - Self.keep)
+            guard items.count > keepItems + 100 else { return }
+            items.removeFirst(items.count - keepItems)
             index = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, $0) })
         }
 
@@ -686,6 +698,66 @@ enum SBConversation {
     /// Agents whose conversation the phone can show.
     static let kinds = ["claude", "codex", "grok", "agy"]
 
+    /// The conversation as Markdown, for a hand-off to another agent (Continue in): every message
+    /// the person wrote in full, the agent's messages (a very long one loses its middle), each tool
+    /// call on one line. When it is longer than `budget`, the newest part stays: the older agent
+    /// messages and tool calls go first, then the older messages of the person (they have a second
+    /// budget of their own). A gap says that something is left out there.
+    static func handOff(_ items: [Item], agent: String, budget: Int = 40_000) -> (text: String, cut: Bool) {
+        func cut(_ t: String, _ n: Int) -> String {
+            guard t.count > n else { return t }
+            return String(t.prefix(n * 2 / 5)) + "\n\n[…]\n\n" + String(t.suffix(n * 3 / 5))
+        }
+        struct Part { var text: String; var you: Bool; var tool: Bool }
+        let parts: [Part] = items.compactMap { i in
+            switch i.role {
+            case "you":
+                let t = i.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : Part(text: "**User:**\n\n" + t, you: true, tool: false)
+            case "ai":
+                let t = i.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : Part(text: "**\(agent):**\n\n" + cut(t, 6000), you: false, tool: false)
+            case "tool":
+                var l = "- " + (i.tool ?? "Tool")
+                if let d = Reader.oneLine(i.detail, 200) { l += ": `" + d.replacingOccurrences(of: "`", with: "'") + "`" }
+                if i.failed { l += " (failed)" }
+                return Part(text: l, you: false, tool: true)
+            case "note":
+                let t = i.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : Part(text: "_" + t + "_", you: false, tool: false)
+            default:
+                return nil
+            }
+        }
+        var keep = [Bool](repeating: false, count: parts.count)
+        var used = 0, usedYou = 0
+        for n in parts.indices.reversed() {
+            let len = parts[n].text.count + 2
+            if used + len <= budget {
+                keep[n] = true
+                used += len
+            } else if parts[n].you, usedYou + len <= budget {
+                keep[n] = true
+                usedYou += len
+            }
+        }
+        var out = ""
+        var gap = false
+        var lastTool = false
+        for (n, p) in parts.enumerated() {
+            guard keep[n] else { gap = true; continue }
+            if gap {
+                out += (out.isEmpty ? "" : "\n\n") + "_[… left out: too long …]_"
+                gap = false
+                lastTool = false
+            }
+            if !out.isEmpty { out += p.tool && lastTool ? "\n" : "\n\n" }
+            out += p.text
+            lastTool = p.tool
+        }
+        return (out, keep.contains(false))
+    }
+
     /// A conversation id as the agents write it (letters, digits, -): safe in a path and a shell command.
     static func safeID(_ sid: String) -> Bool {
         sid.count >= 8 && sid.count <= 80 && sid.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
@@ -782,6 +854,9 @@ enum SBConversation {
         case "codex": patterns = ["\(home)/.codex/sessions/*/*/*/rollout-*-\(sid).jsonl", "\(home)/.codex/archived_sessions/rollout-*-\(sid).jsonl"]
         case "grok": patterns = ["\(home)/.grok/sessions/*/\(sid)/chat_history.jsonl"]
         case "agy": patterns = ["\(home)/.gemini/antigravity-cli/brain/\(sid)/.system_generated/logs/transcript.jsonl"]
+        case "claude":
+            // Claude's projects folder there is in the home folder (where ssh starts), or "projects".
+            patterns = (m.projects.map { [SBMachines.shq($0)] } ?? [".claude*/projects"]).map { "\($0)/*/\(sid).jsonl" }
         default: return nil
         }
         guard let r = ssh(m, "ls -t " + patterns.joined(separator: " ") + " 2>/dev/null | head -1", timeout: 20), r.status == 0 else { return nil }
@@ -798,13 +873,14 @@ enum SBConversation {
     }
 
     /// One ssh call: the file's size and its bytes from `from` (nil, or more than its size: a
-    /// new file, its last ~3 MB). `from` in the answer is where those bytes start.
-    static func remoteRead(_ m: SBMachines.Machine, _ path: String, from: UInt64?) -> (from: UInt64, data: Data)? {
-        let max = Reader.firstReadRemote
+    /// new file, its last `max` bytes, ~3 MB). `from` in the answer is where those bytes start.
+    static func remoteRead(_ m: SBMachines.Machine, _ path: String, from: UInt64?,
+                           max: UInt64 = Reader.firstReadRemote) -> (from: UInt64, data: Data)? {
         let script = "f=\(SBMachines.shq(path)); s=$(wc -c < \"$f\" 2>/dev/null | tr -d ' '); [ -n \"$s\" ] || exit 3; "
             + "o=\(from.map { String($0) } ?? "-1"); if [ \"$o\" -lt 0 ] || [ \"$o\" -gt \"$s\" ]; then o=$((s > \(max) ? s - \(max) : 0)); fi; "
             + "echo \"$s $o\"; if [ \"$s\" -gt \"$o\" ]; then tail -c +$((o + 1)) \"$f\" | head -c $((s - o)); fi; exit 0"
-        guard let r = ssh(m, script, timeout: 30), r.status == 0, let nl = r.out.firstIndex(of: 0x0A) else { return nil }
+        guard let r = ssh(m, script, timeout: max > Reader.firstReadRemote ? 90 : 30), r.status == 0,
+              let nl = r.out.firstIndex(of: 0x0A) else { return nil }
         let head = String(decoding: r.out[r.out.startIndex..<nl], as: UTF8.self).split(separator: " ")
         guard head.count == 2, let size = UInt64(head[0]), let o = UInt64(head[1]), o <= size else { return nil }
         let data = Data(r.out[r.out.index(after: nl)...])

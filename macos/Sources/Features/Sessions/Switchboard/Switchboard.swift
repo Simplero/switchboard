@@ -1493,6 +1493,10 @@ final class Switchboard {
         case "switch": return await switchLogin(k, msg["login"] as? String ?? "", focus: focus)
         case "move": return await moveSession(k, to: msg["cwd"] as? String ?? "", now: msg["now"] as? Bool == true)
         case "move_cancel": return cancelMove(k)
+        case "continue_in":
+            // Continue in: a new session of another agent takes the work over (SBContinue).
+            let r = await SBContinue.run(k, to: msg["agent"] as? String ?? "", login: msg["login"] as? String, focus: focus)
+            return (r.ok, r.message)
         case "new_shell":
             let r = newShell(msg["cwd"] as? String, focus: focus)
             if focus, let sf = r.surface { SessionsAPI.focusTerminal(sf) }

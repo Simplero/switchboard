@@ -25,9 +25,9 @@
 html,body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none;overflow:hidden}
 button{font:inherit;color:inherit;cursor:default}
 /* The panel has one fixed height (the app uses the same number), so nothing
-   above the terminal ever jumps: every row is always there, empty or not. */
-#wrap{display:flex;flex-direction:column;height:158px;overflow:hidden}
-#banner{display:flex;flex-direction:column;gap:3px;height:128px;flex:none;padding:8px 12px;border-bottom:1px solid var(--line);overflow:hidden}
+   above the terminal ever jumps: two rows (the session; where it works), then its tabs. */
+#wrap{display:flex;flex-direction:column;height:94px;overflow:hidden}
+#banner{display:flex;flex-direction:column;gap:6px;height:64px;flex:none;padding:8px 12px;border-bottom:1px solid var(--line);overflow:hidden}
 #banner.needs{border-bottom:2px solid var(--needs)}
 .r0{display:flex;align-items:center;gap:6px;min-width:0;height:19px;overflow:hidden}
 .r0 .dir,.r0 .chip{height:19px}
@@ -72,42 +72,7 @@ button.chip.srv:hover{border-color:var(--accent);color:var(--ink)}
 .r1 .upd{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .r1 .name{flex:0 1 auto;min-width:40px}
 .r1 .acct{flex-shrink:0}
-.r2,.r3{display:flex;gap:6px;align-items:center;min-width:0;height:18px}
-.r2 .k{font-weight:700;font-size:12.5px;white-space:nowrap}
-.r2 .v{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
-.r3 .k{font-weight:700;font-size:12.5px;white-space:nowrap;color:var(--muted)}
-.r3 .v{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
-.r3 .you{color:var(--needs);font-weight:700}
-.r3 .sep{color:var(--faint);padding:0 6px;font-weight:700}
 .muted{color:var(--muted)}
-/* Links the session gave you: dev pages on the left (Chrome), Docs and artifacts on the right (Arc). */
-.r4{display:flex;align-items:center;gap:5px;min-width:0;height:22px;overflow:hidden}
-.lgrp{display:flex;align-items:center;gap:5px;flex:none}
-.lgrp.pub{margin-left:auto}
-.lnk{display:inline-flex;align-items:center;gap:5px;max-width:210px;flex:none;border:1px solid var(--line2);background:var(--surface);border-radius:6px;padding:1px 7px;font-size:11.5px;color:var(--ink2);height:20px}
-.lnk:hover,.more:hover{border-color:var(--accent);color:var(--ink)}
-.lnk .lt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.lnk .lp,.lnk .lo{color:var(--muted);font-size:10.5px;white-space:nowrap}
-.lnk .lo{border-left:1px solid var(--line2);padding-left:5px}
-.more{flex:none;border:1px solid var(--line2);background:var(--sunk);border-radius:6px;padding:1px 7px;font-size:11.5px;font-weight:600;color:var(--ink2);height:20px}
-.replies{display:inline-flex;gap:5px;flex:none}
-/* Panel A: where it stands (Now), its PR's steps, the one thing to check, and its key links. */
-.steps{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:11px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
-.steps .st{display:inline-flex;align-items:center;gap:3px;color:var(--faint)}
-.steps .st.ok{color:var(--done)}
-.steps .st.now{color:var(--needs)}
-.steps .st.bad{color:var(--needs)}
-.steps .ar{color:var(--faint)}
-.steps a{cursor:pointer}
-.chk{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden}
-.chk .k{color:var(--needs)!important}
-.mergebtn{flex:none;border:1px solid var(--done);background:color-mix(in srgb,var(--done) 16%,transparent);color:var(--ink);border-radius:6px;padding:1px 9px;font-size:11.5px;font-weight:700;height:20px}
-.mergebtn:hover{background:color-mix(in srgb,var(--done) 30%,transparent)}
-.infobtn{flex:none;margin-left:auto;border:1px solid var(--line2);background:var(--sunk);border-radius:6px;padding:1px 8px;font-size:11.5px;font-weight:600;color:var(--ink2);height:20px;display:inline-flex;align-items:center;gap:5px}
-.infobtn:hover{border-color:var(--accent);color:var(--ink)}
-.infobtn kbd{font:600 10px ui-monospace,SFMono-Regular,monospace;color:var(--muted)}
-.reply{border:1px solid var(--line2);background:var(--surface);border-radius:6px;padding:1px 8px;font-size:11.5px;font-weight:600}
-.reply:hover{border-color:var(--accent)}
 #tabs{display:flex;overflow:hidden;align-items:center;gap:2px;height:30px;flex:none;padding:0 8px;border-bottom:1px solid var(--line);background:var(--bg)}
 .updbtn{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:5px;border:0;border-radius:6px;padding:2px 9px;background:var(--sel);color:#fff;font-size:11.5px;font-weight:700;white-space:nowrap}
 .tab{display:flex;align-items:center;gap:6px;border:0;background:transparent;border-radius:6px;padding:3px 8px;font-size:12px;color:var(--muted);max-width:220px;min-width:56px;flex:0 1 auto}
@@ -232,75 +197,10 @@ function usageHTML(s){
   return `<span class="use">${meter(u.h5, '5h', 'Usage in the current 5-hour window')}${meter(u.wk, 'Week', 'Usage this week')}${spark}${resets}</span>`;
 }
 
-// Links: [kind, url, title, login]. Dev pages open in Chrome; Docs next to the session (a pane
-// on the right); artifacts in Arc (in the Space of the login that published them).
-const LINK = {dev: ['globe', 'Opens in Chrome'], doc: ['doc', 'Opens next to this session'], artifact: ['spark', 'Opens in Arc']};
-function linkHTML(l){
-  const [kind, url, title, login] = l, look = LINK[kind] || LINK.dev;
-  let port = '';
-  if (kind === 'dev'){ try { const p = new URL(url).port; if (p) port = `<span class="lp">:${esc(p)}</span>`; } catch {} }
-  const tip = `${title}\n${url}\n${look[1]}${kind === 'artifact' && login ? ` (${login})` : ''}`;
-  return `<button class="lnk" data-url="${esc(url)}" title="${esc(tip)}">${ic(look[0],11,2.2)}<span class="lt">${esc(title)}</span>${port}${kind === 'artifact' && login ? `<span class="lo">${esc(login)}</span>` : ''}</button>`;
-}
-let shownLinks = [];
 // The session shown, and since when: Close and Archive work only after it has shown 1.5 s.
 let shownK = null, shownAt = 0;
 const ARM_MS = 1500;
 const armed = k => k === shownK && Date.now() - shownAt >= ARM_MS;
-// The links that matter now: what to check, then the topics' links (at most 3), each found in
-// the session's links for its name.
-function keyLinks(s){
-  const lk = s.lk || [], urls = [];
-  if (s.bc && s.bc[1]) urls.push(s.bc[1]);
-  for (const t of s.bt || []) if (t.s !== 'done') for (const u of t.l || []) urls.push(u);
-  if (!urls.length){ const d = lk.find(l => l[0] === 'doc'); if (d) urls.push(d[1]); }
-  return [...new Set(urls)].slice(0, 3).map(u => {
-    const l = lk.find(x => x[1] === u);
-    if (l) return l;
-    const m = u.match(/\/pull\/(\d+)/);
-    return [/doc\.simplero\.me|\/admin\/docs/.test(u) ? 'doc' : 'dev', u, m ? 'PR #' + m[1] : u.replace(/^https?:\/\//, '').slice(0, 40)];
-  });
-}
-// The PR's steps: PR › CI › your check › merged, each with a sign and a word.
-function stepsHTML(s){
-  const pr = (s.pr || []).find(p => p.s === 'OPEN') || (s.pr || [])[0];
-  if (!pr) return '';
-  const merged = pr.s === 'MERGED', closed = pr.s === 'CLOSED';
-  const st = (cls, sign, word) => `<span class="st ${cls}">${sign} ${word}</span>`;
-  const parts = [`<a class="st ok" data-url="${esc(pr.u)}" title="${esc(pr.t)}\n${esc(pr.u)}">✓ PR #${pr.n}</a>`];
-  if (merged) parts.push(st('ok', '✓', 'CI'), st('ok', '✓', 'Merged'));
-  else if (closed) parts.push(st('', '○', 'Closed'));
-  else {
-    parts.push(pr.ci === 'pass' ? st('ok', '✓', 'CI') : pr.ci === 'fail' ? st('bad', '✗', 'CI failed') : pr.ci === 'pending' ? st('now', '↻', 'CI running') : st('', '○', 'CI'));
-    parts.push(st(s.bc && s.bc[0] ? 'now' : '', s.bc && s.bc[0] ? '●' : '○', 'Your check'), st('', '○', 'Merged'));
-  }
-  return `<span class="steps">${parts.join('<span class="ar">›</span>')}</span>`;
-}
-function linksHTML(s){
-  const lk = s.lk || [];
-  shownLinks = lk;
-  if (!lk.length) return '';
-  const dev = lk.filter(l => l[0] === 'dev').slice(0, 6), pub = lk.filter(l => l[0] !== 'dev').slice(0, 6);
-  return `<span class="lgrp dev">${dev.map(linkHTML).join('')}</span>`
-    + `<span class="lgrp pub">${pub.map(linkHTML).join('')}<button class="more" data-act="links" title="All links of this session" hidden></button></span>`;
-}
-// Hide the oldest links that do not fit (each list is newest first) and count them in "+N".
-function fitLinks(){
-  const row = document.querySelector('.r4'), more = row && row.querySelector('.more');
-  if (!more) return;
-  const dev = [...row.querySelectorAll('.dev .lnk')], pub = [...row.querySelectorAll('.pub .lnk')];
-  [...dev, ...pub].forEach(c => c.hidden = false);
-  let hidden = shownLinks.length - dev.length - pub.length;
-  const show = () => { more.hidden = hidden <= 0; more.textContent = `+${hidden}`; };
-  show();
-  while (row.scrollWidth > row.clientWidth + 1 && (dev.length || pub.length)){
-    (dev.length > pub.length || !pub.length ? dev : pub).pop().hidden = true;
-    hidden++;
-    show();
-  }
-}
-window.addEventListener('resize', fitLinks);
-
 // "calvin@host: /tmp" → "/tmp": the user and host say nothing here.
 const tabTitle = t => String(t || 'Terminal').replace(/^[^@\s]+@[^:\s]+:\s*/, '') || 'Terminal';
 
@@ -375,62 +275,33 @@ function render(){
   const wait = s && !armed(s.k) ? ' disabled' : '';
   if (!s){
     b.className = '';
-    b.innerHTML = `<div class="r0"></div><div class="r1"><span class="none">No session in this window.</span></div><div class="r2"></div><div class="r3"></div><div class="r4"></div>`;
+    b.innerHTML = `<div class="r1"><span class="none">No session in this window.</span></div><div class="r0"></div>`;
   } else if (s.a === 'shell'){
     // A plain shell session (⌘N): no agent, no login, no usage.
     b.className = '';
     b.innerHTML = `
-      <div class="r0">${placeHTML(s)}</div>
       <div class="r1"><span class="name">${esc(s.n)}</span>
-        <span class="badge" style="color:var(--muted);background:color-mix(in srgb, var(--muted) 15%, transparent)">${ic('term',11,2.4)} Terminal</span></div>
-      <div class="r2"><span class="k" style="color:var(--muted)">Folder:</span><span class="v">${esc(s.cwd)}</span></div>
-      <div class="r3">${s.ns ? `<span class="k" style="font-weight:600">Running:</span><span class="v" title="${esc(s.ns)}">${esc(s.ns)}</span>` : ''}</div>
-      <div class="r4"></div>`;
+        <span class="badge" style="color:var(--muted);background:color-mix(in srgb, var(--muted) 15%, transparent)">${ic('term',11,2.4)} Terminal</span>
+        ${s.ns ? `<span class="upd" title="${esc(s.ns)}">Running: ${esc(s.ns)}</span>` : ''}</div>
+      <div class="r0">${placeHTML(s)}</div>`;
   } else {
     const st = stateOf(s), L = LOOK[st] || LOOK.info, needs = st === 'urgent' || NEEDS.has(st);
-    const step = st === 'working' ? (s.wl || 'Working…') : (s.ns || 'Nothing needs you here.');
-    const reps = (s.rp || []).filter(r => r && r[1]).slice(0, 3);
-    const login = [s.ld, s.lg || s.ld, LOGIN_ICON[s.ld] || 'login'];
+    // A Codex, Grok or Antigravity session has no Claude login: its button names the agent and
+    // offers Continue in (another agent takes the work over).
+    const other = s.a && s.a !== 'claude';
+    const login = other ? [s.ld, s.lg || s.a, 'term'] : [s.ld, s.lg || s.ld, LOGIN_ICON[s.ld] || 'login'];
     b.className = needs ? 'needs' : '';
-    // Row 2: what needs you, else what the session works on (a model reads the conversation).
-    const row2 = needs
-      ? `<span class="k" style="color:var(${L[2]})">Needs you:</span>
-         <span class="v" title="${esc(step)}">${esc(step)}</span>
-         ${reps.length ? `<span class="replies">${reps.map(r => `<button class="reply" data-send="${esc(r[1])}" data-k="${esc(s.k)}">${esc(r[0])}</button>`).join('')}</span>` : ''}`
-      : s.bn ? `<span class="k" style="color:var(--muted)">Now:</span><span class="v" title="${esc(s.bn)}">${esc(s.bn)}</span>`
-      : s.gl ? `<span class="k" style="color:var(--muted)">Working on:</span><span class="v" title="${esc(s.gl)}">${esc(s.gl)}</span>`
-      : `<span class="k" style="color:var(--muted)">Working on:</span><span class="v muted">${s.bp ? 'Reading the conversation…' : esc(s.t || '')}</span>`;
-    // Row 3: what was raised and is not finished. "You:" = waits for you.
-    const op = s.op || [];
-    const steps = stepsHTML(s);
-    const check = s.bc && s.bc[0] ? `<span class="chk"><span class="k">Check:</span><span class="v" title="${esc(s.bc[0])}">${esc(s.bc[0])}</span></span>` : '';
-    // "merge pr" is what you say to ship the work (it makes the PR): offered when the session asks for it.
-    const asks = [s.bc && s.bc[0], s.ns, ...(s.op || []).filter(o => o[0] === 'you').map(o => o[1]),
-      ...(s.bt || []).flatMap(t => (t.o || []).filter(o => o[0] === 'you').map(o => o[1]))].some(x => /merge[ -]?pr/i.test(x || ''));
-    const merge = asks && s.a === 'claude' && s.st !== 'working' ? `<button class="mergebtn" data-send="merge pr" data-k="${esc(s.k)}" title="Type “merge pr” into this session: it ships the work as a PR that SDev merges">merge pr</button>` : '';
-    // No PR and nothing to check: the pieces of work of this session, in order, each with its state.
-    const tops = (s.bt || []);
-    const sign = t => t.s === 'done' ? '✓' : t.s === 'you' ? '?' : t.s === 'later' ? '◷' : '↻';
-    const chain = tops.length ? `<span class="k">Worked on:</span><span class="v" title="${esc(tops.map(t => sign(t) + ' ' + t.t + (t.x ? ': ' + t.x : '')).join('\n'))}">${tops.map(t => `<span class="${t.s === 'you' ? 'you' : t.s === 'done' ? 'muted' : ''}">${sign(t)} ${esc(t.t)}</span>`).join('<span class="sep">›</span>')}</span>` : '';
-    const row3 = steps || check ? `${steps}${check || '<span style="flex:1"></span>'}${merge}`
-      : chain ? chain + merge
-      : op.length
-      ? `<span class="k">Still open:</span><span class="v" title="${esc(op.map(([w, t]) => '• ' + (w === 'you' ? 'You: ' : '') + t).join('\n'))}">${op.map(([w, t]) => (w === 'you' ? '<span class="you">You:</span> ' : '') + esc(t)).join('<span class="sep">·</span>')}</span>`
-      : s.gl ? `<span class="k">Still open:</span><span class="v muted">Nothing.</span>` : '';
     b.innerHTML = `
-      <div class="r0">${placeHTML(s)}</div>
       <div class="r1">
         <span class="name">${esc(s.n)}</span>
         <span class="badge" style="color:var(${L[2]});background:color-mix(in srgb, var(${L[2]}) 15%, transparent)">${ic(L[0],11,2.4)} ${L[1]}</span>
         <span class="upd">updated ${ago(s.la)}</span>
         <span class="acct">
-          <span class="login"><button data-act="login" data-k="${esc(s.k)}" data-ld="${esc(s.ld)}" title="Switch this session to another login">${ic(login[2],10,2.2)} ${esc(login[1])} ${ic('chev',9,2.6)}</button></span>
+          <span class="login"><button data-act="login" data-k="${esc(s.k)}" data-ld="${esc(s.ld)}" title="${other ? `Continue this work in another agent (a new session takes it over)` : 'Switch this session to another login'}">${ic(login[2],10,2.2)} ${esc(login[1])} ${ic('chev',9,2.6)}</button></span>
           ${usageHTML(s)}
         </span>
       </div>
-      <div class="r2">${row2}</div>
-      <div class="r3">${row3}</div>
-      <div class="r4">${s.bt ? keyLinks(s).map(linkHTML).join('') + `<button class="infobtn" data-act="session" title="In this session: its topics, what is done and open, and all ${(s.lk || []).length} links">In this session${(s.lk || []).length ? ' · ' + (s.lk || []).length + ' links' : ''} <kbd>⌘I</kbd></button>` : linksHTML(s)}</div>`;
+      <div class="r0">${placeHTML(s)}</div>`;
   }
 
   // Tabs of this window, always shown (also one), with + and the update button.
@@ -445,7 +316,6 @@ function render(){
     + `<button class="addtab" data-act="newtab" title="New tab in this window (⌘T)">+</button>`
     + `<span class="right">${u ? `<button class="updbtn" data-act="restart" title="Switchboard b${u.installed} is installed. You run b${u.running}.">${ic('down',11,2.6)} Restart to update to b${u.installed}</button>` : ''}${done}</span>`;
 
-  fitLinks();
   reportHeight();
 }
 
@@ -458,14 +328,8 @@ document.addEventListener('click', async e => {
   const t = e.target;
   const act = t.closest('[data-act]')?.dataset.act;
   if (act === 'restart'){ bridge('restartUpdate'); return; }
-  if (act === 'links'){
-    const r = t.closest('[data-act]').getBoundingClientRect();
-    bridge('linksMenu', {links: shownLinks, x: r.left, y: r.bottom + 4});
-    return;
-  }
   const lnk = t.closest('[data-url]'); if (lnk){ bridge('openLink', {url: lnk.dataset.url}); return; }
   if (act === 'newtab'){ bridge('newTab'); return; }
-  if (act === 'session'){ bridge('sessionPane'); return; }
   if (act === 'changes'){ bridge('changes', {k: t.closest('[data-act]').dataset.k}); return; }
   const go = t.closest('[data-open]'); if (go){ bridge('open', {k: go.dataset.open, via: 'the panel (Also here)'}); return; }
   if ((act === 'done' || act === 'close') && !armed(t.closest('[data-act]').dataset.k)) return;

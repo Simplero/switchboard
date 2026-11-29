@@ -22,7 +22,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     private var loaded = false
     /// The panel above the terminal has one fixed height, so nothing ever jumps.
     /// banner.html lays itself out for exactly this height.
-    static let bannerHeight: CGFloat = 158
+    static let bannerHeight: CGFloat = 94
 
     init(path: String) {
         self.path = path
@@ -147,6 +147,12 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         guard let data = try? JSONSerialization.data(withJSONObject: [path]),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.Sessions && Sessions.setColFolder(\(col), \(json)[0])")
+    }
+
+    func setColMachine(_ col: Int, _ m: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [m]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.Sessions && Sessions.setColMachine(\(col), \(json)[0])")
     }
 
     func setColBoard(_ col: Int, _ id: String) {
@@ -283,6 +289,25 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
             menu.popUp(positioning: nil, at: point, in: webView)
+        case "colMachineMenu":
+            // A column shows the sessions that run on one machine, or on all of them.
+            // Each entry: [value ("-" = this Mac), name, running sessions].
+            let col = body["col"] as? Int ?? 0
+            let current = body["current"] as? String ?? ""
+            menuActions = []
+            let menu = NSMenu()
+            let head = NSMenuItem(title: "Show the sessions that run on:", action: nil, keyEquivalent: "")
+            head.isEnabled = false
+            menu.addItem(head)
+            menu.addItem(item("All machines", checked: current.isEmpty) { [weak self] in self?.setColMachine(col, "") })
+            menu.addItem(.separator())
+            for m in body["machines"] as? [[Any]] ?? [] {
+                guard m.count == 3, let v = m[0] as? String, let name = m[1] as? String else { continue }
+                menu.addItem(item("\(name)  (\((m[2] as? Int) ?? 0))", checked: v == current) { [weak self] in self?.setColMachine(col, v) })
+            }
+            let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
+            let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
+            menu.popUp(positioning: nil, at: point, in: webView)
         case "colBoardMenu":
             // A column of the sidebar shows the sessions of one column of the Board (⌘B).
             let col = body["col"] as? Int ?? 0
@@ -357,21 +382,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         case "loginMenu":
             // A native menu, so it draws over the terminal instead of being cut off by the banner.
             guard let k = body["k"] as? String else { return }
-            let current = body["ld"] as? String ?? ""
-            menuActions = []
-            let menu = NSMenu()
-            let head = NSMenuItem(title: "Resume this conversation with:", action: nil, keyEquivalent: "")
-            head.isEnabled = false
-            menu.addItem(head)
-            for dir in SBLogins.dirs {
-                let name = SBLogins.short(dir)
-                let i = item(dir == current ? "\(name) (now)" : name, checked: dir == current) {
-                    store.send(["op": "switch", "k": k, "login": dir])
-                }
-                if dir == current { i.action = nil }
-                Self.addStanding(i, dir)
-                menu.addItem(i)
-            }
+            let menu = loginPillMenu(k, current: body["ld"] as? String ?? "")
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
             menu.popUp(positioning: nil, at: point, in: webView)
@@ -402,34 +413,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         case "openLink":
             guard let u = body["url"] as? String, let url = URL(string: u) else { return }
             SessionsLinkOpener.open(url)
-        case "linksMenu":
-            // Every link of the session, when the panel has no room for all of them.
-            let links = (body["links"] as? [[String]] ?? []).filter { $0.count >= 4 }
-            guard !links.isEmpty else { return }
-            menuActions = []
-            let menu = NSMenu()
-            for (kind, head) in [("dev", "Dev pages (Chrome)"), ("doc", "Docs"), ("artifact", "Artifacts")] {
-                let group = links.filter { $0[0] == kind }
-                if group.isEmpty { continue }
-                if menu.numberOfItems > 0 { menu.addItem(.separator()) }
-                let h = NSMenuItem(title: head, action: nil, keyEquivalent: "")
-                h.isEnabled = false
-                menu.addItem(h)
-                for l in group {
-                    let i = item(l[3].isEmpty ? l[2] : "\(l[2])  ·  \(l[3])") {
-                        if let url = URL(string: l[1]) { SessionsLinkOpener.open(url) }
-                    }
-                    i.toolTip = l[1]
-                    menu.addItem(i)
-                }
-            }
-            let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
-            let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
-            menu.popUp(positioning: nil, at: point, in: webView)
         case "seen":
             if let k = body["k"] as? String, let t = (body["t"] as? NSNumber)?.doubleValue { Switchboard.shared.noteSeen(k, at: t) }
-        case "sessionPane":
-            SessionsDocPanes.shared.toggle(.session)
         case "changes":
             // The files chip in the panel: what this session changed.
             guard let k = body["k"] as? String else { return }
@@ -594,6 +579,56 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     /// A login card's right-click menu (also for checks: /sb/sessionmenu with "login"): Move all
     /// to › the other logins. Sessions that do not run change at once; running ones when their
     /// turn is over.
+    /// The panel's login button: another login for a Claude session. A Codex, Grok or
+    /// Antigravity session has no Claude login: its button offers only Continue in.
+    /// (Also for checks: /sb/sessionmenu with "pill".)
+    func loginPillMenu(_ k: String, current: String) -> NSMenu {
+        let store = SessionsStore.shared
+        menuActions = []
+        let menu = NSMenu()
+        if let e = Switchboard.shared.entry(k), let a = e.agent, a != "claude" {
+            let targets = continueItems(k, title: { "Continue in " + $0 })
+            if targets.isEmpty {
+                let none = NSMenuItem(title: "It cannot continue in another agent yet", action: nil, keyEquivalent: "")
+                none.isEnabled = false
+                menu.addItem(none)
+            }
+            targets.forEach { menu.addItem($0) }
+            return menu
+        }
+        let head = NSMenuItem(title: "Resume this conversation with:", action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        menu.addItem(head)
+        for dir in SBLogins.dirs {
+            let name = SBLogins.short(dir)
+            let i = item(dir == current ? "\(name) (now)" : name, checked: dir == current) {
+                store.send(["op": "switch", "k": k, "login": dir])
+            }
+            if dir == current { i.action = nil }
+            Self.addStanding(i, dir)
+            menu.addItem(i)
+        }
+        return menu
+    }
+
+    /// Continue in: one item per agent the session can go on in (SBContinue.targets). Claude is
+    /// a submenu of its logins, the login with room first.
+    private func continueItems(_ k: String, title: (String) -> String = { $0 }) -> [NSMenuItem] {
+        let store = SessionsStore.shared
+        return SBContinue.targets(Switchboard.shared.entry(k)).map { a in
+            guard a == "claude" else {
+                return item(title(SBContinue.name(a))) { store.send(["op": "continue_in", "k": k, "agent": a]) }
+            }
+            return submenu(title("Claude"), SBContinue.logins().map { d in
+                let i = item(store.payload?.spares?[d]?.lg ?? SBLogins.short(d)) {
+                    store.send(["op": "continue_in", "k": k, "agent": "claude", "login": d])
+                }
+                Self.addStanding(i, d)
+                return i
+            })
+        }
+    }
+
     func loginCardMenu(for d: String) -> NSMenu {
         let sb = Switchboard.shared
         menuActions = []
@@ -725,13 +760,19 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                 }
             }))
         }
-        menu.addItem(submenu("Switch login", SBLogins.dirs.map { d in
-            let i = item(store.payload?.spares?[d]?.lg ?? SBLogins.short(d), checked: s.ld == d) {
-                if s.ld != d { store.send(["op": "switch", "k": s.k, "login": d]) }
-            }
-            Self.addStanding(i, d)
-            return i
-        }))
+        // A Codex, Grok or Antigravity session has no Claude login to switch.
+        if s.a == nil || s.a == "claude" || s.a == "shell" {
+            menu.addItem(submenu("Switch login", SBLogins.dirs.map { d in
+                let i = item(store.payload?.spares?[d]?.lg ?? SBLogins.short(d), checked: s.ld == d) {
+                    if s.ld != d { store.send(["op": "switch", "k": s.k, "login": d]) }
+                }
+                Self.addStanding(i, d)
+                return i
+            }))
+        }
+        // Continue in: a new session of another agent takes the work over, here or on its machine.
+        let onward = continueItems(s.k)
+        if !onward.isEmpty { menu.addItem(submenu("Continue in", onward)) }
         if s.a == "claude" && s.k.hasPrefix("claude:") {
             if s.m == nil { menu.addItem(submenu("Move to folder", moveItems(s))) }
             // This Mac and every machine but the one it runs on.
@@ -943,51 +984,98 @@ struct SessionsWebSidebar: NSViewRepresentable {
 }
 
 
-/// `$BROWSER` for everything that runs in Switchboard's terminals. Claude Code opens a link
-/// you click in it with "$BROWSER <url>" (else `open`), and so do gh and other tools. The
-/// script hands the link to Switchboard with its terminal, so a Simplero Doc opens next to the
-/// session it came from and a dev page (.test, .internal) in Chrome; without Switchboard, the
-/// link opens as usual.
+/// `$BROWSER` for everything that runs in Switchboard's terminals, and the note helpers. Claude
+/// Code opens a link you click in it with "$BROWSER <url>" (else `open`), and so do gh and other
+/// tools. The scripts hand the link to Switchboard with their terminal, so it opens as a tab in
+/// the browser of the session it came from; without Switchboard, the link opens as usual. Both
+/// are on the terminals' PATH:
+///
+///   switchboard-open URL...               open the links as tabs in this session's browser
+///   switchboard-open URL --note "text"    also set the session's part of the sticky note
+///   switchboard-note                      print the note: the session's part, then "You:" and yours
 enum SessionsLinkHelper {
-    static var path: String { SBPaths.data + "/bin/switchboard-open" }
+    static var dir: String { SBPaths.data + "/bin" }
+    static var path: String { dir + "/switchboard-open" }
+    static var notePath: String { dir + "/switchboard-note" }
+
+    /// Finds Switchboard (its port and key) and this terminal. A tool may run without a terminal
+    /// of its own: then the first parent process that has one counts.
+    private static let prelude = #"""
+    info="${SESSIONS_API_INFO:-$HOME/.config/session-inbox/ghostty-api.json}"
+    port=$(sed -n 's/.*"port"[^0-9]*\([0-9][0-9]*\).*/\1/p' "$info" 2>/dev/null)
+    token=$(sed -n 's/.*"token"[^"]*"\([^"]*\)".*/\1/p' "$info" 2>/dev/null)
+    pid=$$; tty=""
+    while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+      t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+      case "$t" in ""|"?"|"??") pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') ;; *) tty="$t"; break ;; esac
+    done
+    """#
 
     static let script = #"""
     #!/bin/sh
     # Switchboard: BROWSER for the programs in its terminals (written by the app at each start).
-    # Hands each link to Switchboard with this terminal; without Switchboard, opens it as usual.
-    info="${SESSIONS_API_INFO:-$HOME/.config/session-inbox/ghostty-api.json}"
-    tty=$(ps -o tty= -p $$ 2>/dev/null | tr -d ' ')
-    for url in "$@"; do
-      port=$(sed -n 's/.*"port"[^0-9]*\([0-9][0-9]*\).*/\1/p' "$info" 2>/dev/null)
-      token=$(sed -n 's/.*"token"[^"]*"\([^"]*\)".*/\1/p' "$info" 2>/dev/null)
-      esc=$(printf '%s' "$url" | sed 's/\\/\\\\/g; s/"/\\"/g')
-      if [ -n "$port" ] && curl -sf -m 3 -o /dev/null -H "x-token: $token" -H "Content-Type: application/json" \
-           -d "{\"url\":\"$esc\",\"tty\":\"$tty\"}" "http://127.0.0.1:$port/sb/openlink"; then
-        continue
-      fi
-      open "$url"
+    # Opens each link as a tab in the browser of this terminal's session. Without Switchboard,
+    # opens it as usual.
+    #   switchboard-open URL...               open the links
+    #   switchboard-open URL --note "text"    also set the session's part of the sticky note
+    case "$1" in -h|--help) sed -n '5,6p' "$0" | sed 's/^# //'; exit 0 ;; esac
+    """# + "\n" + prelude + "\n" + #"""
+    json() { printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,""); if (NR>1) printf "\\n"; print}'; }
+    send() { [ -n "$port" ] && curl -sf -m 3 -o /dev/null -H "x-token: $token" -H "Content-Type: application/json" -d "$1" "http://127.0.0.1:$port/sb/openlink"; }
+    note=""; hasnote=0; take=0
+    for a in "$@"; do
+      if [ $take = 1 ]; then note="$a"; hasnote=1; take=0; continue; fi
+      case "$a" in --note) take=1 ;; --note=*) note="${a#--note=}"; hasnote=1 ;; esac
     done
+    sent=0; take=0
+    for a in "$@"; do
+      if [ $take = 1 ]; then take=0; continue; fi
+      case "$a" in --note) take=1; continue ;; --note=*) continue ;; esac
+      body="{\"url\":\"$(json "$a")\",\"tty\":\"$tty\""
+      [ $hasnote = 1 ] && [ $sent = 0 ] && body="$body,\"note\":\"$(json "$note")\""
+      sent=1
+      send "$body}" && continue
+      open "$a"
+    done
+    if [ $sent = 0 ] && [ $hasnote = 1 ]; then
+      send "{\"tty\":\"$tty\",\"note\":\"$(json "$note")\"}" || { echo "switchboard-open: Switchboard did not answer" >&2; exit 1; }
+    fi
     """#
 
-    /// Write the script and point BROWSER at it; terminals and their programs inherit it.
+    static let noteScript = #"""
+    #!/bin/sh
+    # Switchboard: prints the sticky note of this terminal's session (written by the app at each
+    # start): the session's part, then "You:" and what you wrote.
+    """# + "\n" + prelude + "\n" + #"""
+    [ -n "$port" ] && curl -sf -m 3 -H "x-token: $token" "http://127.0.0.1:$port/sb/note?tty=$tty" && exit 0
+    echo "switchboard-note: Switchboard did not answer" >&2
+    exit 1
+    """#
+
+    /// Write the scripts, point BROWSER at the first and put their folder on PATH; terminals and
+    /// their programs inherit both.
     static func install() {
-        let dir = (path as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        guard SBFiles.writeAtomic(Data(script.utf8), path) else { return }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        for (p, text) in [(path, script), (notePath, noteScript)] {
+            guard SBFiles.writeAtomic(Data(text.utf8), p) else { continue }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: p)
+        }
         setenv("BROWSER", path, 1)
+        let now = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        if !now.split(separator: ":").contains(Substring(dir)) { setenv("PATH", dir + ":" + now, 1) }
     }
 }
 
-/// Opens web links where Link Router would (dev pages in Chrome, artifacts in the Arc
-/// Space of the login that published them, Docs in the main Space), when Link Router is
-/// installed, even while it is not the default browser. Otherwise the default browser.
+/// Opens web links as tabs in the browser of the session in front (SessionsBrowser.swift).
+/// Sign-in pages, links with `nextToSession: false` (a tab's "Open in browser") and links
+/// while no session is in front open where Link Router would (dev pages in Chrome, artifacts in
+/// the Arc Space of the login that published them), when Link Router is installed, even while
+/// it is not the default browser. Otherwise the default browser.
 enum SessionsLinkOpener {
     static let routerID = "com.simplero.link-router"
 
-    /// A Simplero Doc opens next to the session in front (SessionsDocPanes); `nextToSession:
-    /// false` (the pane's "Open in your browser") sends it to the browser.
-    /// A test copy (SWITCHBOARD_QUIET) only notes the links it would open.
+    /// A test copy (SWITCHBOARD_QUIET) notes the links it opens ("tab …" for a tab in the
+    /// session's browser), and opens no other app.
     static var lastOpened: [String] = []
 
     /// A page on a test server (*.test, *.internal, localhost), as Link Router sends to Chrome.
@@ -1001,15 +1089,18 @@ enum SessionsLinkOpener {
     /// `background`: the browser opens the page but does not come to the front (a test-server
     /// link ⌘-clicked in the terminal): you stay in Switchboard.
     static func open(_ url: URL, nextToSession: Bool = true, background: Bool = false) {
-        if SBPaths.quiet { lastOpened.append((background ? "background " : "") + url.absoluteString); return }
-        if nextToSession, SessionsDocPanes.isDoc(url), Thread.isMainThread {
+        if nextToSession, SessionsDocPanes.belongsInBrowser(url), Thread.isMainThread {
             let shown: Bool = MainActor.assumeIsolated {
-                guard let ws = SessionsDocPanes.frontSession else { return false }
+                guard let ws = SessionsDocPanes.shownSession else { return false }
                 SessionsDocPanes.shared.open(url, session: ws)
                 return true
             }
-            if shown { return }
+            if shown {
+                if SBPaths.quiet { lastOpened.append("tab " + url.absoluteString) }
+                return
+            }
         }
+        if SBPaths.quiet { lastOpened.append((background ? "background " : "") + url.absoluteString); return }
         let web = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
         if web, background {
             let config = NSWorkspace.OpenConfiguration()

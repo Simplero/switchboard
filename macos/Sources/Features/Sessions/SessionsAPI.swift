@@ -97,6 +97,18 @@ final class SessionsAPI {
                         }
                         return
                     }
+                    if req.method == "POST", req.path == "/sb/continuein", req.headers["x-token"] == self.token {
+                        // For checks: Continue in without the menus ({"k", "agent", "login"?, "focus"?}).
+                        // Answers when it is done: the hand-off file, the new terminal and key, and
+                        // whether the old session went to the Archive.
+                        Task { @MainActor in
+                            SessionSwitchLog.because("the API: /sb/continuein")
+                            let r = await SBContinue.run(req.json["k"] as? String ?? "", to: req.json["agent"] as? String ?? "",
+                                                         login: req.json["login"] as? String, focus: req.json["focus"] as? Bool ?? false)
+                            self.respond(conn, status: 200, body: r.json)
+                        }
+                        return
+                    }
                     if req.method == "POST", req.path == "/sb/convsearch", req.headers["x-token"] == self.token {
                         // For checks: what the sidebar search answers ({"q": "words"}): the name
                         // results ("s") and "Search inside conversations" ("conv").
@@ -206,6 +218,31 @@ final class SessionsAPI {
                         }
                         return
                     }
+                    if req.method == "GET", req.path == "/sb/note", req.headers["x-token"] == self.token {
+                        // switchboard-note: the sticky note of the session of a terminal (?tty=), as text.
+                        let ws = SessionsAPI.session(ofTTY: req.query["tty"]) ?? SessionsDocPanes.shownSession
+                        let b = ws.flatMap { SessionsDocPanes.shared.browser($0, create: false) }
+                        self.respondText(conn, b?.noteText ?? "You:\n\n")
+                        return
+                    }
+                    if req.method == "GET", req.path == "/sb/browsershot", req.headers["x-token"] == self.token {
+                        // For checks: a picture of the window of a terminal's session (?id=) as you see
+                        // it, pages, terminals and the note drawn in; ?popout=1: the browser's own window.
+                        guard let view = SessionsAPI.surface(id: req.query["id"]),
+                              let controller = BaseTerminalController.controller(owning: view) as? TerminalController else {
+                            self.respond(conn, status: 404, body: ["error": "no such terminal"]); return
+                        }
+                        let ws = controller.sessionsWorkspace
+                        let shown = SessionsAPI.windows(ofWorkspace: ws).first { $0 === $0.tabGroup?.selectedWindow } ?? controller.window
+                        let w = req.query["popout"] == "1" ? SessionsDocPanes.shared.browsers[ws]?.popWindow : shown
+                        guard let w else { self.respond(conn, status: 404, body: ["error": "no window"]); return }
+                        w.contentView?.layoutSubtreeIfNeeded()
+                        SessionsAPI.windowPicture(w) { png in
+                            if let png { self.respond(conn, status: 200, body: ["png": png.base64EncodedString(), "width": w.frame.width, "height": w.frame.height]) }
+                            else { self.respond(conn, status: 500, body: ["error": "no image"]) }
+                        }
+                        return
+                    }
                     if req.method == "GET", req.path == "/sb/snap", req.headers["x-token"] == self.token {
                         // For checks: a picture of the sidebar or the panel page (window pictures leave web views blank).
                         // ?page=board / session: that tool page.
@@ -236,6 +273,13 @@ final class SessionsAPI {
                 }
             }
         }
+    }
+
+    private func respondText(_ conn: NWConnection, _ text: String) {
+        let data = Data(text.utf8)
+        var out = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n".utf8)
+        out.append(data)
+        conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
     }
 
     private func respond(_ conn: NWConnection, status: Int, body: Any) {
@@ -359,10 +403,13 @@ final class SessionsAPI {
         case ("POST", "/sb/sessionmenu"):
             // For checks: the sidebar's right-click menu of a session ({"k"}), as titles; with
             // "pick": ["Submenu", "Item"], it runs that item as a click would.
-            // {"login": "~/.claude-ccl"}: a login card's menu instead.
+            // {"login": "~/.claude-ccl"}: a login card's menu instead. {"k", "pill": true}: the
+            // panel's login button menu of that session.
             let menu: NSMenu
             if let d = req.json["login"] as? String {
                 menu = SessionsWeb.shared.loginCardMenu(for: d)
+            } else if req.json["pill"] as? Bool == true, let k = req.json["k"] as? String {
+                menu = SessionsWeb.shared.loginPillMenu(k, current: Switchboard.shared.entry(k)?.login_dir ?? "")
             } else {
                 guard let k = req.json["k"] as? String,
                       let s = SessionsStore.shared.payload?.s.first(where: { $0.k == k }) else { return (400, ["error": "k"]) }
@@ -568,20 +615,85 @@ final class SessionsAPI {
             Task { @MainActor in await SBAccount.shared.report() }
             return (200, ["ok": true])
         case ("POST", "/sb/openlink"):
-            // A link a program in one of the terminals opened ($BROWSER, see SessionsLinkHelper):
-            // a Simplero Doc opens next to that terminal's session, anything else where Link
-            // Router sends it. {"url", "tty", "dry"?}
-            guard let url = URL(string: (req.json["url"] as? String ?? "").trimmingCharacters(in: .whitespaces)),
-                  url.scheme != nil else { return (400, ["error": "no url"]) }
+            // A link a program in one of the terminals opened ($BROWSER, switchboard-open, see
+            // SessionsLinkHelper): a tab in the browser of that terminal's session; a sign-in page
+            // where Link Router sends it. {"url", "tty", "note"?, "dry"?}; "note" without "url"
+            // only sets the session's part of the sticky note.
+            let raw = (req.json["url"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let url = URL(string: raw).flatMap { $0.scheme == nil ? nil : $0 }
+            let note = req.json["note"] as? String
+            guard url != nil || note != nil else { return (400, ["error": "no url"]) }
             let tty = (req.json["tty"] as? String ?? "").replacingOccurrences(of: "/dev/", with: "")
             let term = tty.isEmpty ? nil : SessionsAPI.terminalList().first { $0.tty.hasSuffix("/" + tty) || $0.tty == tty }
-            let session = term.flatMap { surface($0.id) }.flatMap { BaseTerminalController.controller(owning: $0) as? TerminalController }?.sessionsWorkspace
-            let ws = session ?? SessionsDocPanes.frontSession
-            let route = SessionsDocPanes.isDoc(url) && ws != nil ? "pane" : "browser"
+            let ws = SessionsAPI.session(ofTTY: tty) ?? SessionsDocPanes.shownSession
+            let route = url.map { SessionsDocPanes.belongsInBrowser($0) && ws != nil ? "tab" : "browser" } ?? "note"
             if req.json["dry"] as? Bool != true {
-                if route == "pane", let ws { SessionsDocPanes.shared.open(url, session: ws) } else { SessionsLinkOpener.open(url, nextToSession: false) }
+                if let note, let ws { SessionsDocPanes.shared.browser(ws, create: true)?.setNote(note) }
+                if let url {
+                    if route == "tab", let ws { SessionsDocPanes.shared.open(url, session: ws) } else { SessionsLinkOpener.open(url, nextToSession: false) }
+                }
             }
             return (200, ["route": route, "session": (ws as Any?) ?? NSNull(), "terminal": (term?.id as Any?) ?? NSNull()])
+        case ("POST", "/sb/browser"), ("GET", "/sb/browser"):
+            // For checks: the browser of a terminal's session (id). POST does, in this order:
+            // {"open": [urls]} tabs as a link does; {"note": text} the session's part of the note,
+            // {"you": text} yours; {"key": "l" | "\\" | "j" | "t" | "w", "shift": true} a key as
+            // you press it (with "give": "page" | "address" | "terminal" first: who has the keyboard);
+            // {"act": "bigger" | "smaller" | "popout" | "popin" | "newtab" | "closetab" | "reopen" |
+            // "front" | "closeall" | "note" | "dock" | "float", "tab": index in the tab row};
+            // {"note_at": [x, y]} the note over the page at that place; {"fold": true} folds the note. GET (or the answer): the state.
+            let id = req.method == "GET" ? req.query["id"] : req.json["id"] as? String
+            guard let view = surface(id), let controller = BaseTerminalController.controller(owning: view) as? TerminalController
+            else { return (404, ["error": "no such terminal"]) }
+            let ws = controller.sessionsWorkspace
+            let panes = SessionsDocPanes.shared
+            var handled: Any = NSNull()
+            if req.method == "POST" {
+                let b = panes.browser(ws, create: true)!
+                for u in req.json["open"] as? [String] ?? [] { if let url = URL(string: u) { panes.open(url, session: ws) } }
+                if let n = req.json["note"] as? String { b.setNote(n) }
+                if let y = req.json["you"] as? String { b.noteYou = y }
+                if let f = req.json["fold"] as? Bool { b.noteFolded = f; b.noteShown = true }
+                if let xy = req.json["note_at"] as? [Double], xy.count == 2 { b.notePos = CGPoint(x: xy[0], y: xy[1]); b.noteDocked = false; b.noteShown = true }
+                let shown = b.shownTabs
+                let tab = (req.json["tab"] as? Int).flatMap { shown.indices.contains($0) ? shown[$0] : nil } ?? b.front
+                switch req.json["act"] as? String {
+                case "bigger": b.setBig(true)
+                case "smaller": b.setBig(false)
+                case "popout": b.popOut()
+                case "popin": b.popIn()
+                case "newtab": b.newTab()
+                case "closetab": if let tab { b.close(tab) }
+                case "reopen": b.reopenClosed()
+                case "front": if let tab { b.select(tab) }
+                case "closeall": b.closeAll()
+                case "note": b.toggleNote()
+                case "dock": b.noteDocked = true; b.noteShown = true
+                case "float": b.noteDocked = false; b.noteShown = true
+                default: break
+                }
+                if let k = req.json["key"] as? String {
+                    let w = b.popWindow ?? SessionsAPI.windows(ofWorkspace: ws).first { $0 === $0.tabGroup?.selectedWindow } ?? controller.window
+                    switch req.json["give"] as? String {
+                    case "page": if let web = b.front?.webView { web.window?.makeFirstResponder(web) }
+                    case "address": b.focusAddress()
+                    case "terminal": w?.makeFirstResponder(view)
+                    default: break
+                    }
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                    let mods: NSEvent.ModifierFlags = req.json["shift"] as? Bool == true ? [.command, .shift] : [.command]
+                    let chars = req.json["shift"] as? Bool == true ? k.uppercased() : k
+                    if let w, let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                                                        isARepeat: false, keyCode: 0) {
+                        handled = panes.handleKey(ev)
+                    }
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            }
+            var out = SessionsAPI.browserState(ws, window: controller.window)
+            out["key_handled"] = handled
+            return (200, out)
         case ("POST", "/sb/docpane"):
             // For checks: open a page next to the session of a terminal (?id), as a Doc link does.
             guard let view = surface(req.json["id"] as? String),

@@ -1,12 +1,16 @@
 import Foundation
 
-/// A Claude conversation as the phone shows it: what you asked, what Claude answered,
-/// and the tools it ran, read from the transcript file Claude writes
-/// (~/.claude*/projects/<folder>/<session id>.jsonl).
+/// A conversation as the phone shows it: what you asked, what the agent answered, and the
+/// tools it ran, read from the file the agent writes:
+/// - Claude: ~/.claude*/projects/<folder>/<session id>.jsonl
+/// - Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl
+/// - Grok: ~/.grok/sessions/<folder>/<id>/chat_history.jsonl
+/// - Antigravity (agy): ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl
 ///
-/// A Reader reads the end of the file once, then only what Claude appends. Thinking,
-/// sub-agents, hook output and request logs are left out. A tool's result arrives later
-/// than its call: the call's item changes then (same id), and the phone replaces it.
+/// A Reader reads the end of the file once, then only what the agent appends. For a session
+/// on another machine it reads that machine's file over ssh. Thinking, sub-agents, hook
+/// output and request logs are left out. A tool's result arrives later than its call: the
+/// call's item changes then (same id), and the phone replaces it. These files are only read.
 enum SBConversation {
     struct Item {
         var id: String
@@ -36,20 +40,35 @@ enum SBConversation {
 
     final class Reader: @unchecked Sendable {
         let path: String
+        /// "claude", "codex", "grok" or "agy": the format of the file.
+        let kind: String
+        /// The machine the file is on (read over ssh); nil: on this Mac.
+        let machine: SBMachines.Machine?
         private var offset: UInt64 = 0
         private var partial = Data()
         private(set) var items: [Item] = []
         private var index: [String: Int] = [:]
+        /// Codex: the file has item_completed events, so its older message events repeat them.
+        private var codexItems = false
+        /// Antigravity: the tool calls whose results did not come yet, in order.
+        private var agyPending: [String] = []
 
         /// How much of the file's end the first read takes. Transcripts hold large request
         /// logs, so a few MB still covers the recent conversation.
         static let firstRead: UInt64 = 6_000_000
+        /// The same over ssh, from another machine.
+        static let firstReadRemote: UInt64 = 3_000_000
         static let keep = 400
 
-        init(path: String) { self.path = path }
+        init(path: String, kind: String = "claude", machine: SBMachines.Machine? = nil) {
+            self.path = path
+            self.kind = kind
+            self.machine = machine
+        }
 
         /// The first read: the last items of the conversation.
         func start() -> [Item] {
+            if let machine { return startRemote(machine) }
             let size = Self.size(path)
             offset = size > Self.firstRead ? size - Self.firstRead : 0
             let skipFirst = offset > 0      // the first line is cut in the middle
@@ -59,12 +78,15 @@ enum SBConversation {
 
         /// What changed since the last read: new items, and tool calls whose result came.
         func poll() -> [Item]? {
+            if let machine { return pollRemote(machine) }
             let size = Self.size(path)
             if size < offset {
                 // A new file under the same name (rare): start again.
                 items = []
                 index = [:]
                 partial = Data()
+                codexItems = false
+                agyPending = []
                 return start()
             }
             guard size > offset else { return [] }
@@ -75,22 +97,69 @@ enum SBConversation {
             ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.uint64Value ?? 0
         }
 
+        // MARK: A file on another machine
+
+        /// The first read over ssh worked (until then each poll tries it again).
+        private var remoteStarted = false
+
+        private func startRemote(_ m: SBMachines.Machine) -> [Item] {
+            guard let r = SBConversation.remoteRead(m, path, from: nil) else { return [] }
+            remoteStarted = true
+            offset = r.from
+            partial = Data()
+            _ = take(r.data, skippingFirstLine: r.from > 0)    // the first line is cut in the middle
+            return items
+        }
+
+        private func pollRemote(_ m: SBMachines.Machine) -> [Item]? {
+            guard remoteStarted else { return startRemote(m) }
+            guard let r = SBConversation.remoteRead(m, path, from: offset) else { return [] }
+            if r.from != offset {
+                // A new file under the same name (rare): start again.
+                items = []
+                index = [:]
+                partial = Data()
+                codexItems = false
+                agyPending = []
+                offset = r.from
+                _ = take(r.data, skippingFirstLine: r.from > 0)
+                return items
+            }
+            guard !r.data.isEmpty else { return [] }
+            return take(r.data, skippingFirstLine: false)
+        }
+
         private func readNew(skippingFirstLine: Bool) -> [Item] {
             guard let fh = FileHandle(forReadingAtPath: path) else { return [] }
             defer { try? fh.close() }
             try? fh.seek(toOffset: offset)
             let data = fh.readDataToEndOfFile()
+            return take(data, skippingFirstLine: skippingFirstLine)
+        }
+
+        /// The bytes that follow `offset`: the items they add or change.
+        private func take(_ data: Data, skippingFirstLine: Bool) -> [Item] {
+            // Where the buffer starts in the file: a line's place in the file is its id
+            // for Grok, whose lines have none.
+            let base = offset - UInt64(partial.count)
             offset += UInt64(data.count)
             var buf = partial
             buf.append(data)
+            if kind == "codex", !codexItems, buf.range(of: Data(#""item_completed""#.utf8)) != nil { codexItems = true }
             var changed: [String] = []
             var start = buf.startIndex
             var first = skippingFirstLine
             while let nl = buf[start...].firstIndex(of: 0x0A) {
                 let line = buf[start..<nl]
+                let at = base + UInt64(start - buf.startIndex)
                 start = buf.index(after: nl)
                 if first { first = false; continue }
-                changed.append(contentsOf: parse(line))
+                switch kind {
+                case "codex": changed.append(contentsOf: parseCodex(line, at: at))
+                case "grok": changed.append(contentsOf: parseGrok(line, at: at))
+                case "agy": changed.append(contentsOf: parseAgy(line))
+                default: changed.append(contentsOf: parse(line))
+                }
             }
             partial = Data(buf[start...])
             trim()
@@ -108,7 +177,7 @@ enum SBConversation {
             if let i = index[item.id] { items[i] = item } else { index[item.id] = items.count; items.append(item) }
         }
 
-        /// One line of the transcript: the ids of the items it added or changed.
+        /// One line of Claude's transcript: the ids of the items it added or changed.
         private func parse(_ line: Data) -> [String] {
             // Request logs and bookkeeping lines start with their type; the conversation's
             // lines start with "parentUuid". Skip the rest without decoding them.
@@ -279,6 +348,329 @@ enum SBConversation {
             }
         }
 
+        // MARK: Codex
+
+        /// One line of a Codex file. Its item_completed events say what happened (a message, a
+        /// command and its output); its response_item lines repeat the same, so they are left out.
+        /// Older files have only user_message and agent_message events.
+        private func parseCodex(_ line: Data, at pos: UInt64) -> [String] {
+            guard line.range(of: Data(#""type":"event_msg""#.utf8)) != nil,
+                  let j = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  j["type"] as? String == "event_msg", let p = j["payload"] as? [String: Any] else { return [] }
+            let at = (j["timestamp"] as? String).flatMap(Self.anyDate) ?? 0
+            switch p["type"] as? String {
+            case "item_completed":
+                guard let it = p["item"] as? [String: Any], let type = it["type"] as? String else { return [] }
+                return codexItem(it, type: type, id: it["id"] as? String ?? "cx\(pos)", at: at)
+            case "turn_aborted":
+                let id = "cx-stop-" + ((p["turn_id"] as? String) ?? "\(pos)")
+                put(Item(id: id, role: "note", text: "Stopped", at: at))
+                return [id]
+            case "user_message", "agent_message":
+                guard !codexItems, let raw = p["message"] as? String else { return [] }
+                let user = p["type"] as? String == "user_message"
+                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return [] }
+                let id = "cx\(pos)"
+                if user {
+                    guard SBHistory.isPrompt(text), let shown = Self.typed(text), !shown.note else { return [] }
+                    put(Item(id: id, role: "you", text: shown.text, at: at))
+                } else {
+                    put(Item(id: id, role: "ai", text: text, at: at))
+                }
+                return [id]
+            default:
+                return []
+            }
+        }
+
+        private func codexItem(_ it: [String: Any], type: String, id: String, at: Double) -> [String] {
+            func tool(_ name: String, _ detail: String?, output: String?, failed: Bool) -> [String] {
+                var item = Item(id: id, role: "tool", at: at)
+                item.tool = name
+                item.detail = detail
+                item.output = output.map { Self.resultText($0) }
+                item.failed = failed
+                item.done = true
+                put(item)
+                return [id]
+            }
+            let status = it["status"] as? String
+            let bad = status == "failed" || status == "declined"
+            switch type {
+            case "UserMessage":
+                var texts: [String] = []
+                var images = 0
+                for b in it["content"] as? [[String: Any]] ?? [] {
+                    if let t = b["text"] as? String {
+                        if SBHistory.isPrompt(t), let shown = Self.typed(t), !shown.note { texts.append(shown.text) }
+                    } else if let bt = b["type"] as? String, bt.contains("image") {
+                        images += 1
+                    }
+                }
+                guard !texts.isEmpty || images > 0 else { return [] }
+                var text = texts.joined(separator: "\n\n")
+                if images > 0 {
+                    let mark = images == 1 ? "[Image]" : "[\(images) images]"
+                    text = text.isEmpty ? mark : text + "\n" + mark
+                }
+                put(Item(id: id, role: "you", text: text, at: at))
+                return [id]
+            case "AgentMessage":
+                let text = (it["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return [] }
+                put(Item(id: id, role: "ai", text: text, at: at))
+                return [id]
+            case "CommandExecution":
+                // ["/bin/zsh", "-lc", "<the command>"]: the command is what the shell runs.
+                let cmd = it["command"] as? [String] ?? []
+                let shown = cmd.firstIndex(where: { $0 == "-lc" || $0 == "-c" }).flatMap { $0 + 1 < cmd.count ? cmd[$0 + 1] : nil }
+                    ?? cmd.joined(separator: " ")
+                let code = (it["exit_code"] as? NSNumber)?.intValue ?? 0
+                return tool("Bash", Self.oneLine(shown), output: it["aggregated_output"] as? String, failed: bad || code != 0)
+            case "McpToolCall":
+                let args = it["arguments"] as? [String: Any] ?? [:]
+                let result = it["result"] as? [String: Any]
+                var output = result.map { Self.resultText($0["content"]) }
+                if output == nil, let e = it["error"] { output = (e as? String) ?? ((e as? [String: Any])?["message"] as? String) }
+                return tool(it["tool"] as? String ?? "Tool", Self.detail("", args), output: output,
+                            failed: bad || result?["isError"] as? Bool == true)
+            case "Extension":
+                guard it["kind"] as? String == "web.search" else { return [] }
+                return tool("WebSearch", Self.oneLine(it["query"] as? String), output: nil, failed: bad)
+            case "FileChange":
+                let paths = ((it["changes"] as? [String: Any]) ?? [:]).keys.sorted().map { SBPaths.tilde(Self.noScheme($0)) }
+                let detail = paths.first.map { paths.count > 1 ? "\($0) and \(paths.count - 1) more" : $0 }
+                let out = [it["stdout"] as? String, it["stderr"] as? String].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+                return tool("Edit", detail, output: out, failed: bad)
+            case "ImageView":
+                return tool("View image", (it["path"] as? String).map { SBPaths.tilde(Self.noScheme($0)) }, output: nil, failed: bad)
+            case "ContextCompaction":
+                put(Item(id: id, role: "note", text: "Conversation compacted", at: at))
+                return [id]
+            default:
+                // Reasoning, sub-agents and waits are not shown.
+                return []
+            }
+        }
+
+        // MARK: Grok
+
+        /// One line of Grok's chat_history.jsonl. Its lines have no ids or times: a line's place
+        /// in the file is its id. Context Grok adds (synthetic_reason) is not something you said.
+        private func parseGrok(_ line: Data, at pos: UInt64) -> [String] {
+            guard let j = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let type = j["type"] as? String else { return [] }
+            let id = "g\(pos)"
+            switch type {
+            case "user":
+                guard j["synthetic_reason"] == nil, var t = SBHistory.textContent(j["content"]) else { return [] }
+                if let q = Self.between(t, "<user_query>", "</user_query>") { t = q } else if !SBHistory.isPrompt(t) { return [] }
+                guard let shown = Self.typed(t), !shown.note else { return [] }
+                put(Item(id: id, role: "you", text: shown.text))
+                return [id]
+            case "assistant":
+                var out: [String] = []
+                let text = (SBHistory.textContent(j["content"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    put(Item(id: id, role: "ai", text: text))
+                    out.append(id)
+                }
+                for tc in j["tool_calls"] as? [[String: Any]] ?? [] {
+                    guard let tid = tc["id"] as? String else { continue }
+                    let args = (tc["arguments"] as? String).flatMap(Self.decoded) as? [String: Any] ?? [:]
+                    var item = index[tid].map { items[$0] } ?? Item(id: tid, role: "tool")
+                    let shown = Self.grokTool(tc["name"] as? String ?? "Tool", args)
+                    item.tool = shown.0
+                    item.detail = shown.1
+                    put(item)
+                    out.append(tid)
+                }
+                return out
+            case "tool_result":
+                guard let tid = j["tool_call_id"] as? String, var item = index[tid].map({ items[$0] }) else { return [] }
+                var text = SBHistory.textContent(j["content"]) ?? ""
+                // Grok's command results start with "exit: <code>".
+                if text.hasPrefix("exit: ") {
+                    let first = text.prefix(while: { $0 != "\n" })
+                    item.failed = Int(first.dropFirst(6).trimmingCharacters(in: .whitespaces)).map { $0 != 0 } ?? false
+                    text = String(text.dropFirst(first.count))
+                }
+                text = Self.unwrapTag(text, "workspace_result")
+                item.output = Self.resultText(text)
+                item.done = true
+                put(item)
+                return [tid]
+            case "backend_tool_call":
+                let kind = j["kind"] as? [String: Any]
+                guard kind?["tool_type"] as? String == "web_search", let tid = j["id"] as? String else { return [] }
+                var item = Item(id: tid, role: "tool")
+                item.tool = "WebSearch"
+                item.detail = Self.oneLine((kind?["action"] as? [String: Any])?["query"] as? String)
+                item.done = true
+                put(item)
+                return [tid]
+            default:
+                return []
+            }
+        }
+
+        /// Grok's tool, with the name and the detail Claude's tool of that kind has.
+        static func grokTool(_ name: String, _ a: [String: Any]) -> (String, String?) {
+            func s(_ k: String) -> String? { (a[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+            switch name {
+            case "run_terminal_command": return ("Bash", oneLine(s("command")))
+            case "read_file": return ("Read", s("target_file").map(SBPaths.tilde))
+            case "write": return ("Write", s("file_path").map(SBPaths.tilde))
+            case "search_replace": return ("Edit", s("file_path").map(SBPaths.tilde))
+            case "grep": return ("Grep", oneLine([s("pattern"), s("path").map(SBPaths.tilde)].compactMap { $0 }.joined(separator: "  in ")))
+            case "list_dir": return ("List", s("target_directory").map(SBPaths.tilde))
+            case "web_fetch": return ("WebFetch", oneLine(s("url")))
+            case "web_search": return ("WebSearch", oneLine(s("query")))
+            case "todo_write": return ("TodoWrite", (a["todos"] as? [Any]).map { "\($0.count) to-dos" })
+            case "ask_user_question":
+                return ("AskUserQuestion", oneLine((a["questions"] as? [[String: Any]])?.first?["question"] as? String))
+            case "use_tool":
+                // An MCP tool: "github__search_repositories" is search_repositories.
+                let tn = s("tool_name") ?? "use_tool"
+                let short = tn.components(separatedBy: "__").last.map { $0.isEmpty ? tn : $0 } ?? tn
+                return (short, detail("", a["tool_input"] as? [String: Any] ?? [:]))
+            default:
+                return (name, detail("", a))
+            }
+        }
+
+        // MARK: Antigravity
+
+        /// One step of Antigravity's transcript.jsonl. A PLANNER_RESPONSE step has the answer and
+        /// the tool calls; the GENERIC steps after it are those calls' results, in order.
+        private func parseAgy(_ line: Data) -> [String] {
+            guard let j = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let type = j["type"] as? String else { return [] }
+            let step = (j["step_index"] as? String) ?? (j["step_index"] as? NSNumber).map { "\($0)" } ?? UUID().uuidString
+            let id = "a\(step)"
+            let at = (j["created_at"] as? String).flatMap(Self.anyDate) ?? 0
+            let content = j["content"] as? String ?? ""
+            switch type {
+            case "USER_INPUT":
+                agyPending = []
+                var t = content
+                if let r = Self.between(t, "<USER_REQUEST>", "</USER_REQUEST>") { t = r }
+                guard let shown = Self.typed(t), !shown.note else { return [] }
+                put(Item(id: id, role: "you", text: shown.text, at: at))
+                return [id]
+            case "PLANNER_RESPONSE":
+                agyPending = []
+                var out: [String] = []
+                let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    put(Item(id: id, role: "ai", text: text, at: at))
+                    out.append(id)
+                }
+                for (n, tc) in (j["tool_calls"] as? [[String: Any]] ?? []).enumerated() {
+                    let tid = "\(id)#\(n)"
+                    var item = Item(id: tid, role: "tool", at: at)
+                    let shown = Self.agyTool(tc["name"] as? String ?? "Tool", tc["args"] as? [String: Any] ?? [:])
+                    item.tool = shown.0
+                    item.detail = shown.1
+                    put(item)
+                    agyPending.append(tid)
+                    out.append(tid)
+                }
+                return out
+            case "GENERIC":
+                guard !agyPending.isEmpty else { return [] }
+                let tid = agyPending.removeFirst()
+                guard var item = index[tid].map({ items[$0] }) else { return [] }
+                let r = Self.agyResult(content)
+                item.done = true
+                if j["status"] as? String == "ERROR" {
+                    item.failed = true
+                    item.output = Self.resultText((j["error"] as? String).map { "Error: " + $0 } ?? r.text)
+                } else {
+                    item.failed = r.failed
+                    item.output = Self.resultText(r.text)
+                }
+                put(item)
+                return [tid]
+            case "CHECKPOINT":
+                put(Item(id: id, role: "note", text: "Conversation compacted", at: at))
+                return [id]
+            default:
+                return []
+            }
+        }
+
+        /// Antigravity's tool, with the name and the detail Claude's tool of that kind has. Its
+        /// argument values are JSON in a string ("\"/path\"").
+        static func agyTool(_ name: String, _ raw: [String: Any]) -> (String, String?) {
+            var a: [String: Any] = [:]
+            for (k, v) in raw { a[k] = (v as? String).flatMap(decoded) ?? v }
+            func s(_ k: String) -> String? { (a[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+            switch name {
+            case "run_command": return ("Bash", oneLine(s("CommandLine")))
+            case "read_file": return ("Read", s("Path").map(SBPaths.tilde))
+            case "write_file": return ("Write", s("Path").map(SBPaths.tilde))
+            case "edit_file": return ("Edit", s("Path").map(SBPaths.tilde))
+            case "search_web": return ("WebSearch", oneLine(s("query")))
+            case "invoke_subagent": return ("Agent", oneLine(s("Prompt") ?? s("TypeName")))
+            default: return (name, detail("", a))
+            }
+        }
+
+        /// A tool's result without the "Created At" and "Completed At" lines; failed when the
+        /// command exited with a code that is not 0.
+        static func agyResult(_ content: String) -> (text: String, failed: Bool) {
+            var failed = false
+            let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.hasPrefix("Created At: ") && !$0.hasPrefix("Completed At: ") }
+            for l in lines.prefix(4) where l.hasPrefix("Command exited with code ") {
+                let code = l.dropFirst("Command exited with code ".count).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+                failed = Int(code).map { $0 != 0 } ?? false
+            }
+            // "Command exited with code 0." and "Command output:" say nothing the item does not show.
+            let shown = lines.enumerated().filter { n, l in
+                !(n < 6 && (l == "Command output:" || (!failed && l.hasPrefix("Command exited with code "))))
+            }.map(\.element)
+            return (shown.joined(separator: "\n"), failed)
+        }
+
+        // MARK: Helpers for the other agents
+
+        /// One line, at most `n` characters.
+        static func oneLine(_ x: String?, _ n: Int = 240) -> String? {
+            guard let x else { return nil }
+            let one = x.split(whereSeparator: \.isNewline).first.map(String.init) ?? x
+            let t = one.trimmingCharacters(in: .whitespaces)
+            guard !t.isEmpty else { return nil }
+            return t.count > n ? String(t.prefix(n)) + "…" : t
+        }
+
+        /// The value in a string that holds JSON.
+        static func decoded(_ s: String) -> Any? {
+            try? JSONSerialization.jsonObject(with: Data(s.utf8), options: [.fragmentsAllowed])
+        }
+
+        /// A path without "file://".
+        static func noScheme(_ p: String) -> String { p.hasPrefix("file://") ? String(p.dropFirst(7)) : p }
+
+        /// The text inside <tag …> … </tag>, when the text is wrapped in it.
+        static func unwrapTag(_ s: String, _ tag: String) -> String {
+            var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard t.hasPrefix("<\(tag)"), let gt = t.firstIndex(of: ">") else { return t }
+            t = String(t[t.index(after: gt)...])
+            if let r = t.range(of: "</\(tag)>", options: .backwards) { t = String(t[..<r.lowerBound]) }
+            return t.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        private static let isoPlain: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime]
+            return f
+        }()
+
+        /// A time with or without fractions of a second.
+        static func anyDate(_ s: String) -> Double? { date(s) ?? isoPlain.date(from: s)?.timeIntervalSince1970 }
+
         private static let iso: ISO8601DateFormatter = {
             let f = ISO8601DateFormatter()
             f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -286,5 +678,154 @@ enum SBConversation {
         }()
 
         static func date(_ s: String) -> Double? { iso.date(from: s)?.timeIntervalSince1970 }
+    }
+
+    // MARK: Finding the file
+
+    /// Agents whose conversation the phone can show.
+    static let kinds = ["claude", "codex", "grok", "agy"]
+
+    /// A conversation id as the agents write it (letters, digits, -): safe in a path and a shell command.
+    static func safeID(_ sid: String) -> Bool {
+        sid.count >= 8 && sid.count <= 80 && sid.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
+    /// The conversation's file on this Mac, by agent and conversation id. Codex, Grok and
+    /// Antigravity keep theirs in the agents' home (SBBackground.agentHome).
+    static func localFile(kind: String, sid: String) -> String? {
+        if kind == "claude" { return SBBackground.transcriptPath(sid) }
+        guard safeID(sid) else { return nil }
+        let home = SBBackground.agentHome
+        let fm = FileManager.default
+        switch kind {
+        case "agy":
+            let f = home + "/.gemini/antigravity-cli/brain/\(sid)/.system_generated/logs/transcript.jsonl"
+            return fm.fileExists(atPath: f) ? f : nil
+        case "grok":
+            let root = home + "/.grok/sessions"
+            for d in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
+                let f = root + "/" + d + "/" + sid + "/chat_history.jsonl"
+                if fm.fileExists(atPath: f) { return f }
+            }
+            return nil
+        case "codex":
+            return codexFile(home + "/.codex", sid)
+        default:
+            return nil
+        }
+    }
+
+    nonisolated(unsafe) private static var codexPaths: [String: String] = [:]
+    private static let pathLock = NSLock()
+
+    /// A Codex conversation's file: sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl (or in
+    /// archived_sessions). The days its id was made first, then every day, the newest first.
+    private static func codexFile(_ root: String, _ sid: String) -> String? {
+        let fm = FileManager.default
+        pathLock.lock()
+        let hit = codexPaths[sid]
+        pathLock.unlock()
+        if let hit, fm.fileExists(atPath: hit) { return hit }
+        let suffix = "-\(sid).jsonl"
+        func look(_ dir: String) -> String? {
+            ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).first { $0.hasPrefix("rollout-") && $0.hasSuffix(suffix) }.map { dir + "/" + $0 }
+        }
+        func newestFirst(_ dir: String) -> [String] {
+            ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.first?.isNumber == true }.sorted(by: >)
+        }
+        let sessions = root + "/sessions"
+        var found: String?
+        // Codex's ids start with the time they were made (UUID v7, ms): look in those days first.
+        let made = uuid7Time(sid)
+        if let made {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy/MM/dd"
+            for d in [0.0, -1, 1] where found == nil {
+                found = look(sessions + "/" + f.string(from: Date(timeIntervalSince1970: made + d * 86400)))
+            }
+        }
+        // A conversation made in the last two days has its file in one of those days, or none yet.
+        if found == nil, made.map({ Date().timeIntervalSince1970 - $0 > 2 * 86400 }) ?? true {
+            outer: for y in newestFirst(sessions) {
+                for m in newestFirst(sessions + "/" + y) {
+                    for d in newestFirst(sessions + "/" + y + "/" + m) {
+                        if let f = look(sessions + "/" + y + "/" + m + "/" + d) { found = f; break outer }
+                    }
+                }
+            }
+        }
+        if found == nil { found = look(root + "/archived_sessions") }
+        if let found {
+            pathLock.lock()
+            codexPaths[sid] = found
+            pathLock.unlock()
+        }
+        return found
+    }
+
+    /// When a version 7 UUID was made (its first 48 bits are milliseconds since 1970).
+    static func uuid7Time(_ sid: String) -> Double? {
+        let hex = sid.replacingOccurrences(of: "-", with: "")
+        guard hex.count == 32, hex[hex.index(hex.startIndex, offsetBy: 12)] == "7",
+              let ms = UInt64(hex.prefix(12), radix: 16) else { return nil }
+        return Double(ms) / 1000
+    }
+
+    /// The conversation's file on another machine (one ssh call): its path there, from its home.
+    /// Slow (the network): never on the main thread.
+    static func remoteFile(_ m: SBMachines.Machine, kind: String, sid: String) -> String? {
+        guard safeID(sid) else { return nil }
+        let home = remoteHome(m)
+        let patterns: [String]
+        switch kind {
+        case "codex": patterns = ["\(home)/.codex/sessions/*/*/*/rollout-*-\(sid).jsonl", "\(home)/.codex/archived_sessions/rollout-*-\(sid).jsonl"]
+        case "grok": patterns = ["\(home)/.grok/sessions/*/\(sid)/chat_history.jsonl"]
+        case "agy": patterns = ["\(home)/.gemini/antigravity-cli/brain/\(sid)/.system_generated/logs/transcript.jsonl"]
+        default: return nil
+        }
+        guard let r = ssh(m, "ls -t " + patterns.joined(separator: " ") + " 2>/dev/null | head -1", timeout: 20), r.status == 0 else { return nil }
+        let path = String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty || path.contains("\n") ? nil : path
+    }
+
+    /// The folder there with the agents' .codex, .grok and .gemini, for its shell: "agent_home"
+    /// in machines.json, else the home folder (where ssh starts).
+    private static func remoteHome(_ m: SBMachines.Machine) -> String {
+        guard var h = m.agent_home, !h.isEmpty, h != "~" else { return "." }
+        if h.hasPrefix("~/") { h = String(h.dropFirst(2)) }
+        return SBMachines.shq(h)
+    }
+
+    /// One ssh call: the file's size and its bytes from `from` (nil, or more than its size: a
+    /// new file, its last ~3 MB). `from` in the answer is where those bytes start.
+    static func remoteRead(_ m: SBMachines.Machine, _ path: String, from: UInt64?) -> (from: UInt64, data: Data)? {
+        let max = Reader.firstReadRemote
+        let script = "f=\(SBMachines.shq(path)); s=$(wc -c < \"$f\" 2>/dev/null | tr -d ' '); [ -n \"$s\" ] || exit 3; "
+            + "o=\(from.map { String($0) } ?? "-1"); if [ \"$o\" -lt 0 ] || [ \"$o\" -gt \"$s\" ]; then o=$((s > \(max) ? s - \(max) : 0)); fi; "
+            + "echo \"$s $o\"; if [ \"$s\" -gt \"$o\" ]; then tail -c +$((o + 1)) \"$f\" | head -c $((s - o)); fi; exit 0"
+        guard let r = ssh(m, script, timeout: 30), r.status == 0, let nl = r.out.firstIndex(of: 0x0A) else { return nil }
+        let head = String(decoding: r.out[r.out.startIndex..<nl], as: UTF8.self).split(separator: " ")
+        guard head.count == 2, let size = UInt64(head[0]), let o = UInt64(head[1]), o <= size else { return nil }
+        let data = Data(r.out[r.out.index(after: nl)...])
+        // Never more than the size it said (the file grows while it is read).
+        return (o, data.count > Int(size - o) ? data.prefix(Int(size - o)) : data)
+    }
+
+    /// Run a command there with sh (whatever the login shell is) and wait for it. Its output.
+    static func ssh(_ m: SBMachines.Machine, _ command: String, timeout: Double) -> (status: Int32, out: Data)? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlPath=none", m.host, "--", "sh -c " + SBMachines.shq(command)]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        killer.cancel()
+        return (p.terminationStatus, data)
     }
 }

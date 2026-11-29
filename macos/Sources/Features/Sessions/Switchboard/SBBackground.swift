@@ -64,7 +64,7 @@ enum SBBackground {
             let pid = Int(p.pid)
             let loginDir = SBLogins.norm(p.env["CLAUDE_CONFIG_DIR"])
             let argSid = sessionIDArgument(kind: p.kind, p.args)
-            let fileSid = p.kind == "claude" ? claudeSessionFile(loginDir, pid) : p.kind == "agy" ? SBProcesses.agyConversation(p.pid) : nil
+            let fileSid = liveSessionID(kind: p.kind, loginDir: loginDir, pid: p.pid)
             let sid = fileSid ?? argSid
             lock.lock()
             var slow = slowCache[pid]
@@ -121,12 +121,96 @@ enum SBBackground {
         return best.compactMap { dev, p in
             let pid = Int(p.pid)
             let loginDir = SBLogins.norm(p.env["CLAUDE_CONFIG_DIR"])
-            let fileSid = p.kind == "claude" ? claudeSessionFile(loginDir, pid) : p.kind == "agy" ? SBProcesses.agyConversation(p.pid) : nil
+            let fileSid = liveSessionID(kind: p.kind, loginDir: loginDir, pid: p.pid)
             guard let sid = fileSid ?? sessionIDArgument(kind: p.kind, p.args) else { return nil }
             let t: (title: String?, mtime: Double?) = p.kind == "claude" ? transcript(sid) : (nil, nil)
             return Agent(pid: pid, kind: p.kind, tty: "dev:\(dev)", loginDir: loginDir, sid: sid, cwd: SBProcesses.cwd(p.pid),
                          branch: nil, transcriptTitle: t.title, transcriptMtime: t.mtime)
         }
+    }
+
+    /// The folder that has the .codex, .grok and .gemini folders of the agents on this Mac: the
+    /// home folder, or SWITCHBOARD_AGENT_HOME (a test copy, with stand-ins for the agents).
+    static let agentHome: String = {
+        let h = ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_HOME"] ?? ""
+        return h.isEmpty ? SBPaths.home : SBPaths.expand(h)
+    }()
+
+    /// The conversation an agent process runs now, from a file it keeps: Claude's session file,
+    /// Antigravity's presence lock, Codex's thread lock, Grok's list of running sessions.
+    /// A new Codex or Grok session has no id on its command line, so this is how its row gets one.
+    static func liveSessionID(kind: String, loginDir: String, pid: pid_t) -> String? {
+        switch kind {
+        case "claude": return claudeSessionFile(loginDir, Int(pid))
+        case "agy": return SBProcesses.agyConversation(pid)
+        case "codex": return codexSession(pid)
+        case "grok": return grokSession(pid)
+        default: return nil
+        }
+    }
+
+    nonisolated(unsafe) private static var codexIDs: [pid_t: (locks: [String], id: String?, at: Double)] = [:]
+
+    /// The Codex conversation of a Codex process: the thread it keeps a lock on, once that thread
+    /// has its file (Codex writes it with the first message). A sub-agent's thread counts as the
+    /// conversation it belongs to. Nil until then.
+    static func codexSession(_ pid: pid_t) -> String? {
+        let locks = SBProcesses.codexThreads(pid)
+        guard !locks.isEmpty else { return nil }
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        let hit = codexIDs[pid]
+        lock.unlock()
+        if let hit, hit.locks == locks, hit.id != nil || now - hit.at < 5 { return hit.id }
+        var best: (id: String, mtime: Double)?
+        for l in locks {
+            guard let path = SBConversation.localFile(kind: "codex", sid: l) else { continue }
+            let root = codexRoot(path) ?? l
+            let mtime = ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            if best == nil || mtime > best!.mtime { best = (root, mtime) }
+        }
+        lock.lock()
+        if codexIDs.count > 40 { codexIDs = codexIDs.filter { SBProcesses.isAlive(Int($0.key)) } }
+        codexIDs[pid] = (locks, best?.id, now)
+        lock.unlock()
+        return best?.id
+    }
+
+    /// The conversation a Codex file belongs to (its first line, session_meta: session_id).
+    static func codexRoot(_ path: String) -> String? {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+        guard let head = try? fh.read(upToCount: 1 << 20), let nl = head.firstIndex(of: 0x0A),
+              let j = try? JSONSerialization.jsonObject(with: head[..<nl]) as? [String: Any],
+              let id = (j["payload"] as? [String: Any])?["session_id"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
+
+    nonisolated(unsafe) private static var grokActive: (mtime: Double, list: [(sid: String, pid: Int)]) = (-1, [])
+
+    /// The Grok conversation of a Grok process: Grok lists its running sessions with their
+    /// process in ~/.grok/active_sessions.json.
+    static func grokSession(_ pid: pid_t) -> String? {
+        let path = agentHome + "/.grok/active_sessions.json"
+        let mtime = ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        lock.lock()
+        var active = grokActive
+        lock.unlock()
+        if active.mtime != mtime {
+            let rows = (FileManager.default.contents(atPath: path).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]]) ?? []
+            active = (mtime, rows.compactMap { r in
+                guard let s = r["session_id"] as? String, !s.isEmpty, let p = (r["pid"] as? NSNumber)?.intValue else { return nil }
+                return (s, p)
+            })
+            lock.lock()
+            grokActive = active
+            lock.unlock()
+        }
+        guard !active.list.isEmpty else { return nil }
+        if let hit = active.list.first(where: { $0.pid == Int(pid) }) { return hit.sid }
+        // The process Grok names may be a child of the one on the terminal.
+        let family = Set(SBProcesses.withChildren(pid).map(Int.init))
+        return active.list.first(where: { family.contains($0.pid) })?.sid
     }
 
     /// Antigravity's own name for a conversation on this Mac (its /rename), from its

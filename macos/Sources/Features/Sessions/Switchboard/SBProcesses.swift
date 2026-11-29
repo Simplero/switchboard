@@ -73,22 +73,64 @@ enum SBProcesses {
     /// The conversation an Antigravity CLI (agy) process runs: it keeps
     /// ~/.gemini/antigravity-cli/presence/<conversation id>.lock open.
     static func agyConversation(_ pid: pid_t) -> String? {
-        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard size > 0 else { return nil }
-        let stride = MemoryLayout<proc_fdinfo>.stride
-        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / stride + 16)
-        let got = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
-        guard got > 0 else { return nil }
-        let want = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
-        for fd in fds.prefix(Int(got) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
-            var vi = vnode_fdinfowithpath()
-            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &vi, want) == want else { continue }
-            let path = withUnsafeBytes(of: vi.pvip.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
-            guard path.contains("/antigravity-cli/presence/"), path.hasSuffix(".lock") else { continue }
+        for path in openFiles(pid) where path.contains("/antigravity-cli/presence/") && path.hasSuffix(".lock") {
             let id = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
             if !id.isEmpty { return id }
         }
         return nil
+    }
+
+    /// The paths of the files a process has open.
+    static func openFiles(_ pid: pid_t) -> [String] {
+        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard size > 0 else { return [] }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / stride + 16)
+        let got = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        guard got > 0 else { return [] }
+        let want = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        var out: [String] = []
+        for fd in fds.prefix(Int(got) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+            var vi = vnode_fdinfowithpath()
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &vi, want) == want else { continue }
+            let path = withUnsafeBytes(of: vi.pvip.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+            if !path.isEmpty { out.append(path) }
+        }
+        return out
+    }
+
+    /// The parent of a process.
+    static func parent(_ pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return pid_t(info.pbi_ppid)
+    }
+
+    /// A process and all the processes it started (a wrapper script or node runs the real agent).
+    static func withChildren(_ pid: pid_t) -> [pid_t] {
+        var kids: [pid_t: [pid_t]] = [:]
+        for p in allPIDs() { if let pp = parent(p) { kids[pp, default: []].append(p) } }
+        var out = [pid]
+        var i = 0
+        while i < out.count, out.count < 200 {
+            out += kids[out[i]] ?? []
+            i += 1
+        }
+        return out
+    }
+
+    /// The Codex conversations (threads) a Codex process has open: it keeps
+    /// ~/.codex/thread-writer-locks/<thread id>.lock open for each. Its child processes too.
+    static func codexThreads(_ pid: pid_t) -> [String] {
+        var ids: [String] = []
+        for p in withChildren(pid) {
+            for path in openFiles(p) where path.contains("/thread-writer-locks/") && path.hasSuffix(".lock") {
+                let id = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+                if !id.isEmpty, !ids.contains(id) { ids.append(id) }
+            }
+        }
+        return ids
     }
 
     static func cwd(_ pid: pid_t) -> String? {

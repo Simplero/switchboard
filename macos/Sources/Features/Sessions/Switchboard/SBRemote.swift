@@ -19,6 +19,9 @@ import Network
 ///   and the keys that left), conv (the watched conversation: the end first, then what is
 ///   added), screen (the watched terminal, while the phone shows it), moved (the watched
 ///   session's key changed), r (the answer to a request with an id).
+/// - Conversations: Claude's, Codex's, Grok's and Antigravity's (welcome "conv"), also of sessions
+///   on another machine (read there over ssh). A Codex, Grok or Antigravity session with no file
+///   after about 10 s gets a conv with "none": the phone shows its terminal until the file comes.
 @MainActor
 final class SBRemote {
     static let shared = SBRemote()
@@ -37,6 +40,8 @@ final class SBRemote {
     static let servers: [String] = ["https://simplero.com"] + [env["SWITCHBOARD_REMOTE_SIMPLERO"]].compactMap { $0 }.filter { !$0.isEmpty }
     static let ownerFile = SBPaths.data + "/remote.json"
     static let conversationQueue = DispatchQueue(label: "switchboard.remote.conversations", qos: .utility)
+    /// Conversations on other machines (ssh, slow): apart, so they never hold up the ones here.
+    static let remoteConversationQueue = DispatchQueue(label: "switchboard.remote.conversations.ssh", qos: .utility, attributes: .concurrent)
 
     struct Person: Codable, Equatable {
         var id: Int
@@ -68,6 +73,12 @@ final class SBRemote {
         var reader: SBConversation.Reader?
         var busy = false
         var lookedAt: Double = 0
+        /// Codex, Grok, Antigravity: the agent whose file the reader reads, since when the Mac
+        /// looks for it, whether the phone heard there is none, and the last read over ssh.
+        var kind: String?
+        var since = Date().timeIntervalSince1970
+        var noneSent = false
+        var polledAt: Double = 0
         var screen = ""
         /// The phone shows the terminal (its Terminal view, or a session with no conversation).
         var wantsScreen: Bool
@@ -420,8 +431,13 @@ final class SBRemote {
 
     private func welcome(_ p: Person) -> [String: Any] {
         let logins = SBLogins.dirs.map { ["d": $0, "lg": SBLogins.short($0), "email": SBLogins.email($0)] }
+        // The agents whose conversation this Mac sends, and the agents the phone may start.
+        let agents = [["a": "claude", "n": "Claude"]] + ["codex", "grok", "agy"].compactMap { a in
+            Switchboard.otherAgents[a].map { ["a": a, "n": $0.name] }
+        }
         return ["t": "welcome", "v": 1, "mac": Host.current().localizedName ?? "Mac", "user": p.name,
-                "logins": logins, "folders": folders(), "machines": machines()]
+                "logins": logins, "folders": folders(), "machines": machines(),
+                "conv": SBConversation.kinds, "agents": agents]
     }
 
     /// The other machines this Mac starts sessions on (machines.json): name, and whether it
@@ -523,12 +539,14 @@ final class SBRemote {
         }
         if e.isOpen, let sf = e.surface_id {
             w.surface = sf
-            // The screen only while the phone shows it (it changes every second while Claude works).
-            if w.wantsScreen || e.agent != "claude", let screen = SessionsAPI.activeText(sf), screen != w.screen {
+            // The screen only while the phone shows it (it changes every second while the agent
+            // works), and while there is no conversation to show instead.
+            if w.wantsScreen || (e.agent != "claude" && w.reader == nil), let screen = SessionsAPI.activeText(sf), screen != w.screen {
                 w.screen = screen
                 send(c, ["t": "screen", "k": e.key, "text": screen])
             }
         }
+        if let kind = e.agent, kind != "claude", SBConversation.kinds.contains(kind) { return pollOther(c, w, e, kind) }
         // The conversation: Claude's transcript.
         guard e.agent == "claude", let sid = e.session_id, !w.busy else { return }
         if w.sid != sid {
@@ -561,6 +579,62 @@ final class SBRemote {
                     w.reader = reader
                     SBRemote.shared.send(c, ["t": "conv", "k": key, "reset": true, "items": items.suffix(160).map(\.json)])
                 }
+            }
+        }
+    }
+
+    /// The conversation of a Codex, Grok or Antigravity session: its file here, or for a session on
+    /// another machine its file there, read over ssh (at most every 2 s). Until its id is known
+    /// and its file is there, the phone shows the terminal; after about 10 s it hears "none".
+    private func pollOther(_ c: Client, _ w: Watch, _ e: SBEntry, _ kind: String) {
+        let now = Date().timeIntervalSince1970
+        let sid = e.session_id
+        if w.sid != sid || w.kind != kind {
+            w.sid = sid
+            w.kind = kind
+            w.reader = nil
+            w.lookedAt = 0
+            w.since = now
+            w.noneSent = false
+        }
+        let key = e.key
+        if w.reader == nil, !w.noneSent, now - w.since >= 10 {
+            w.noneSent = true
+            send(c, ["t": "conv", "k": key, "reset": true, "items": [], "none": true])
+        }
+        guard !w.busy else { return }
+        let remote = e.machine != nil
+        let machine = SBMachines.named(e.machine)
+        let queue = remote ? Self.remoteConversationQueue : Self.conversationQueue
+        if let reader = w.reader {
+            guard !remote || now - w.polledAt >= 2 else { return }
+            w.polledAt = now
+            w.busy = true
+            queue.async {
+                let changed = reader.poll()
+                Task { @MainActor in
+                    w.busy = false
+                    guard c.watch === w, w.reader === reader, let changed, !changed.isEmpty else { return }
+                    SBRemote.shared.send(c, ["t": "conv", "k": key, "items": changed.map(\.json)])
+                }
+            }
+            return
+        }
+        // No file yet (a new session writes it with the first message): look again in a moment.
+        guard let sid, now - w.lookedAt > 3, !remote || machine != nil else { return }
+        w.lookedAt = now
+        w.busy = true
+        queue.async {
+            let path: String?
+            if let machine { path = SBConversation.remoteFile(machine, kind: kind, sid: sid) } else { path = SBConversation.localFile(kind: kind, sid: sid) }
+            let reader = path.map { SBConversation.Reader(path: $0, kind: kind, machine: machine) }
+            let items = reader?.start() ?? []
+            Task { @MainActor in
+                w.busy = false
+                guard c.watch === w, w.sid == sid, w.kind == kind, let reader else { return }
+                w.reader = reader
+                w.polledAt = Date().timeIntervalSince1970
+                SBRemote.shared.send(c, ["t": "conv", "k": key, "reset": true, "items": items.suffix(160).map(\.json)])
             }
         }
     }
@@ -691,9 +765,27 @@ final class SBRemote {
         reply(c, msg, ok: true, "Sent.")
     }
 
-    /// A new Claude session, with its first message and the files sent for it (`put`). With
-    /// "machine", on that machine (machines.json): this Mac shows it over ssh.
+    /// A new session, with its first message and the files sent for it (`put`). With
+    /// "machine", on that machine (machines.json): this Mac shows it over ssh. With "agent"
+    /// (codex, grok, agy), that agent instead of Claude ("login" is only for Claude).
     private func newSession(_ c: Client, _ msg: [String: Any]) {
+        let agent = (msg["agent"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
+        if agent != "claude" {
+            guard Switchboard.otherAgents[agent] != nil else { return reply(c, msg, ok: false, "Switchboard cannot start “\(agent)”.") }
+            let prompt = (msg["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let files = Self.phoneFiles(msg)
+            let cwd = msg["cwd"] as? String
+            if let m = msg["machine"] as? String, !m.isEmpty {
+                Task {
+                    let r = await Switchboard.shared.newRemoteAgent(agent, on: m, focus: false, cwd: cwd,
+                                                                   prompt: prompt.isEmpty ? nil : prompt, files: files)
+                    reply(c, msg, ok: r.ok, r.message, extra: r.surface.map { ["sf": $0, "k": "surface:" + $0] } ?? [:])
+                }
+                return
+            }
+            let r = Switchboard.shared.newOtherAgent(agent, focus: false, cwd: cwd, prompt: prompt.isEmpty ? nil : prompt, files: files)
+            return reply(c, msg, ok: r.ok, r.message, extra: r.surface.map { ["sf": $0, "k": "surface:" + $0] } ?? [:])
+        }
         let login = msg["login"] as? String ?? "~/.claude"
         guard SBLogins.dirs.contains(login) else { return reply(c, msg, ok: false, "Unknown login \(login).") }
         let prompt = (msg["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -16,7 +16,7 @@ enum SBClaudeApp {
         let lastActivity: Double
         /// The app's one-line wrap-up of the last turn.
         let wrapUp: String?
-        /// The Switchboard login of the app's Claude account (nil: not one of the three).
+        /// The Switchboard login of the app's Claude account (nil: not one of the logins).
         let loginDir: String?
     }
 

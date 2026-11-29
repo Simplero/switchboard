@@ -1232,6 +1232,8 @@ final class Switchboard {
             // The Board's columns, for the sidebar's Board column filter.
             "boardCols": SBBoard.shared.columns.compactMap { c in c["id"].map { ["i": $0, "n": c["name"] ?? "Column"] } },
             "spares": SBSpares.shared.info(),
+            // The logins in order (SBLogins), with the name each shows.
+            "logins": SBLogins.dirs.map { ["d": $0, "lg": SBLogins.short($0)] },
             "folders": usualFolders(8),
             "machines": SBMachines.all.map { m -> [String: Any] in
                 let st = SBMachines.status[m.name]

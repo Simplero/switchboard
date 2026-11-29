@@ -363,7 +363,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             let head = NSMenuItem(title: "Resume this conversation with:", action: nil, keyEquivalent: "")
             head.isEnabled = false
             menu.addItem(head)
-            for (dir, name) in [("~/.claude", "simplero.com"), ("~/.claude-ccl", "corre.li"), ("~/.claude-ccm", "correli.me")] {
+            for dir in SBLogins.dirs {
+                let name = SBLogins.short(dir)
                 let i = item(dir == current ? "\(name) (now)" : name, checked: dir == current) {
                     store.send(["op": "switch", "k": k, "login": dir])
                 }
@@ -713,8 +714,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                 }
             }))
         }
-        menu.addItem(submenu("Switch login", ["~/.claude", "~/.claude-ccl", "~/.claude-ccm"].map { d in
-            item(store.payload?.spares?[d]?.lg ?? d, checked: s.ld == d) {
+        menu.addItem(submenu("Switch login", SBLogins.dirs.map { d in
+            item(store.payload?.spares?[d]?.lg ?? SBLogins.short(d), checked: s.ld == d) {
                 if s.ld != d { store.send(["op": "switch", "k": s.k, "login": d]) }
             }
         }))

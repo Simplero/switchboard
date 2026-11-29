@@ -31,10 +31,22 @@ enum SBPaths {
     static func expand(_ p: String) -> String { p.hasPrefix("~") ? home + p.dropFirst(1) : p }
 }
 
-/// The three Claude logins (config folders).
+/// The Claude logins (config folders): the three base ones, then the folders listed in
+/// logins.json in Switchboard's data folder (["~/.claude-work"]). Read once at launch;
+/// no file: only the base three.
 enum SBLogins {
-    static let dirs = ["~/.claude", "~/.claude-ccl", "~/.claude-ccm"]
+    static let base = ["~/.claude", "~/.claude-ccl", "~/.claude-ccm"]
+    static let dirs: [String] = {
+        var out = base
+        let path = SBPaths.data + "/logins.json"
+        guard let data = FileManager.default.contents(atPath: path),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [String] else { return out }
+        for d in list.map({ norm($0) }) where !out.contains(d) { out.append(d) }
+        return out
+    }()
     private static var cache: [String: String] = [:]
+    /// Not signed in when last read: read again after a minute, so a new sign-in shows.
+    private static var missAt: [String: Double] = [:]
     private static let lock = NSLock()
 
     static func norm(_ configDir: String?) -> String {
@@ -48,6 +60,8 @@ enum SBLogins {
     static func email(_ dir: String) -> String {
         lock.lock(); defer { lock.unlock() }
         if let hit = cache[dir] { return hit }
+        let t = Date().timeIntervalSince1970
+        if let at = missAt[dir], t - at < 60 { return dir }
         let path = dir == "~/.claude" ? SBPaths.home + "/.claude.json" : SBPaths.expand(dir) + "/.claude.json"
         var email: String?
         if let data = FileManager.default.contents(atPath: path),
@@ -55,15 +69,25 @@ enum SBLogins {
            let acc = j["oauthAccount"] as? [String: Any] {
             email = acc["emailAddress"] as? String
         }
-        cache[dir] = email ?? dir
-        return cache[dir]!
+        if let email { cache[dir] = email; missAt[dir] = nil } else { missAt[dir] = t }
+        return email ?? dir
     }
 
-    /// simplero.com, corre.li, correli.me.
+    /// The name a login shows: the domain of its email (simplero.com, corre.li, correli.me).
+    /// When an earlier login has that domain too: the part before the @. An added login that
+    /// is not signed in yet: its folder name without ".claude-".
     static func short(_ dir: String?) -> String {
-        let e = email(dir ?? "~/.claude")
-        guard let at = e.firstIndex(of: "@") else { return e }
-        return String(e[e.index(after: at)...])
+        let d = norm(dir)
+        let e = email(d)
+        guard let at = e.firstIndex(of: "@") else {
+            if base.contains(d) { return e }
+            let name = (d as NSString).lastPathComponent
+            return name.hasPrefix(".claude-") ? String(name.dropFirst(".claude-".count)) : name
+        }
+        let domain = e[e.index(after: at)...]
+        let earlier = dirs.prefix { $0 != d }
+        if earlier.contains(where: { x in email(x).split(separator: "@").last == domain }) { return String(e[..<at]) }
+        return String(domain)
     }
 
     /// Claude account id → login folder.

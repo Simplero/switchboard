@@ -47,6 +47,9 @@ button{font:inherit;color:inherit;cursor:default}
    week has gone. A click shows only that login's sessions. Room on the right for the sidebar button. */
 #newbtns{padding-right:30px;row-gap:6px;gap:8px}
 #subs{display:flex;gap:6px;flex:1 1 280px;min-width:0;justify-content:flex-end}
+/* More than three logins: the cards get a row of their own under New session, so each name fits. */
+#subs.many{flex-basis:100%;justify-content:stretch}
+#subs.many .subbtn{flex:1 1 0}
 .subbtn{flex:0 1 auto;min-width:0;border:0;background:var(--sunk);border-radius:8px;padding:4px 8px;display:flex;flex-direction:column;gap:2px;text-align:left}
 .subbtn:hover{background:var(--line2)}
 .subbtn[aria-pressed=true]{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
@@ -396,6 +399,7 @@ const ICON = {
   term:'<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
   brief:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   person:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  login:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.7 18.4a6 6 0 0 1 10.6 0"/>',
   star:'<path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
   chev:'<polyline points="6 9 12 15 18 9"/>',
   find:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -437,9 +441,11 @@ const TIP = {
 const NEEDS = new Set(['permission','question','review','heads_up','wrong_login']);
 // Pinned sessions stay in the Pinned row: never in the lists or the counts.
 const isPin = s => s.pn != null;
-const LOGIN_ICON = {'simplero.com':'brief','corre.li':'person','correli.me':'star'};
+// The base three logins have their own icons; an added login gets a plain one.
+const LOGIN_ICON = {'~/.claude':'brief','~/.claude-ccl':'person','~/.claude-ccm':'star'};
+const iconOfLogin = d => LOGIN_ICON[d] || 'login';
 // Codex, Grok and Antigravity show their own name where a Claude session shows its login.
-const loginIcon = s => s.a && s.a !== 'claude' ? 'term' : LOGIN_ICON[s.lg] || 'person';
+const loginIcon = s => s.a && s.a !== 'claude' ? 'term' : iconOfLogin(s.ld);
 const stateOf = s => (s.u && NEEDS.has(s.st)) ? 'urgent' : (s.st || 'info');
 const needsYou = s => { const st = stateOf(s); return st === 'urgent' || NEEDS.has(st); };
 // The agent finished what you asked: Done, Answered, or a message you marked as handled.
@@ -517,7 +523,7 @@ async function ask(type, d={}){
 // ---------- called by the app ----------
 window.Sessions = {
   // The app sends the sessions whenever something changes.
-  setData(d){ data = d; noteNeeds(); render(); },
+  setData(d){ data = d; LOGINS = loginList().map(l => l[0]); noteNeeds(); render(); },
   // Move all to: the list stops showing only one login, so the moved sessions do not look stopped.
   loginMoved(from, to){ if (loginFilter){ loginFilter = null; store.set('loginFilter', null); render(); } },
   setFocus(sf){
@@ -1009,10 +1015,9 @@ function idHitHTML(){
   const short = idHit.id.slice(0, 8);
   if (idHit.missing) return `<div class="idhit"><div class="t">No conversation ${esc(short)}… on this Mac</div>
     <div class="m">Claude keeps conversations in ~/.claude/projects. This id is not there.</div></div>`;
-  const logins = [['~/.claude','simplero.com'],['~/.claude-ccl','corre.li'],['~/.claude-ccm','correli.me']];
   const btns = idHit.open
     ? `<button class="newbtn" data-resume="${esc(idHit.id)}" data-login="">Go to it</button>`
-    : `<span class="lbl">Resume with</span>` + logins.map(([d, n]) => {
+    : `<span class="lbl">Resume with</span>` + LOGINS.map(d => { const n = esc(loginName(d));
         // A login that is almost out cannot take it: Switchboard would move it at once.
         const so = (data?.lout || []).includes(d), full = so || (data?.lfull || []).includes(d), room = !full && leaving(idHit.login) && data?.lroom === d;
         const tags = [d === idHit.login ? 'last used' : '', so ? 'signed out' : full ? 'almost out' : '', room ? 'has room' : ''].filter(Boolean).join(', ');
@@ -1240,7 +1245,7 @@ function renderNow(){
   // Not while the mouse button is down: a row rebuilt under the mouse loses the click.
   if (drag || pressing){ renderLater = true; return; }
   $('#newbtns').innerHTML = `<button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New Claude session (⌘N): pick the folder and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
-    + `<span id="subs">${LOGINS.map(subHTML).join('')}</span>`;
+    + `<span id="subs"${LOGINS.length > 3 ? ' class="many"' : ''}>${LOGINS.map(subHTML).join('')}</span>`;
   if (nf.open) nfStatus();
   seg('#colseg', [[1,'1'],[2,'2']], cols, v => { cols = v; store.set('cols', v); render(); });
   renderPins();
@@ -1286,7 +1291,10 @@ function renderNow(){
 // "+ login" opens this form under the buttons. Enter starts the session (with the login's
 // spare Claude it is there at once) and puts the keyboard in it. Empty is fine: Enter alone
 // just starts Claude. Esc closes; what you wrote stays for next time.
-const LOGINS = ['~/.claude','~/.claude-ccl','~/.claude-ccm'];
+// The logins in order: the app sends them (data.logins); an older app does not, so the base three.
+const BASE_LOGINS = [['~/.claude','simplero.com'],['~/.claude-ccl','corre.li'],['~/.claude-ccm','correli.me']];
+const loginList = () => data?.logins?.length ? data.logins.map(l => [l.d, l.lg]) : BASE_LOGINS;
+let LOGINS = BASE_LOGINS.map(l => l[0]);
 // The login is remembered: you often use up one subscription before the next.
 const nf = {open: false, agent: 'claude', login: null, machine: '', files: [], sent: null};
 // Claude, or another agent on this Mac, started like your shell aliases (cdx, gg): no approval prompts.
@@ -1307,8 +1315,7 @@ const lastLogin = () => {
   return leaving(l) && LOGINS.includes(data?.lroom) ? data.lroom : l;
 };
 const nfMsg = $('#nfmsg'), nfName = $('#nfname');
-const LOGIN_NAMES = {'~/.claude':'simplero.com','~/.claude-ccl':'corre.li','~/.claude-ccm':'correli.me'};
-const loginName = d => data?.spares?.[d]?.lg || LOGIN_NAMES[d] || d;
+const loginName = d => data?.spares?.[d]?.lg || (loginList().find(l => l[0] === d) || [])[1] || d;
 const baseName = p => p.split('/').filter(Boolean).pop() || p;
 
 function nfStatus(){
@@ -1320,7 +1327,7 @@ function nfStatus(){
   $('#nfloginrow').hidden = other;
   $('#dirbtn').innerHTML = `${ic('folder',12,2.2)}<span class="mono">${esc(newCwd)}</span>${ic('chev',9,2.6)}`;
   $('#nflogins').innerHTML = LOGINS.map(d => { const n = loginName(d);
-    return `<button class="newbtn" data-nf="login" data-login="${d}" aria-pressed="${nf.login === d}" title="Start it with the ${esc(n)} login">${ic(LOGIN_ICON[n] || 'person', 11, 2.2)}${esc(n)}${nf.login === d ? ' ' + ic('check', 10, 2.8) : ''}</button>`; }).join('');
+    return `<button class="newbtn" data-nf="login" data-login="${d}" aria-pressed="${nf.login === d}" title="Start it with the ${esc(n)} login">${ic(iconOfLogin(d), 11, 2.2)}${esc(n)}${nf.login === d ? ' ' + ic('check', 10, 2.8) : ''}</button>`; }).join('');
   const ms = machineList();
   if (nf.machine && !ms.some(x => x.n === nf.machine)) nf.machine = '';
   $('#nfmachrow').hidden = !ms.length;

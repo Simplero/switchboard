@@ -37,7 +37,8 @@ The code for these is mostly in `macos/Sources/Features/Sessions/`.
 ## Status
 
 Switchboard is built for one person's setup. Some things are fixed in the code, for example the
-three Claude login folders (`~/.claude`, `~/.claude-ccl`, `~/.claude-ccm`). Expect rough edges.
+three base Claude login folders (`~/.claude`, `~/.claude-ccl`, `~/.claude-ccm`). More login folders
+go in `logins.json` in Switchboard's data folder (`["~/.claude-work"]`). Expect rough edges.
 
 ## Build and install
 

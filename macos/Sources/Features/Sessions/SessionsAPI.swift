@@ -502,7 +502,9 @@ final class SessionsAPI {
             let pad = req.json["pad"] as? Double ?? 2
             let local = NSPoint(x: pad + (col + 0.5) * cw, y: view.isFlipped ? pad + (row + 0.5) * ch : view.bounds.height - pad - (row + 0.5) * ch)
             let p = view.convert(local, to: nil)
-            let mods: NSEvent.ModifierFlags = req.json["mods"] as? String == "command" ? [.command] : []
+            // "command" for ⌘-click, "command+shift" for ⌘⇧-click (your own browser).
+            let mods: NSEvent.ModifierFlags = req.json["mods"] as? String == "command" ? [.command]
+                : req.json["mods"] as? String == "command+shift" ? [.command, .shift] : []
             SessionsLinkOpener.lastOpened = []
             if req.json["focusclick"] as? Bool == true {
                 // A click that only moves the keyboard here (another view had it): the link opens.
@@ -629,7 +631,7 @@ final class SessionsAPI {
             let route = url.map { SessionsDocPanes.belongsInBrowser($0) && ws != nil ? "tab" : "browser" } ?? "note"
             if req.json["dry"] as? Bool != true {
                 if let url {
-                    if route == "tab", let ws { SessionsDocPanes.shared.open(url, session: ws) } else { SessionsLinkOpener.open(url, nextToSession: false) }
+                    if route == "tab", let ws { SessionsDocPanes.shared.open(url, session: ws) } else { SessionsLinkOpener.openInSystemBrowser(url) }
                 }
                 // The note of the link's tab (no link: of the tab in front). It wins over a Review line.
                 if let note, let ws, let b = SessionsDocPanes.shared.browser(ws, create: true) {
@@ -652,6 +654,8 @@ final class SessionsAPI {
             let panes = SessionsDocPanes.shared
             var handled: Any = NSNull()
             if req.method == "POST" {
+                // {"reset_opened": true}: forget the links a test copy noted as opened.
+                if req.json["reset_opened"] as? Bool == true { SessionsLinkOpener.lastOpened = [] }
                 let b = panes.browser(ws, create: true)!
                 for u in req.json["open"] as? [String] ?? [] { if let url = URL(string: u) { panes.open(url, session: ws) } }
                 if let n = req.json["note"] as? String { b.setNote(n, fromHelper: true) }
@@ -672,6 +676,7 @@ final class SessionsAPI {
                 case "closeall": b.closeAll()
                 case "note": b.toggleNote()
                 case "noteplace": b.notePos = nil; b.noteShown = true   // its first place
+                case "system": b.openFrontInSystemBrowser()                 // "Open in browser"
                 default: break
                 }
                 if let k = req.json["key"] as? String {
@@ -695,6 +700,7 @@ final class SessionsAPI {
             }
             var out = SessionsAPI.browserState(ws, window: controller.window)
             out["key_handled"] = handled
+            out["opened"] = SessionsLinkOpener.lastOpened   // a test copy: "system …" went to your own browser
             return (200, out)
         case ("POST", "/sb/docpane"):
             // For checks: open a page next to the session of a terminal (?id), as a Doc link does.

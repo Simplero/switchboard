@@ -292,6 +292,12 @@ final class SessionBrowser: ObservableObject {
         return c.url!
     }
 
+    /// "Open in browser" (⌘⇧O): the page in front opens in your own browser; its tab stays.
+    func openFrontInSystemBrowser() {
+        guard let u = front?.webView.url ?? front?.url, u.absoluteString != "about:blank" else { return }
+        SessionsLinkOpener.openInSystemBrowser(u)
+    }
+
     // MARK: Bigger, pop out
 
     func popOut() {
@@ -646,6 +652,7 @@ extension SessionsDocPanes {
     ///   ⌘L   open the browser, the keyboard in the address field
     ///   ⌘\   Bigger / Smaller
     ///   ⌘J   show the note with the keyboard in it; again, hide it
+    ///   ⌘⇧O  open the page in front in your own browser (its tab stays)
     ///   ⌘T ⌘W ⌘⇧T   new tab, close the tab, open the last closed tab again: only while the
     ///        browser has the keyboard (else they stay Ghostty's: new tab, close)
     func handleKey(_ event: NSEvent) -> Bool {
@@ -661,6 +668,11 @@ extension SessionsDocPanes {
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let inBrowser = b?.hasKeyboard(in: w) ?? false
         if mods == [.command, .shift] {
+            // ⌘⇧O: the page in front opens in your own browser (while the browser shows).
+            if ch == "o", let b, b.isOpen {
+                if !event.isARepeat { b.openFrontInSystemBrowser() }
+                return true
+            }
             guard ch == "t", inBrowser, let b else { return false }
             if !event.isARepeat { b.reopenClosed() }
             return true
@@ -946,7 +958,7 @@ private struct BrowserTab: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel((page.isDoc ? "Doc: " : "Tab: ") + page.name + (on ? ", in front" : ""))
         .contextMenu {
-            Button("Open in browser") { if let u = page.url { SessionsLinkOpener.open(u, nextToSession: false) } }
+            Button("Open in browser") { if let u = page.url { SessionsLinkOpener.openInSystemBrowser(u) } }
             Button("Copy link") {
                 guard let u = page.url else { return }
                 NSPasteboard.general.clearContents()
@@ -1000,6 +1012,8 @@ private struct BrowserToolbar: View {
     private var pills: [Pill] {
         var out = [Pill(symbol: "pencil", word: "Note", key: "⌘J", help: "Note: show the sticky note, with the keyboard in it (⌘J)", primary: false) { browser.toggleNote() }]
         if popped {
+            out.append(Pill(symbol: "arrow.up.forward.app", word: "Open in browser", key: "⌘⇧O",
+                            help: "Open in browser: open this page in your own browser (⌘⇧O)", primary: false) { browser.openFrontInSystemBrowser() })
             out.append(Pill(symbol: "arrow.down.to.line", word: "Back into the session", key: nil,
                             help: "Back into the session: put the browser back next to the terminal", primary: false) { browser.popIn() })
         } else {
@@ -1007,6 +1021,8 @@ private struct BrowserToolbar: View {
                             word: browser.big ? "Smaller" : "Bigger", key: "⌘\\",
                             help: browser.big ? "Smaller: show the terminal again (⌘\\)" : "Bigger: give the page most of the window (⌘\\)",
                             primary: browser.big) { browser.setBig(!browser.big) })
+            out.append(Pill(symbol: "arrow.up.forward.app", word: "Open in browser", key: "⌘⇧O",
+                            help: "Open in browser: open this page in your own browser (⌘⇧O)", primary: false) { browser.openFrontInSystemBrowser() })
             out.append(Pill(symbol: "macwindow.on.rectangle", word: "Pop out", key: nil,
                             help: "Pop out: move the browser into a window of its own", primary: false) { browser.popOut() })
         }

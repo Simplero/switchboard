@@ -937,6 +937,13 @@ extension Ghostty {
             // A focus-only click activates the split without sending input to the terminal.
             // mouseUp suppresses the matching release.
             if suppressLeftMouseUntilRelease { return }
+            // Switchboard: ⌘⇧-click on a link opens it in your own browser (⌘-click opens it in
+            // the session's browser). Ghostty opens links only on a plain ⌘-click, so ⌘⇧ is free.
+            if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift],
+               SessionsLinkOpener.openLinkInSystemBrowser(self, event) {
+                suppressLeftMouseUntilRelease = true   // its release does not reach the program either
+                return
+            }
             guard let surface = self.surface else { return }
             let mods = Ghostty.ghosttyMods(event.modifierFlags)
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)

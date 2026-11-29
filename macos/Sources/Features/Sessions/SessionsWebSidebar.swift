@@ -1061,9 +1061,35 @@ enum SessionsLinkOpener {
             || ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"].contains(host)
     }
 
+    /// Your own browser (Link Router, else the default browser), never the session's browser:
+    /// ⌘⇧-click in the terminal or in a page, ⌘⇧O and "Open in browser" all come here. A test
+    /// copy notes "system <url>" and opens nothing.
+    static func openInSystemBrowser(_ url: URL) {
+        if SBPaths.quiet { lastOpened.append("system " + url.absoluteString); return }
+        open(url, nextToSession: false)
+    }
+
+    /// ⌘⇧-click in a terminal: the link Ghostty opens next goes to your own browser (set just
+    /// before Ghostty opens it, used once).
+    static var systemBrowserUntil = Date.distantPast
+
+    /// ⌘⇧-click on a terminal: open the link under the mouse in your own browser. True when
+    /// there was a link (the click then does nothing else).
+    @MainActor static func openLinkInSystemBrowser(_ view: Ghostty.SurfaceView, _ event: NSEvent) -> Bool {
+        systemBrowserUntil = Date().addingTimeInterval(1.5)
+        let opened = view.openLinkOnFocusClick(event)
+        if !opened { systemBrowserUntil = .distantPast }
+        return opened
+    }
+
     /// `background`: the browser opens the page but does not come to the front (a test-server
     /// link ⌘-clicked in the terminal): you stay in Switchboard.
     static func open(_ url: URL, nextToSession: Bool = true, background: Bool = false) {
+        if nextToSession, Date() < systemBrowserUntil {
+            systemBrowserUntil = .distantPast
+            openInSystemBrowser(url)
+            return
+        }
         if nextToSession, SessionsDocPanes.belongsInBrowser(url), Thread.isMainThread {
             let shown: Bool = MainActor.assumeIsolated {
                 guard let ws = SessionsDocPanes.shownSession else { return false }

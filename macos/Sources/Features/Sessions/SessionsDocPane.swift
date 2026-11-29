@@ -347,6 +347,12 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         } else if action.targetFrame?.isMainFrame != false {
             needsPhoneLink = false
         }
+        // ⌘⇧-click on a link: your own browser. (⌘-click: a new tab here.)
+        if let url = action.request.url, Self.toSystemBrowser(action) {
+            SessionsLinkOpener.openInSystemBrowser(url)
+            decisionHandler(.cancel)
+            return
+        }
         if let url = action.request.url, let scheme = url.scheme?.lowercased(),
            !["http", "https", "about", "data", "blob", "file", "javascript"].contains(scheme) {
             NSWorkspace.shared.open(url)
@@ -389,6 +395,10 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// A link with target=_blank or window.open: a new tab next to this one.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url, Self.toSystemBrowser(action) {
+            SessionsLinkOpener.openInSystemBrowser(url)
+            return nil
+        }
         guard let browser else {
             if let url = action.request.url { webView.load(URLRequest(url: url)) }
             return nil
@@ -398,6 +408,14 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         page.url = action.request.url
         browser.add(page, after: self)
         return page.webView
+    }
+
+    /// A link you ⌘⇧-clicked (a web link): it goes to your own browser.
+    private static func toSystemBrowser(_ action: WKNavigationAction) -> Bool {
+        guard action.navigationType == .linkActivated || action.targetFrame == nil,
+              action.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift],
+              let s = action.request.url?.scheme?.lowercased() else { return false }
+        return s == "http" || s == "https"
     }
 
     /// The page closed itself (window.close()): its tab closes.

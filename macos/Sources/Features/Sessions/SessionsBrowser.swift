@@ -451,6 +451,7 @@ final class SessionBrowser: ObservableObject {
             // The views in order: the session's part first, yours last.
             texts.sort { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
             guard let t = texts.last, let w = t.window else {
+                self.objectWillChange.send()
                 if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.focusNote(tries: tries - 1) } }
                 return
             }
@@ -727,8 +728,25 @@ extension SessionsAPI {
     /// draws itself into a picture, so each is drawn in from its own picture, and the notes over
     /// the pages last.
     static func windowPicture(_ window: NSWindow, done: @escaping @MainActor (Data?) -> Void) {
-        guard let root = window.contentView?.superview ?? window.contentView,
-              let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { done(nil); return }
+        guard let root = window.contentView?.superview ?? window.contentView else { done(nil); return }
+        // The sidebar, the panel and the browser's page sit in the window in front. A test copy is
+        // never the active app: move them into this window first, as its coming to the front does.
+        var stack0: [NSView] = [root]
+        while let v = stack0.popLast() {
+            if let h = v as? SessionsWebHolder { h.adopt() }
+            else if let h = v as? BrowserPageHolder { h.adopt() }
+            else if let h = v as? NoteDockHolder { h.adopt() }
+            else { stack0 += v.subviews }
+        }
+        root.layoutSubtreeIfNeeded()
+        // The pages need a moment to draw in their new place.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            MainActor.assumeIsolated { picture(root, done: done) }
+        }
+    }
+
+    private static func picture(_ root: NSView, done: @escaping @MainActor (Data?) -> Void) {
+        guard let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { done(nil); return }
         root.cacheDisplay(in: root.bounds, to: rep)
         var webs: [WKWebView] = [], terms: [Ghostty.SurfaceView] = [], notes: [NSView] = []
         var stack: [NSView] = [root]
@@ -740,6 +758,14 @@ extension SessionsAPI {
             stack += v.subviews
         }
         let rect = { (v: NSView) in v.convert(v.bounds, to: root) }
+        // Only what shows: a view under another one (the terminal under Bigger) stays out.
+        let shows = { (v: NSView) -> Bool in
+            let r = rect(v)
+            return [NSPoint(x: r.midX, y: r.midY), NSPoint(x: r.minX + 4, y: r.maxY - 4), NSPoint(x: r.maxX - 4, y: r.minY + 4)]
+                .contains { p in root.hitTest(p).map { $0 === v || $0.isDescendant(of: v) } ?? false }
+        }
+        webs = webs.filter(shows)
+        terms = terms.filter(shows)
         var shots: [(NSRect, NSImage)] = []
         let group = DispatchGroup()
         for web in webs {
@@ -919,7 +945,7 @@ final class NoteDockHolder: NSView {
         self.browser = browser
         super.init(frame: .zero)
         sub = browser.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.needsLayout = true } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.adoptIfFront(); self?.needsLayout = true } }
         }
     }
 
@@ -929,17 +955,26 @@ final class NoteDockHolder: NSView {
         super.viewDidMoveToWindow()
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         keyObserver = nil
-        guard let window else { return }
+        guard let window else {
+            // This place left its window (Bigger, Smaller, another tab): the place that shows the
+            // browser now takes the page and the note. Without this, they stayed in the place
+            // that left, and the new place was empty.
+            let b = browser
+            DispatchQueue.main.async { MainActor.assumeIsolated { b.objectWillChange.send() } }
+            return
+        }
         keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.adopt() }
         }
         adoptIfFront()
+        // The place it replaces may leave its window only after this one joined.
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.adoptIfFront() } }
     }
 
     @MainActor func adoptIfFront() {
         guard let window, browser.popped == (window === browser.popWindow) else { return }
         let v = browser.dockView
-        if window.isKeyWindow || v.superview == nil || v.window == nil { adopt() }
+        if window.isKeyWindow || v.superview == nil || v.window == nil || v.superview === self { adopt() }
     }
 
     @MainActor func adopt() {
@@ -1063,10 +1098,57 @@ private struct BrowserToolbar: View {
     @ObservedObject var page: DocPage
     let popped: Bool
 
+    /// How the buttons on the right show: with their word and key; as a sign and key; as a sign.
+    enum Fit { case full, keys, signs }
+
+    /// One button on the right: its sign, its word, its key.
+    private struct Pill {
+        let symbol: String, word: String, key: String?, help: String, primary: Bool
+        let action: () -> Void
+    }
+
+    private var pills: [Pill] {
+        var out = [Pill(symbol: "pencil", word: "Note", key: "⌘J", help: "Note: show the sticky note, with the keyboard in it (⌘J)", primary: false) { browser.toggleNote() }]
+        if popped {
+            out.append(Pill(symbol: "arrow.down.to.line", word: "Back into the session", key: nil,
+                            help: "Back into the session: put the browser back next to the terminal", primary: false) { browser.popIn() })
+        } else {
+            out.append(Pill(symbol: browser.big ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                            word: browser.big ? "Smaller" : "Bigger", key: "⌘\\",
+                            help: browser.big ? "Smaller: show the terminal again (⌘\\)" : "Bigger: give the page most of the window (⌘\\)",
+                            primary: browser.big) { browser.setBig(!browser.big) })
+            out.append(Pill(symbol: "macwindow.on.rectangle", word: "Pop out", key: nil,
+                            help: "Pop out: move the browser into a window of its own", primary: false) { browser.popOut() })
+        }
+        return out
+    }
+
+    /// The address keeps at least 45% of the toolbar: when the buttons with their words do not
+    /// leave it that, they show as a sign and their key, then as a sign only (each says its
+    /// word and key in its tooltip).
+    private func fit(_ width: CGFloat) -> Fit {
+        let fixed: CGFloat = 20 + 3 * 30 + 4 * 6   // the edges, back, forward, reload, the gaps
+        for f in [Fit.full, .keys] {
+            let buttons = pills.reduce(CGFloat(0)) { $0 + Self.width($1, f) + 6 }
+            if width - fixed - buttons >= width * 0.45 { return f }
+        }
+        return .signs
+    }
+
+    private static let wordFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    private static let keyFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+
+    private static func width(_ p: Pill, _ f: Fit) -> CGFloat {
+        let pad: CGFloat = f == .full ? 20 : 14, sign: CGFloat = 13
+        var w = pad + sign
+        if f == .full { w += 6 + ceil((p.word as NSString).size(withAttributes: [.font: wordFont]).width) }
+        if f != .signs, let k = p.key { w += (f == .full ? 6 : 4) + 8 + ceil((k as NSString).size(withAttributes: [.font: keyFont]).width) }
+        return w
+    }
+
     var body: some View {
         GeometryReader { g in
-            // Narrow: first the keys go, then the words.
-            let keys = g.size.width >= 640, words = g.size.width >= 470
+            let f = fit(g.size.width)
             HStack(spacing: 6) {
                 icon("chevron.left", "Back") { page.webView.goBack() }.disabled(!page.canGoBack)
                 icon("chevron.right", "Forward") { page.webView.goForward() }.disabled(!page.canGoForward)
@@ -1074,15 +1156,8 @@ private struct BrowserToolbar: View {
                     if page.loading { page.webView.stopLoading() } else if page.webView.url == nil { page.loadIfPending() } else { page.webView.reload() }
                 }
                 AddressBox(browser: browser, page: page)
-                pill("pencil", "Note", key: keys ? "⌘J" : nil, words: words, help: "Show the sticky note, with the keyboard in it (⌘J)") { browser.toggleNote() }
-                if popped {
-                    pill("arrow.down.to.line", "Back into the session", key: nil, words: words, help: "Put the browser back next to the session's terminal") { browser.popIn() }
-                } else {
-                    pill(browser.big ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                         browser.big ? "Smaller" : "Bigger", key: keys ? "⌘\\" : nil, words: words, primary: browser.big,
-                         help: browser.big ? "Show the terminal again (⌘\\)" : "Give the page most of the window (⌘\\)") { browser.setBig(!browser.big) }
-                    pill("macwindow.on.rectangle", "Pop out", key: nil, words: words, help: "Move the browser into a window of its own") { browser.popOut() }
-                }
+                    .frame(minWidth: g.size.width * 0.45)
+                ForEach(pills.indices, id: \.self) { i in pill(pills[i], f) }
             }
             .padding(.horizontal, 10)
             .frame(width: g.size.width, height: 42)
@@ -1102,27 +1177,26 @@ private struct BrowserToolbar: View {
         .accessibilityLabel(help)
     }
 
-    private func pill(_ symbol: String, _ word: String, key: String?, words: Bool, primary: Bool = false,
-                      help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).font(.system(size: 11.5, weight: .bold))
-                if words { Text(word).font(.system(size: 12.5, weight: .semibold)).lineLimit(1) }
-                if let key {
+    private func pill(_ p: Pill, _ f: Fit) -> some View {
+        Button(action: p.action) {
+            HStack(spacing: f == .full ? 6 : 4) {
+                Image(systemName: p.symbol).font(.system(size: 11.5, weight: .bold))
+                if f == .full { Text(p.word).font(.system(size: 12.5, weight: .semibold)).lineLimit(1) }
+                if f != .signs, let key = p.key {
                     Text(key).font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(primary ? Color(nsColor: rgb(0xE6EDFF)) : BP.kbdText)
+                        .foregroundStyle(p.primary ? Color(nsColor: rgb(0xE6EDFF)) : BP.kbdText)
                         .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(primary ? BP.accentKbd : BP.kbd))
+                        .background(RoundedRectangle(cornerRadius: 4).fill(p.primary ? BP.accentKbd : BP.kbd))
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, f == .full ? 10 : 7)
             .frame(height: 30)
             .fixedSize()
             .contentShape(Rectangle())
         }
-        .buttonStyle(PillButtonStyle(primary: primary))
-        .help(help)
-        .accessibilityLabel(word)
+        .buttonStyle(PillButtonStyle(primary: p.primary))
+        .help(p.help)
+        .accessibilityLabel(p.word)
     }
 }
 
@@ -1346,11 +1420,20 @@ final class BrowserPageHolder: NSView {
         super.viewDidMoveToWindow()
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         keyObserver = nil
-        guard let window else { return }
+        guard let window else {
+            // This place left its window (Bigger, Smaller, another tab): the place that shows the
+            // browser now takes the page and the note. Without this, they stayed in the place
+            // that left, and the new place was empty.
+            let b = browser
+            DispatchQueue.main.async { MainActor.assumeIsolated { b.objectWillChange.send() } }
+            return
+        }
         keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.adopt() }
         }
         adoptIfFront()
+        // The place it replaces may leave its window only after this one joined.
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.adoptIfFront() } }
     }
 
     @MainActor func adoptIfFront() {

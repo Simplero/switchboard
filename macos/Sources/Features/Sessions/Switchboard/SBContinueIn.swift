@@ -95,9 +95,18 @@ enum SBContinue {
         SessionSwitchLog.line("“\(title)” continues in \(name(target))\(loginDir.map { " (\(SBLogins.short($0)))" } ?? "")")
 
         // 1. The hand-off file, on the machine where the new session runs.
-        guard let items = await conversation(kind: from, sid: sid, machine: machine),
-              items.contains(where: { $0.role == "you" || $0.role == "ai" }) else {
-            return Result(ok: false, message: "Switchboard could not read the conversation of “\(title)”, so it did not start a new session. “\(title)” stays as it was.")
+        // A new session's id is known before its agent writes the file (Codex, Grok and Antigravity
+        // write it with the first message): look again for a while when there is nothing yet.
+        var read: [SBConversation.Item]?
+        for n in 0..<8 {
+            read = await conversation(kind: from, sid: sid, machine: machine)
+            if read?.contains(where: { $0.role == "you" || $0.role == "ai" }) == true { break }
+            if n < 7 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+        }
+        guard let items = read, items.contains(where: { $0.role == "you" || $0.role == "ai" }) else {
+            let why = read == nil ? "Switchboard did not find the conversation file of “\(title)”"
+                                  : "The conversation of “\(title)” has no messages yet"
+            return Result(ok: false, message: "\(why), so it did not start a new session. “\(title)” stays as it was.")
         }
         let id = UUID().uuidString.lowercased()
         let text = handOffText(e, items: items, to: target)

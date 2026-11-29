@@ -1212,6 +1212,8 @@ function subHTML(d){
       : si ? [`${name} sign-in ends ${inWords(si.left)}. Sign in again: the button above the pins.`] : []),
     used == null ? `${name}: usage not known yet.` : `${name}: ${used}% of this week used${reset ? ', resets in ' + inT(reset) : ''}.`,
     ...(u.h5 && u.h5.p != null ? [`${u.h5.p}% of the 5-hour window used.`] : []),
+    // No session of this login runs, so its token is old and the API does not answer: the last read.
+    ...(u.at && now - u.at > 900 ? [`Last read ${inT(now + (now - u.at))} ago: no session of this login runs now.`] : []),
     ...resetLines(rs),
     ...(out && room ? [`Almost out: its Claude sessions move to ${loginName(room)} when their turn is over.`] : out ? ['Almost out, and no other login has room.'] : []),
     ...(!out && LOGINS.some(leaving) && room === d ? ['Claude sessions of a login that is almost out or signed out move here: its week resets first.'] : []),

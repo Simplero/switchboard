@@ -1056,9 +1056,22 @@ final class Switchboard {
         var hist = (SBFiles.readJSON(SBPaths.usageHistory) as? [String: [[Any]]]) ?? [:]
         let now = self.now
         var out: [String: Any] = [:]
+        // A login that no session uses keeps an old token, so the API does not answer for it (Claude
+        // renews the token only while it runs). Its last read still holds: it stays, also over a restart
+        // (usage-last.json), with when it was read ("at"), until the reset time of each window passes.
+        var last = usage.isEmpty ? ((SBFiles.readJSON(SBPaths.usageLast) as? [String: Any]) ?? [:]) : usage
+        for (d, u) in fresh { var u = u; u["at"] = Int(now); last[d] = u }
         for d in SBLogins.dirs {
-            var u = fresh[d] ?? ((usage[d] as? [String: Any]) ?? [:])
+            var u = (last[d] as? [String: Any]) ?? [:]
             u.removeValue(forKey: "hist")
+            if fresh[d] == nil {
+                // A window whose reset time passed since the read: its number is not known now.
+                for w in ["h5", "wk"] {
+                    if let r = (u[w] as? [String: Any])?["r"] as? String, let t = Self.isoDate(r), t.timeIntervalSince1970 < now {
+                        u[w] = NSNull()
+                    }
+                }
+            }
             var h = (hist[d] ?? []).filter { now - (($0.first as? NSNumber)?.doubleValue ?? 0) < 7 * 86400 }
             if let wk = u["wk"] as? [String: Any], let p = wk["p"] {
                 let last = (h.last?.first as? NSNumber)?.doubleValue ?? 0
@@ -1070,7 +1083,8 @@ final class Switchboard {
             u["hist"] = h
             out[d] = u
         }
-        if writable { SBFiles.queue.async { SBFiles.writeJSON(hist, SBPaths.usageHistory) } }
+        let keep = out.mapValues { v -> Any in var u = (v as? [String: Any]) ?? [:]; u.removeValue(forKey: "hist"); return u }
+        if writable { SBFiles.queue.async { SBFiles.writeJSON(hist, SBPaths.usageHistory); SBFiles.writeJSON(keep, SBPaths.usageLast) } }
         usage = out
         SBBackground.setOwnUsage(out)
         publish()
@@ -2074,7 +2088,12 @@ final class Switchboard {
 
     private func weekResets(_ d: String) -> Date? {
         guard let r = ((usage[d] as? [String: Any])?["wk"] as? [String: Any])?["r"] as? String else { return nil }
-        return ISO8601DateFormatter().date(from: r.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
+        return Self.isoDate(r)
+    }
+
+    /// A time from the usage API ("2026-12-02T18:00:00.123+00:00").
+    static func isoDate(_ s: String) -> Date? {
+        ISO8601DateFormatter().date(from: s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
     }
 
     /// The logins at 98% or more of their week or of their 5 hours.

@@ -21,6 +21,7 @@ enum SBPaths {
     static let registry = data + "/registry.json"
     static let summaries = data + "/summary-cache-v3.json"
     static let usageHistory = data + "/usage-history.json"
+    static let usageLast = data + "/usage-last.json"
     /// Artifact links per session; the Claude Code hook (session-inbox/hooks) appends here too.
     static let artifacts = data + "/artifacts.jsonl"
     static let artifactOffsets = data + "/artifact-offsets.json"

@@ -255,7 +255,17 @@ final class SessionsAPI {
                         let w = req.query["popout"] == "1" ? SessionsDocPanes.shared.browsers[ws]?.popWindow : shown
                         guard let w else { self.respond(conn, status: 404, body: ["error": "no window"]); return }
                         w.contentView?.layoutSubtreeIfNeeded()
+                        // ?pointer=x,y: the Phone touch mark drawn at that point of the page (CSS pixels),
+                        // where the pointer is; a window picture has no pointer in it.
+                        var mark: NSPoint?
+                        if let xy = req.query["pointer"]?.split(separator: ",").compactMap({ Double($0) }), xy.count == 2,
+                           let web = SessionsDocPanes.shared.pages[ws]?.webView, web.window === w {
+                            let z = web.pageZoom, y = CGFloat(xy[1]) * z
+                            mark = web.convert(NSPoint(x: CGFloat(xy[0]) * z, y: web.isFlipped ? y : web.bounds.height - y), to: nil)
+                        }
                         SessionsAPI.windowPicture(w) { png in
+                            var png = png
+                            if let m = mark, let data = png { png = SessionsAPI.drawTouchMark(on: data, at: m, window: w) ?? data }
                             if let png { self.respond(conn, status: 200, body: ["png": png.base64EncodedString(), "width": w.frame.width, "height": w.frame.height]) }
                             else { self.respond(conn, status: 500, body: ["error": "no image"]) }
                         }
@@ -671,6 +681,7 @@ final class SessionsAPI {
             let ws = controller.sessionsWorkspace
             let panes = SessionsDocPanes.shared
             var handled: Any = NSNull()
+            var youFocused: Bool?
             if req.method == "POST" {
                 // {"reset_opened": true}: forget the links a test copy noted as opened.
                 if req.json["reset_opened"] as? Bool == true { SessionsLinkOpener.lastOpened = [] }
@@ -739,11 +750,14 @@ final class SessionsAPI {
                     case "page": if let web = b.front?.webView { web.window?.makeFirstResponder(web) }
                     case "address": b.focusAddress()
                     case "terminal": w?.makeFirstResponder(view)
+                    case "note": b.noteShown = true; b.noteFolded = false; RunLoop.current.run(until: Date().addingTimeInterval(0.3))
                     default: break
                     }
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                    if req.json["give"] as? String != "note" { RunLoop.current.run(until: Date().addingTimeInterval(0.15)) }
+                    // "note": your part of the note, right before the key (see focusYouNow).
+                    if req.json["give"] as? String == "note" { youFocused = b.focusYouNow() }
                     // "mods": "none" | "ctrl" | "ctrl+shift" | "cmd+shift" (default ⌘; "shift": true for ⌘⇧).
-                    // Keys by name: "esc", "tab", "left", "right".
+                    // Keys by name: "esc", "tab", "left", "right", "return".
                     var mods: NSEvent.ModifierFlags = req.json["shift"] as? Bool == true ? [.command, .shift] : [.command]
                     switch req.json["mods"] as? String {
                     case "none": mods = []
@@ -752,7 +766,7 @@ final class SessionsAPI {
                     case "cmd+shift": mods = [.command, .shift]
                     default: break
                     }
-                    let named: [String: String] = ["esc": "\u{1b}", "tab": "\t", "left": "\u{f702}", "right": "\u{f703}"]
+                    let named: [String: String] = ["esc": "\u{1b}", "tab": "\t", "left": "\u{f702}", "right": "\u{f703}", "return": "\r"]
                     let chars = named[k] ?? (req.json["shift"] as? Bool == true ? k.uppercased() : k)
                     if let w, let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
                                                         windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
@@ -764,6 +778,7 @@ final class SessionsAPI {
             }
             var out = SessionsAPI.browserState(ws, window: controller.window)
             out["key_handled"] = handled
+            if let youFocused { out["you_focused"] = youFocused }
             out["opened"] = SessionsLinkOpener.lastOpened   // a test copy: "system …" went to your own browser
             out["report"] = SessionsDocPanes.shared.browsers[ws]?.front?.lastReport ?? ""
             // {"slotplan": url}: the slot, folder and command a slot page's server would start with.
@@ -786,6 +801,54 @@ final class SessionsAPI {
             } else if req.json["endfind"] as? Bool == true { SessionsDocPanes.shared.pages[controller.sessionsWorkspace]?.closeFind() }
             else { SessionsDocPanes.shared.open(url, session: controller.sessionsWorkspace) }
             return (200, ["session": controller.sessionsWorkspace, "tool": SessionsDocPanes.shared.tool ?? ""])
+        case ("POST", "/sb/pagemouse"):
+            // For checks: real mouse events in the session's page, at points of the page (CSS
+            // pixels from its top left): {"path": [[x, y], ...]} presses at the first point, drags
+            // through the others and lets go at the last; {"hold_ms": n} waits before it lets go;
+            // {"move": true} only moves the mouse along the path (no press).
+            guard let view = surface(req.json["id"] as? String),
+                  let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
+                  let web = SessionsDocPanes.shared.pages[controller.sessionsWorkspace]?.webView,
+                  let w = web.window else { return (404, ["error": "no page"]) }
+            let path = (req.json["path"] as? [[Double]] ?? []).filter { $0.count == 2 }
+            guard let first = path.first else { return (400, ["error": "no path"]) }
+            let zoom = web.pageZoom
+            func point(_ xy: [Double]) -> NSPoint {
+                let x = CGFloat(xy[0]) * zoom, y = CGFloat(xy[1]) * zoom
+                return web.convert(NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), to: nil)
+            }
+            // Event times 16 ms apart (a 60 Hz mouse), whatever the test machine's load.
+            let t0 = ProcessInfo.processInfo.systemUptime
+            var tick = 0.0
+            func ev(_ type: NSEvent.EventType, _ xy: [Double]) -> NSEvent? {
+                tick += 0.016
+                return NSEvent.mouseEvent(with: type, location: point(xy), modifierFlags: [], timestamp: t0 + tick,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                   pressure: type == .leftMouseUp || type == .mouseMoved ? 0 : 1)
+            }
+            func wait(_ ms: Double) { RunLoop.current.run(until: Date().addingTimeInterval(ms / 1000)) }
+            if req.json["move"] as? Bool == true {
+                for xy in path { if let e = ev(.mouseMoved, xy) { web.mouseMoved(with: e) }; wait(30) }
+            } else {
+                if let e = ev(.mouseMoved, first) { web.mouseMoved(with: e) }
+                wait(30)
+                if let e = ev(.leftMouseDown, first) { web.mouseDown(with: e) }
+                wait(30)
+                for xy in path.dropFirst() { if let e = ev(.leftMouseDragged, xy) { web.mouseDragged(with: e) }; wait(16) }
+                if let ms = req.json["hold_ms"] as? Double { wait(ms); tick += ms / 1000 }
+                if let e = ev(.leftMouseUp, path.last ?? first) { web.mouseUp(with: e) }
+            }
+            wait(250)
+            return (200, ["ok": true, "zoom": Double(zoom)])
+        case ("POST", "/sb/sendyou"):
+            // For checks: ⌘↩ in your part of the note of a session's browser by its key ({"k"}),
+            // also when that session does not run; {"you": text} first.
+            guard let k = req.json["k"] as? String, let b = SessionsDocPanes.shared.browsers.values.first(where: { $0.key == k }) else {
+                return (404, ["error": "no browser"])
+            }
+            if let y = req.json["you"] as? String { b.noteYou = y }
+            let ok = b.sendYou()
+            return (200, ["sent_now": ok, "you": b.noteYou, "sent": b.front?.noteSent ?? "", "problem": b.noteSendProblem ?? ""])
         case ("POST", "/sb/edgecheck"):
             // For checks: the browser's width handles ("normal", "bigger") in the front window.
             // {"name": n, "hover": true}: the mouse moves onto it. {"name": n, "drag": dx, "at": 0...1}:
@@ -1185,6 +1248,25 @@ final class SessionsAPI {
     /// if something opened a second window), as its tab in front. Only that tab has the
     /// frame you see: a tab in the background keeps the frame it had when it was last in
     /// front, so a spare sized like it was too small, and a frame taken from it was old.
+    /// A window picture with the Phone touch mark at a window point (for checks).
+    static func drawTouchMark(on png: Data, at p: NSPoint, window w: NSWindow) -> Data? {
+        guard let rep = NSBitmapImageRep(data: png),
+              let markData = Data(base64Encoded: TouchMode.cursorURL.replacingOccurrences(of: "data:image/png;base64,", with: "")),
+              let markImage = NSImage(data: markData) else { return nil }
+        let scale = CGFloat(rep.pixelsWide) / w.frame.width
+        guard let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: rep.pixelsWide, pixelsHigh: rep.pixelsHigh, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        out.size = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: out)
+        rep.draw(in: NSRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh))
+        let side = 24 * scale
+        markImage.draw(in: NSRect(x: p.x * scale - side / 2, y: p.y * scale - side / 2, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        return out.representation(using: .png, properties: [:])
+    }
+
     static func mainWindow() -> NSWindow? {
         let all = allControllers().filter { $0 is TerminalController }.compactMap { $0.window }
         // Visible windows first; while the app starts hidden (a restart in the background),

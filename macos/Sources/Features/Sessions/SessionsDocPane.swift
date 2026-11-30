@@ -113,6 +113,10 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     @Published var noteYou = "" { didSet { if noteYou != oldValue { browser?.noteChanged() } } }
     @Published var noteAt: Double = 0
     @Published var noteShown = false { didSet { if noteShown != oldValue { browser?.noteChanged() } } }
+    /// What you sent to the session last with ⌘↩ in your part, when, and to which session.
+    @Published var noteSent = ""
+    @Published var noteSentAt: Double = 0
+    var noteSentTo = ""
     /// The session gave this note with switchboard-open --note: a Review line does not replace it.
     var noteFromHelper = false
     /// The link the tab opened with (before the page sent it on); its Review line is found by it.
@@ -131,7 +135,8 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     // MARK: Phone (⌘⇧M)
 
     /// The tab shows its page as an iPhone does: 393 × 852 points (iPhone 16), with the iPhone
-    /// Safari user agent, so a server that checks it sends its mobile page.
+    /// Safari user agent, so a server that checks it sends its mobile page. The page works as if
+    /// a finger uses it (TouchMode).
     @Published private(set) var phone = false
     static let phoneSize = CGSize(width: 393, height: 852)
     static let phoneAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -165,6 +170,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             config.websiteDataStore = .default()   // stays signed in between runs
             SBFrameZoom.prepare(config.userContentController)   // a zoomed Doc zooms its HTML pages too
             StyleWatch.prepare(config.userContentController)    // stylesheets that go wrong: logged, repaired once
+            TouchMode.prepare(config.userContentController)     // Phone: the page works as if a finger uses it
         }
         let web = DocWebView(frame: .zero, configuration: config)
         webView = web

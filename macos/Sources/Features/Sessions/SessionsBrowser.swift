@@ -76,6 +76,8 @@ final class SessionBrowser: ObservableObject {
     // corner (nil: its first place, just left of the page).
     var noteAgent: String { get { front?.noteAgent ?? "" } set { front?.noteAgent = newValue } }
     var noteYou: String { get { front?.noteYou ?? "" } set { front?.noteYou = newValue } }
+    /// ⌘↩ could not send your part: why, under it.
+    @Published var noteSendProblem: String?
     var noteAt: Double { front?.noteAt ?? 0 }
     /// The note of the tab in front shows (a tab with no note shows none).
     var noteShown: Bool { get { front?.noteShown ?? false } set { front?.noteShown = newValue } }
@@ -470,11 +472,52 @@ final class SessionBrowser: ObservableObject {
         noteChanged()
     }
 
-    /// The note as the session reads it (switchboard-note): its part, then yours.
+    /// The note as the session reads it (switchboard-note): its part, then yours, then what you
+    /// sent with ⌘↩ last.
     var noteText: String {
         var out = noteAgent
         if !out.isEmpty { out += "\n\n" }
-        return out + "You:\n" + noteYou + "\n"
+        out += "You:\n" + noteYou + "\n"
+        if let s = front?.noteSent, !s.isEmpty { out += "\nYou (sent):\n" + s + "\n" }
+        return out
+    }
+
+    /// ⌘↩ in your part: it goes to the session as your message, with what it answers (the page
+    /// and the session's note), and is sent. A busy agent gets it too (it keeps typed messages
+    /// for later). Your part is then empty, and a line under it says where it went (Calvin,
+    /// 2026-11-30: "if I hit command enter, I would expect this to then be submitted into the
+    /// conversation … Otherwise, honestly, what's the point of me typing something there?").
+    @discardableResult
+    func sendYou() -> Bool {
+        guard let page = front else { return false }
+        let you = page.noteYou.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !you.isEmpty else { return false }
+        let url = page.webView.url ?? page.openedURL
+        // The same way as a message from the sidebar (the "send" operation).
+        guard Switchboard.shared.send(key, Self.youMessage(url: url, note: page.noteAgent, you: you)).0 else {
+            noteSendProblem = "The session does not run. Start it, then press ⌘↩ again."
+            return false
+        }
+        noteSendProblem = nil
+        page.noteSent = you
+        page.noteSentAt = Date().timeIntervalSince1970
+        page.noteSentTo = sessionName
+        page.noteYou = ""
+        changed()
+        return true
+    }
+
+    /// One line: `About <page> — your note: "<the note>" — <your first name>: <what you wrote>`.
+    /// The note's lines (its bullets) are joined with "; ".
+    static func youMessage(url: URL?, note: String, you: String) -> String {
+        let one = { (s: String) in s.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+        let lines = one(note).map { $0.hasPrefix("• ") ? String($0.dropFirst(2)) : $0 }
+        let name = NSFullUserName().split(separator: " ").first.map(String.init) ?? "Me"
+        var parts: [String] = []
+        if let url { parts.append("About " + url.absoluteString) }
+        if !lines.isEmpty { parts.append("your note: \"" + lines.joined(separator: "; ") + "\"") }
+        parts.append(name + ": " + one(you).joined(separator: " "))
+        return parts.joined(separator: " — ")
     }
 
     /// ⌘J: the note shows and takes the keyboard; again (while it has the keyboard) it hides.
@@ -496,17 +539,33 @@ final class SessionBrowser: ObservableObject {
     }
 
     /// Your part of the note takes the keyboard. The note may join the page a moment later.
+    /// The note's text views, the session's part first, yours last.
+    private var noteTexts: [NSTextView] {
+        var texts: [NSTextView] = []
+        var stack: [NSView] = [noteView]
+        while let v = stack.popLast() {
+            if let t = v as? NSTextView { texts.append(t) } else { stack += v.subviews.reversed() }
+        }
+        return texts.sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+    }
+
+    /// For checks: your part takes the keyboard now (a test copy's window is never the key
+    /// window, and SwiftUI gives the keyboard back to the window a moment later there).
+    func focusYouNow() -> Bool {
+        guard let t = noteTexts.last, let w = t.window else { return false }
+        return w.makeFirstResponder(t)
+    }
+
+    /// Your part of the note has the keyboard (⌘↩ sends it).
+    var noteYouHasKeyboard: Bool {
+        guard let r = noteView.window?.firstResponder as? NSTextView, let you = noteTexts.last else { return false }
+        return r === you
+    }
+
     func focusNote(tries: Int = 15) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            var texts: [NSTextView] = []
-            var stack: [NSView] = [self.noteView]
-            while let v = stack.popLast() {
-                if let t = v as? NSTextView { texts.append(t) } else { stack += v.subviews.reversed() }
-            }
-            // The views in order: the session's part first, yours last.
-            texts.sort { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
-            guard let t = texts.last, let w = t.window else {
+            guard let t = self.noteTexts.last, let w = t.window else {
                 self.objectWillChange.send()
                 if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.focusNote(tries: tries - 1) } }
                 return
@@ -528,8 +587,9 @@ final class SessionBrowser: ObservableObject {
         var d: [String: Any] = [
             "tabs": kept.map { p in
                 var t: [String: Any] = ["u": p.url?.absoluteString ?? "", "t": p.title, "d": p.isDoc]
-                if !p.noteAgent.isEmpty || !p.noteYou.isEmpty || p.noteShown {
-                    t["n"] = ["a": p.noteAgent, "you": p.noteYou, "at": p.noteAt, "shown": p.noteShown, "own": p.noteFromHelper] as [String: Any]
+                if !p.noteAgent.isEmpty || !p.noteYou.isEmpty || p.noteShown || !p.noteSent.isEmpty {
+                    t["n"] = ["a": p.noteAgent, "you": p.noteYou, "at": p.noteAt, "shown": p.noteShown, "own": p.noteFromHelper,
+                              "sent": p.noteSent, "sat": p.noteSentAt, "sto": p.noteSentTo] as [String: Any]
                 }
                 if let o = p.openedURL { t["o"] = o.absoluteString }
                 if p.phone { t["ph"] = true }
@@ -563,6 +623,9 @@ final class SessionBrowser: ObservableObject {
                 page.noteAt = (n["at"] as? NSNumber)?.doubleValue ?? 0
                 page.noteShown = n["shown"] as? Bool ?? false
                 page.noteFromHelper = n["own"] as? Bool ?? false
+                page.noteSent = n["sent"] as? String ?? ""
+                page.noteSentAt = (n["sat"] as? NSNumber)?.doubleValue ?? 0
+                page.noteSentTo = n["sto"] as? String ?? ""
             }
             page.browser = self
             tabs.append(page)
@@ -802,6 +865,8 @@ extension SessionsDocPanes {
         let b = popB ?? browsers[ws]
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let inBrowser = b?.hasKeyboard(in: w) ?? false
+        // ⌘↩ in your part of the note: it goes to the session.
+        if let b, mods == .command, ch == "\r", b.noteYouHasKeyboard { b.sendYou(); return true }
         // A real browser's keys, while the browser has the keyboard (BrowserKeys).
         if inBrowser, let b, BrowserKeys.handle(event, mods: mods, ch: ch, browser: b, window: w) { return true }
         guard mods == .command || mods == [.command, .shift] else { return false }
@@ -892,7 +957,8 @@ extension SessionsAPI {
                      "pos": b.notePos.map { [$0.x, $0.y] } ?? [], "shown_at": [b.noteShownAt.x, b.noteShownAt.y],
                      "frame": { let v = b.noteView; guard v.window != nil else { return [] as [CGFloat] }
                                 let f = v.convert(v.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] }(),
-                     "text": b.noteText],
+                     "text": b.noteText, "sent": b.front?.noteSent ?? "", "sent_to": b.front?.noteSentTo ?? "",
+                     "sent_at": b.front?.noteSentAt ?? 0, "problem": b.noteSendProblem ?? "", "you_keyboard": b.noteYouHasKeyboard],
             "keyboard": keyWindow.map { b.hasKeyboard(in: $0) ? (b.noteHasKeyboard ? "note" : (($0.firstResponder as? NSTextView)?.delegate is AddressTextField ? "address" : "browser")) : SessionsAPI.responderName($0.firstResponder) } ?? "nothing",
             "saved": BrowserStore.shared.saved[b.key] != nil,
             // The note's window, and the sidebar's page in the session's window (the note can go over it).
@@ -1788,6 +1854,14 @@ struct StickyNoteView: View {
     /// The session's bullets are edited as text (after a click on the list).
     @State private var editAgent = false
 
+    /// "11:46 AM": a clock time in this Mac's time zone.
+    static func clock(_ t: Double) -> String {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        f.dateStyle = .none
+        return f.string(from: Date(timeIntervalSince1970: t))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -1836,8 +1910,24 @@ struct StickyNoteView: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(BP.paperLabel)
                 .padding(.leading, 5).padding(.top, 7).padding(.bottom, 1)
-            NoteEditor(text: $browser.noteYou, placeholder: "Your notes on this page…", color: BP.paperMine, maxLines: 200)
-                .accessibilityLabel("Your note")
+            NoteEditor(text: $browser.noteYou, placeholder: "Your notes on this page… ⌘↩ sends them to the session", color: BP.paperMine, maxLines: 200)
+                .accessibilityLabel("Your note. Command Return sends it to the session.")
+                .onChange(of: browser.noteYou) { _ in if browser.noteSendProblem != nil { browser.noteSendProblem = nil } }
+            if let problem = browser.noteSendProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(BP.paperHead)
+                    .padding(.leading, 5).padding(.top, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let page = browser.front, !page.noteSent.isEmpty {
+                Label("Sent to \(page.noteSentTo.isEmpty ? browser.sessionName : page.noteSentTo) · \(Self.clock(page.noteSentAt))", systemImage: "paperplane")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(BP.paperLabel)
+                    .lineLimit(1)
+                    .padding(.leading, 5).padding(.top, 4)
+                    .help(page.noteSent)
+                    .accessibilityHint("You sent: " + page.noteSent)
+            }
         }
         .padding(.horizontal, 9)
         .padding(.top, 9)
@@ -2025,8 +2115,8 @@ private struct NoteEditor: View {
     private let font = Font.system(size: 14)
 
     var body: some View {
-        // The hidden text sets the height; the editor lies over it.
-        Text(text.isEmpty ? " " : text + " ")
+        // The hidden text sets the height (the placeholder's, while empty); the editor lies over it.
+        Text(text.isEmpty ? placeholder : text + " ")
             .font(font)
             .lineLimit(maxLines)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2044,7 +2134,8 @@ private struct NoteEditor: View {
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder).font(font).foregroundStyle(color.opacity(0.45))
-                        .padding(.leading, 5).allowsHitTesting(false)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 5).allowsHitTesting(false)
                 }
             }
     }

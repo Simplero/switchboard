@@ -659,6 +659,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         menuActions = []
         let menu = NSMenu()
         menu.addItem(item(s.isOpen ? "Go to session" : s.isPinned ? "Start it" : "Reopen here") { store.open(s) })
+        // Restart: its agent stops and starts again on the same conversation, in the same terminal.
+        // Also while it works (it is stuck), with no question.
+        if s.isOpen && s.a != "shell" {
+            menu.addItem(item("Restart") { store.send(["op": "restart", "k": s.k]) })
+        }
         // A pin stays: no Archive or Close. Unpin it first.
         if s.isPinned {
             let n = (store.pins.firstIndex { $0.k == s.k } ?? 99) + 1

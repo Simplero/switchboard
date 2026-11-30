@@ -513,8 +513,11 @@ struct SessionsSidebarContainer<Content: View>: View {
     @AppStorage("sessions.sidebar.visible") private var visible = true
     @AppStorage("sessions.sidebar.width") private var width: Double = 460
     @AppStorage("sessions.docpane.width") private var paneWidth: Double = 560
+    /// Bigger's own width (with its handle), as you dragged it last.
+    @AppStorage("sessions.browser.bigwidth") private var bigWidth: Double = 1440
     @State private var dragStart: Double?
     @State private var paneDragStart: Double?
+    @State private var bigDragStart: Double?
     @ObservedObject private var panes = SessionsDocPanes.shared
     @ObservedObject private var form = SessionsFormState.shared
     let surfaceIDs: [String]
@@ -535,18 +538,25 @@ struct SessionsSidebarContainer<Content: View>: View {
     private var withSidebar: some View {
         GeometryReader { geo in layout(total: geo.size.width) }
             // Bigger (⌘\): a width at the right edge of the window, drawn over whatever is to its
-            // left (the terminal, the sidebar too): the window width less the rail, at most
-            // SessionBrowser.bigWidth. Nothing under it moves or resizes; it is only covered
-            // (Calvin, 2026-11-29: "it just has a width and it just covers up whatever it needs to
-            // cover up in order to be that wide").
+            // left (the terminal, the sidebar too). Nothing under it moves or resizes; it is only
+            // covered (Calvin, 2026-11-29: "it just has a width and it just covers up whatever it
+            // needs to cover up in order to be that wide"). Its left edge is a handle: drag it as far
+            // as the left edge of the window (Calvin, 2026-11-30: "I can make it take up the entire
+            // window if that's what I wanted to"). It is never narrower than the browser at its normal
+            // width, so it always covers that place.
             .overlay {
                 if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue, let b = shownBrowser, b.big {
                     GeometryReader { geo in
-                        let rail = SessionBrowser.railWidth + 1
-                        let page = max(0, min(geo.size.width - rail, SessionBrowser.bigWidth))
+                        let total = geo.size.width
+                        let least = min(total, paneShown(total: total) + EdgeHandle.width)
+                        let w = max(least, min(total, CGFloat(bigWidth)))
                         HStack(spacing: 0) {
                             Color.clear.allowsHitTesting(false)
-                            BigBrowserView(browser: b).frame(width: page + rail)
+                            BigBrowserView(browser: b) { dx in
+                                if bigDragStart == nil { bigDragStart = Double(w) }
+                                bigWidth = Double(max(least, min(total, CGFloat(bigDragStart ?? bigWidth) - dx)).rounded())
+                            } ended: { bigDragStart = nil }
+                                .frame(width: w)
                         }
                     }
                 }
@@ -563,7 +573,12 @@ struct SessionsSidebarContainer<Content: View>: View {
     /// The pane's width: what you dragged it to, but never so wide that the terminal gets
     /// less than 420 points (nor narrower than 320).
     private func paneShown(total: CGFloat) -> CGFloat {
-        max(320, min(CGFloat(paneWidth), total - leftWidth - 7 - 420))
+        max(SessionBrowser.minWidth, min(CGFloat(paneWidth), paneMost(total: total)))
+    }
+
+    /// The widest the pane gets: the terminal keeps 420 points.
+    private func paneMost(total: CGFloat) -> CGFloat {
+        total - leftWidth - EdgeHandle.width - 420
     }
 
     /// The width of the sidebar and its divider (or the thin show-sidebar strip).
@@ -625,10 +640,12 @@ struct SessionsSidebarContainer<Content: View>: View {
             // terminal keeps its size.
             else if let b = shownBrowser {
                 let w = paneShown(total: total)
-                ResizeHandle { dx in
-                    // Start from the width on screen (it can be less than the saved one).
-                    if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
-                    paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))
+                EdgeHandle(name: "normal") { dx in
+                    // Start from the width on screen (it can be less than the saved one), and save
+                    // the width you see.
+                    if paneDragStart == nil { paneDragStart = Double(w) }
+                    let most = max(SessionBrowser.minWidth, paneMost(total: total))
+                    paneWidth = Double(max(SessionBrowser.minWidth, min(most, CGFloat(paneDragStart ?? paneWidth) - dx)).rounded())
                 } ended: { paneDragStart = nil }
                 if b.big {
                     Color.clear.frame(width: w)

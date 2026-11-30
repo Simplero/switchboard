@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GhosttyKit
 
 /// The session tracker, inside the app (it replaces the Python session helper).
 ///
@@ -1141,6 +1142,10 @@ final class Switchboard {
         case "permission": ns = "Answer the permission dialog in the terminal."
         default: ns = (s?.next_step).flatMap { $0.isEmpty ? nil : $0 } ?? s?.said ?? ""
         }
+        // During and after a Restart, the row says how it went.
+        // (A row that got its conversation id since has the note under its old key, `was`.)
+        let note = (restartNotes[e.key] ?? e.was.flatMap { restartNotes[$0] }).flatMap { now < $0.until ? $0.text : nil }
+        if let note { ns = note }
         var name = e.name ?? "untitled"
         if name.isEmpty { name = "untitled" }
         if e.shared_ws == true && e.isOpen {
@@ -1183,7 +1188,7 @@ final class Switchboard {
             // name there, and a login card's filter does not list them.
             "lg": e.agent == "shell" ? NSNull() as Any : (e.agent == "claude" || e.agent == nil ? SBLogins.short(e.login_dir) : Self.otherAgents[e.agent!]?.name ?? e.agent!) as Any,
             "ld": e.agent == "claude" || e.agent == nil ? n(e.login_dir) : NSNull(), "a": n(e.agent),
-            "st": st, "u": s?.urgent == true, "ns": String(ns.prefix(160)), "t": String((s?.title ?? "").prefix(60)),
+            "st": st, "u": s?.urgent == true, "ns": String(ns.prefix(160)), "t": note != nil ? "" : String((s?.title ?? "").prefix(60)),
             "sd": String((s?.said ?? "").prefix(300)), "lm": String((e.last_message ?? "").prefix(300)),
             "lma": Int(e.last_message_at ?? 0), "wl": String((e.working_line ?? "").prefix(160)),
             "ws": e.isOpen ? n(e.workspace_id) : NSNull() as Any, "sf": e.isOpen ? n(e.surface_id) : NSNull() as Any,
@@ -1531,6 +1536,7 @@ final class Switchboard {
         case "done": return done(k)
         case "unarchive": return unarchive(k)
         case "switch": return await switchLogin(k, msg["login"] as? String ?? "", focus: focus)
+        case "restart": return await restart(k, focus: focus)
         case "move": return await moveSession(k, to: msg["cwd"] as? String ?? "", now: msg["now"] as? Bool == true)
         case "move_cancel": return cancelMove(k)
         case "continue_in":
@@ -1786,10 +1792,56 @@ final class Switchboard {
         if !e.isOpen, runningElsewhere(k) != nil {
             return (false, "“\(e.name ?? "This session")” still runs outside Switchboard (\(elsewhereName(e))). Click its row in the sidebar to move it here first.")
         }
+        let r = await relaunch(k, login: loginDir, focus: focus, typeAfter: typeAfter)
+        return (r.ok, r.ok ? "Now on \(SBLogins.short(loginDir))." : r.message)
+    }
+
+    // MARK: Restart
+
+    /// What Restart tells the agent once its prompt shows again.
+    static let restartMessage = "Switchboard restarted this session. If you were in the middle of a task, continue it."
+
+    /// What a row says during and after a Restart (the sidebar's line), until a time.
+    private var restartNotes: [String: (text: String, until: Double)] = [:]
+
+    private func restartNote(_ k: String, _ text: String?, for seconds: Double = 600) {
+        restartNotes[k] = text.map { ($0, now + seconds) }
+        publish()
+    }
+
+    /// Restart (the row's right-click menu): stop the session's agent and start it again on the same
+    /// conversation, with the same login, folder and name, in the same terminal and row. Also while
+    /// it works (a stuck agent is the usual case), with no question. Once its prompt shows, it gets
+    /// `restartMessage`. For Claude, Codex, Grok and Antigravity; here, in tmux and on another machine.
+    func restart(_ k: String, focus: Bool = true) async -> (Bool, String) {
+        guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
+        let name = e.name ?? "This session"
+        if e.agent == "shell" { return (false, "“\(name)” is a shell. It has no agent to restart.") }
+        guard e.isOpen else { return (false, "“\(name)” does not run. Click its row to start it again.") }
+        guard !switching.contains(k) else { return (false, "“\(name)” is restarting or switching login already.") }
+        if let m = e.machine, SBMachines.named(m) == nil {
+            return (false, "“\(name)” runs on \(m), which is no longer in \(SBPaths.tilde(SBMachines.path)).")
+        }
+        SessionSwitchLog.did("“\(name)” restarts")
+        // When it needs a new terminal, that terminal comes to the front only if this one was there.
+        let front = focus && e.surface_id != nil && e.surface_id == SessionsStore.shared.focusedSurfaceID
+        let r = await relaunch(k, login: nil, focus: front, typeAfter: Self.restartMessage)
+        return (r.ok, r.message)
+    }
+
+    /// Stop a session's agent and start it again on the same conversation. Switch login (`login`: the
+    /// new login): its terminal closes and a new one opens in the same session. Restart (`login` nil):
+    /// the same login, in its own terminal while it has one. `typeAfter` goes in once its prompt shows.
+    private func relaunch(_ k: String, login: String?, focus: Bool, typeAfter: String?) async -> (ok: Bool, message: String) {
+        guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
         switching.insert(k)
         defer { switching.remove(k) }
         let mate = e.isOpen ? sessionTabMate(e) : nil
-        if e.isOpen {
+        if login == nil && e.isOpen {
+            restartNote(k, "Restarting…", for: 60)
+            if let r = await restartInPlace(k, e, typeAfter: typeAfter) { return r }
+            // Its terminal is gone: it starts in a new terminal of its session, as for Switch login.
+        } else if e.isOpen {
             // On another machine the helper there ends the old Claude when the login differs.
             let (ok, msg) = close(k, park: false, whole: false, keepRemote: e.machine != nil)
             if !ok { return (ok, msg) }
@@ -1800,7 +1852,7 @@ final class Switchboard {
             }
         }
         update(k) { x in
-            x.login_dir = loginDir
+            if let login { x.login_dir = login }
             x.open = false
             x.closing = nil
             x.opening_at = nil
@@ -1808,8 +1860,170 @@ final class Switchboard {
         switchOpening = true
         let r = openEntry(k, focus: focus, tabOf: mate)
         switchOpening = false
-        if r.ok, let t = typeAfter, let sf = r.surface { typeWhenReady(sf, t, since: now, seenAt: nil, quiet: true) }
-        return (r.ok, r.ok ? "Now on \(SBLogins.short(loginDir))." : r.message)
+        if r.ok, let t = typeAfter, let sf = r.surface {
+            typeWhenReady(sf, t, since: now, seenAt: nil, quiet: true, agent: e.agent ?? "claude", timeout: login == nil ? 90 : 45)
+        }
+        if login == nil { restartNote(k, r.ok ? nil : "Restart did not start it again: \(r.message)") }
+        return (r.ok, r.ok ? "Restarted." : r.message)
+    }
+
+    /// Restart in the session's own terminal: stop its agent (in the terminal, in tmux on this Mac or on
+    /// its machine), wait until the terminal's shell has the prompt, clear the terminal, then start the
+    /// agent there again. Nil: its terminal is gone (the agent is stopped).
+    private func restartInPlace(_ k: String, _ e: SBEntry, typeAfter: String?) async -> (ok: Bool, message: String)? {
+        let name = e.name ?? "This session"
+        let kind = e.agent ?? "claude"
+        let attach = e.machine == nil ? nil : e.pid.flatMap { SBProcesses.argsAndEnv(pid_t($0)) }.flatMap { SBMachines.parseAttach($0.args) }
+        guard let sf = e.surface_id, SessionsAPI.surface(id: sf) != nil else {
+            _ = await stopAgent(e, surface: nil, attach: attach)
+            return nil
+        }
+        let oldPid = e.pid
+        // Opening: no scan closes its row or makes its terminal a shell session meanwhile.
+        recentNew[sf] = now
+        update(k) { x in x.open = false; x.closing = nil; x.opening_at = now }
+        let stopped = await stopAgent(e, surface: sf, attach: attach)
+        guard SessionsAPI.surface(id: sf) != nil else { return nil }
+        guard stopped else {
+            update(k) { $0.opening_at = nil }
+            restartNote(k, nil)
+            return (false, "The agent of “\(name)” did not stop, so it did not restart. Its terminal still runs it.")
+        }
+        guard let made = restartCommand(e, attach: attach) else {
+            restartNote(k, "Restart stopped it, but Switchboard does not know how to start it again.")
+            return (false, "Switchboard stopped “\(name)”, but does not know how to start it again.")
+        }
+        var key = k
+        if let sid = made.sid, var x = reg.sessions.removeValue(forKey: k) {
+            // A Claude with no conversation id starts on a new one: the row takes that id (back and
+            // forward follow it there).
+            key = "claude:" + sid
+            x.key = key
+            x.session_id = sid
+            x.was = k
+            reg.sessions[key] = x
+            restartNotes[k] = nil
+        }
+        // The old agent's screen goes, and the modes a stopped program can leave on: the prompt check
+        // then sees only the new agent. The resumed conversation shows its history again.
+        if let s = SessionsAPI.surface(id: sf)?.surface {
+            let action = "reset"
+            _ = ghostty_surface_binding_action(s, action, UInt(action.utf8.count))
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        recentNew[sf] = now
+        update(key) { x in
+            x.open = false
+            x.closing = nil
+            x.opening_at = now
+            x.parked = false
+            x.archived = false
+            x.surface_id = sf
+        }
+        guard SessionsAPI.sendInput(sf, text: made.cmd, enter: true) else {
+            restartNotes[key] = nil
+            return (false, "The terminal of “\(name)” closed during the restart. Click its row to start it again.")
+        }
+        // It runs again once the scan sees a new agent process in this terminal.
+        let row = { self.reg.sessions.values.first { $0.isOpen && $0.surface_id == sf && $0.agent != "shell" } }
+        var up = false
+        for _ in 0..<120 {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if let x = row(), x.pid != oldPid { up = true; break }
+        }
+        let rowKey = row()?.key ?? key
+        if rowKey != key { restartNotes[key] = nil }
+        guard up else {
+            restartNote(rowKey, "Restart did not bring its agent back. Look at its terminal.")
+            return (false, "“\(name)” did not start again within 30 seconds. Look at its terminal.")
+        }
+        let fresh = made.fresh ? "Restarted as a new conversation: it had no conversation id to resume." : nil
+        restartNote(rowKey, fresh)
+        if let t = typeAfter {
+            typeWhenReady(sf, t, since: now, seenAt: nil, quiet: true, agent: kind, timeout: 90, ignore: made.cmd, failed: { [weak self] in
+                guard let self else { return }
+                let k2 = self.reg.sessions.values.first { $0.surface_id == sf && $0.agent != "shell" }?.key ?? rowKey
+                self.restartNote(k2, "Restarted. Its prompt did not show, so Switchboard did not tell it about the restart.")
+            })
+        }
+        SessionSwitchLog.did("“\(name)” restarted" + (made.fresh ? " as a new conversation" : ""))
+        return (true, fresh ?? "Restarted.")
+    }
+
+    /// Stop a session's agent for Restart: in tmux (on this Mac or its machine) through the helper; in
+    /// its own terminal with TERM, then KILL, to its process group (Ctrl+C does not end a stuck agent).
+    /// True once the terminal's shell has the prompt again (or there is no terminal).
+    private func stopAgent(_ e: SBEntry, surface sf: String?, attach: SBMachines.Attached?) async -> Bool {
+        var helper = false
+        if let name = e.machine, let m = SBMachines.named(name) {
+            let ids = Set([e.session_id, attach?.sid].compactMap { $0 })
+            for id in ids {
+                remoteRunning[name]?.remove(id)
+                await SBMachines.stop(m, sid: id)
+            }
+            helper = true
+        } else if e.tmux != nil {
+            for id in Set([e.tmux, e.session_id].compactMap { $0 }) { await SBMachines.stop(SBLocalTmux.machine, sid: id) }
+            helper = true
+        }
+        guard let sf, let tty = SessionsAPI.terminalList().first(where: { $0.id == sf })?.tty,
+              let dev = SBProcesses.deviceOf(ttyPath: tty) else { return true }
+        let shell = SBProcesses.loginShell(onTTY: dev)
+        func atPrompt() -> Bool {
+            guard let fg = SessionsAPI.surface(id: sf)?.surfaceModel?.foregroundPID, fg > 0 else { return SessionsAPI.surface(id: sf) == nil }
+            if let shell { return fg == Int(shell) }
+            return SBProcesses.isShell(fg) && SBProcesses.parent(pid_t(fg)).flatMap { SBProcesses.name(Int($0)) } == "login"
+        }
+        func settle(_ seconds: Double) async -> Bool {
+            for _ in 0..<Int(seconds * 5) {
+                if atPrompt() { return true }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            return atPrompt()
+        }
+        // Through the helper: its attach ends with the agent.
+        if helper, await settle(8) { return true }
+        for sig in [SIGTERM, SIGKILL] {
+            if atPrompt() { return true }
+            if let fg = SessionsAPI.surface(id: sf)?.surfaceModel?.foregroundPID, fg > 1, pid_t(fg) != getpgrp(), fg != shell.map(Int.init) {
+                killpg(pid_t(fg), sig)
+            }
+            if await settle(sig == SIGTERM ? 4 : 2) { return true }
+        }
+        return false
+    }
+
+    /// What Restart types into the session's own terminal: resume its conversation, or (no conversation
+    /// id yet: `fresh`) start its agent anew with the same login, folder and name. `sid`: the id a fresh
+    /// Claude starts on. Nil: Switchboard cannot start it.
+    private func restartCommand(_ e: SBEntry, attach: SBMachines.Attached?) -> (cmd: String, fresh: Bool, sid: String?)? {
+        let kind = e.agent ?? "claude"
+        if let name = e.machine {
+            guard let m = SBMachines.named(name) else { return nil }
+            if e.session_id != nil, let c = resumeCommand(e) { return (c, false, nil) }
+            // No id of its own yet: the id it started on (the helper there resumes it when it learned its id).
+            guard let a = attach else { return nil }
+            return (SBMachines.attachCommand(m, sid: a.sid, login: a.login, folder: a.folder, mode: "new", agent: kind), true, nil)
+        }
+        if let start = e.tmux, SBLocalTmux.available {
+            if e.session_id != nil, let c = resumeCommand(e) { return (c, false, nil) }
+            return (SBMachines.attachCommand(SBLocalTmux.machine, sid: start, login: kind == "claude" ? (e.login_dir ?? "~/.claude") : "-",
+                                             folder: e.cwd ?? "~", mode: "new", agent: kind), true, nil)
+        }
+        // In the terminal itself. Its shell has the login it started with; say the login again, so it
+        // is the session's login for sure.
+        let login = e.login_dir ?? "~/.claude"
+        let pre = kind == "claude" && login != "~/.claude" ? "export CLAUDE_CONFIG_DIR=\(Self.shellQuote(SBPaths.expand(login))); " : ""
+        if e.session_id != nil, let c = resumeCommand(e) { return (pre + c, false, nil) }
+        if kind == "claude" {
+            let sid = UUID().uuidString.lowercased()
+            var c = Self.claudeLaunch(login) + " --session-id \(sid) --dangerously-skip-permissions"
+            if e.custom_name == true, let label = Self.sessionLabel(e.name) { c += " --name " + Self.shellQuote(label) }
+            return (pre + c, true, sid)
+        }
+        guard let agent = Self.otherAgents[kind] else { return nil }
+        let bin = ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_BIN"].map { $0 + "/" } ?? ""
+        return (bin + agent.command, true, nil)
     }
 
     // MARK: Files for a session on another machine
@@ -2993,24 +3207,35 @@ final class Switchboard {
 
     /// Type the first message into a spare once Claude shows its prompt (it may still be
     /// starting when you press Enter), then Enter. `then` runs after it is sent.
-    private func typeWhenReady(_ sf: String, _ text: String, since: Double, seenAt: Double?, quiet: Bool = false, then: (() -> Void)? = nil) {
-        guard let view = SessionsAPI.surface(id: sf) else { return }   // closed meanwhile
+    /// `agent`: Codex, Grok or Antigravity wait for their own prompt (SBScreen.agentPrompt); `ignore`:
+    /// the command typed into the shell, whose line is not the agent's prompt. `failed` runs when
+    /// the prompt did not show within `timeout` seconds (or the terminal closed).
+    private func typeWhenReady(_ sf: String, _ text: String, since: Double, seenAt: Double?, quiet: Bool = false,
+                               agent: String = "claude", timeout: Double = 45, ignore: String? = nil,
+                               then: (() -> Void)? = nil, failed: (() -> Void)? = nil) {
+        guard let view = SessionsAPI.surface(id: sf) else { failed?(); return }   // closed meanwhile
         var seen = seenAt
-        if SBSpares.atPrompt(view) {
-            // A moment after the prompt first shows, so Claude reads the paste as input.
-            if let s = seen, now - s >= 0.3 { _ = SessionsAPI.sendInput(sf, text: text, enter: true); then?(); return }
+        let ready = agent == "claude" ? SBSpares.atPrompt(view) : SBScreen.agentPrompt(SessionsAPI.activeText(of: view) ?? "", ignore: ignore)
+        if ready {
+            // A moment after the prompt first shows, so the agent reads the paste as input
+            // (longer for the others: their prompt can show before they read input).
+            if let s = seen, now - s >= (agent == "claude" ? 0.3 : 1.0) { _ = SessionsAPI.sendInput(sf, text: text, enter: true); then?(); return }
             if seen == nil { seen = now }
         } else {
             seen = nil
         }
-        if now - since > 45 {
+        if now - since > timeout {
+            failed?()
             if quiet { return }
             SessionsWeb.shared.webView.evaluateJavaScript("window.Sessions && Sessions.newFailed && Sessions.newFailed()")
             SessionsStore.shared.showFailure("Claude did not get to its prompt within 45 seconds, so your first message was not sent. It is back in the new-session form.")
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            MainActor.assumeIsolated { self.typeWhenReady(sf, text, since: since, seenAt: seen, quiet: quiet, then: then) }
+            MainActor.assumeIsolated {
+                self.typeWhenReady(sf, text, since: since, seenAt: seen, quiet: quiet, agent: agent, timeout: timeout,
+                                   ignore: ignore, then: then, failed: failed)
+            }
         }
     }
 

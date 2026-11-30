@@ -112,6 +112,18 @@ enum SBProcesses {
         return pid_t(info.pbi_ppid)
     }
 
+    /// The interactive shell of a terminal (by its device): the shell that login (or the terminal
+    /// itself) started. When it has the prompt, the terminal's foreground group is this shell.
+    static func loginShell(onTTY dev: UInt32) -> pid_t? {
+        let on = allPIDs().filter { ttyDevice($0) == dev }
+        let here = Set(on)
+        return on.filter { p in
+            guard isShell(Int(p)) else { return false }
+            guard let pp = parent(p) else { return true }
+            return !here.contains(pp) || name(Int(pp)) == "login"
+        }.min()
+    }
+
     /// A process and all the processes it started (a wrapper script or node runs the real agent).
     static func withChildren(_ pid: pid_t) -> [pid_t] {
         var kids: [pid_t: [pid_t]] = [:]

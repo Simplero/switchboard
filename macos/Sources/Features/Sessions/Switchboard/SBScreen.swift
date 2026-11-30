@@ -125,6 +125,18 @@ enum SBScreen {
         lastLines(screen).contains { matches(loginError, $0) }
     }
 
+    /// The prompt line of Codex (›), Grok (│ ❯) or Antigravity (│ >): the agent waits for input.
+    static let agentPromptLine = re(#"^\s*(?:│\s*)?[›❯>](?:\s|$)"#)
+
+    /// Codex, Grok or Antigravity shows its prompt and does not work: it reads what you type now.
+    /// `ignore`: the command typed into the shell (a shell prompt can look like an agent's prompt).
+    static func agentPrompt(_ screen: String, ignore: String? = nil) -> Bool {
+        let cmd = ignore.map { String(strip($0).prefix(24)) } ?? ""
+        let last = lines(screen).map(strip).filter { !$0.isEmpty }.suffix(8)
+        let prompt = last.contains { matches(agentPromptLine, $0) && (cmd.isEmpty || !$0.contains(cmd)) }
+        return prompt && state(screen) == "idle"
+    }
+
     /// "permission", "working" or "idle".
     static func state(_ screen: String) -> String {
         let last = Array(lines(screen).filter { !strip($0).isEmpty }.suffix(25))

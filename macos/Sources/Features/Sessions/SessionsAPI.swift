@@ -768,6 +768,78 @@ final class SessionsAPI {
             } else if req.json["endfind"] as? Bool == true { SessionsDocPanes.shared.pages[controller.sessionsWorkspace]?.closeFind() }
             else { SessionsDocPanes.shared.open(url, session: controller.sessionsWorkspace) }
             return (200, ["session": controller.sessionsWorkspace, "tool": SessionsDocPanes.shared.tool ?? ""])
+        case ("POST", "/sb/edgecheck"):
+            // For checks: the browser's width handles ("normal", "bigger") in the front window.
+            // {"name": n, "hover": true}: the mouse moves onto it. {"name": n, "drag": dx, "at": 0...1}:
+            // a real mouse drag from that point across the handle (0 = its left edge, 1 = its right).
+            let front = SessionsAPI.mainWindow() ?? NSApp.keyWindow
+            let handles = EdgeHandleView.all.allObjects.filter { $0.window != nil && $0.window === front }
+            func list() -> [[String: Any]] { EdgeHandleView.all.allObjects.filter { $0.window != nil }.map { h in
+                var c = h.check
+                c["window_width"] = Double(h.window?.contentView?.bounds.width ?? 0)
+                return c } }
+            guard let name = req.json["name"] as? String else { return (200, ["handles": list()]) }
+            guard let h = handles.first(where: { $0.name == name }), let w = h.window else { return (404, ["error": "no handle \(name)", "handles": list()]) }
+            let f = h.convert(h.bounds, to: nil)
+            let at = CGFloat(req.json["at"] as? Double ?? 0.5)
+            let start = NSPoint(x: f.minX + 0.5 + (f.width - 1) * at, y: f.midY)
+            let hit = w.contentView?.superview?.hitTest(start)
+            func mouse(_ type: NSEvent.EventType, _ p: NSPoint) -> NSEvent? {
+                NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            }
+            var out: [String: Any] = ["start_x": Double(start.x), "hit": hit.map { String(describing: type(of: $0)) } ?? "none",
+                                      "hit_is_handle": hit === h, "before": h.check]
+            if req.json["hover"] as? Bool == true, let e = mouse(.mouseMoved, start) {
+                h.mouseMoved(with: e)
+                out["hovered"] = h.check
+            }
+            if let dx = req.json["drag"] as? Double {
+                // A test copy is never the active app, and a window of an app in the background
+                // takes no mouse press: the events go to the handle that the window hit-tests.
+                let to: NSView = hit ?? h
+                let steps = 12
+                if let e = mouse(.leftMouseDown, start) { to.mouseDown(with: e) }
+                for i in 1...steps {
+                    if let e = mouse(.leftMouseDragged, NSPoint(x: start.x + CGFloat(dx) * CGFloat(i) / CGFloat(steps), y: start.y)) { to.mouseDragged(with: e) }
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                }
+                out["while_dragging"] = h.check
+                if let e = mouse(.leftMouseUp, NSPoint(x: start.x + CGFloat(dx), y: start.y)) { to.mouseUp(with: e) }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            }
+            out["after"] = h.check
+            out["handles"] = list()
+            out["pane_width_saved"] = UserDefaults.standard.double(forKey: "sessions.docpane.width")
+            out["big_width_saved"] = UserDefaults.standard.double(forKey: "sessions.browser.bigwidth")
+            return (200, out)
+        case ("POST", "/sb/notecursor"):
+            // For checks: the mouse moves onto a part of the session's note ({"at": "close" | "fold" |
+            // "header" | "text"}): the pointer the note sets, and the hover of ✕ and −.
+            guard let view = surface(req.json["id"] as? String),
+                  let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
+                  let b = SessionsDocPanes.shared.browser(controller.sessionsWorkspace, create: false),
+                  let w = b.noteView.window else { return (404, ["error": "no note"]) }
+            let note = b.noteView
+            let at = req.json["at"] as? String ?? "text"
+            var r = b.noteZones[at] ?? .zero
+            if at == "text" { let h = b.noteZones["header"] ?? .zero; r = CGRect(x: 20, y: h.maxY + 12, width: 100, height: 8) }
+            let top = NSPoint(x: r.midX, y: r.midY)
+            let local = note.isFlipped ? top : NSPoint(x: top.x, y: note.bounds.height - top.y)
+            let p = note.convert(local, to: nil)
+            guard let e = NSEvent.mouseEvent(with: .mouseMoved, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return (500, ["error": "no event"]) }
+            // What is under the note at that point (a page, a terminal).
+            note.isHidden = true
+            let under = w.contentView?.superview?.hitTest(p)
+            note.isHidden = false
+            note.mouseMoved(with: e)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            let names: [(NSCursor, String)] = [(.pointingHand, "pointingHand"), (.openHand, "openHand"), (.closedHand, "closedHand"), (.iBeam, "iBeam"), (.arrow, "arrow")]
+            return (200, ["zone": note.zone(at: local), "pointer": note.lastPointer,
+                          "current": names.first { $0.0 == NSCursor.current }?.1 ?? "other",
+                          "hover": b.noteHover ?? "", "under": under.map { String(describing: type(of: $0)) } ?? "none",
+                          "zones": b.noteZones.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }])
         case ("POST", "/sb/dragcheck"):
             // For checks: drag the page pane's divider by dx points with real mouse events.
             guard let view = surface(req.json["id"] as? String),

@@ -95,17 +95,15 @@ final class SessionBrowser: ObservableObject {
     var noteShownAt = CGPoint.zero
     /// The tallest the note gets: 40% of the window it is in. Its text scrolls past that.
     @Published var noteMaxHeight: CGFloat = 400
+    /// The note's ✕ or − under the mouse ("close", "fold"), for their hover background.
+    @Published var noteHover: String?
+    /// Where the note's parts are (its title bar and its buttons), from its top left corner.
+    var noteZones: [String: CGRect] = [:]
+    /// The note is being dragged by its title bar.
+    var noteDragging = false
     static let noteWidth: CGFloat = 260
-    /// Bigger: the slim strip at its left edge, and the widest the page gets (a desktop width).
-    static let railWidth: CGFloat = 44
-    static let bigWidth: CGFloat = 1440
-
-    /// The right edge of the sidebar (and its divider) in a session window, as the layout makes it.
-    static var sidebarEdge: CGFloat {
-        let d = UserDefaults.standard
-        let shown = d.object(forKey: "sessions.sidebar.visible") as? Bool ?? true
-        return shown ? CGFloat(d.object(forKey: "sessions.sidebar.width") as? Double ?? 460) + 7 : 22
-    }
+    /// The narrowest the browser gets, at its normal width and in Bigger (so the page never goes away).
+    static let minWidth: CGFloat = 320
 
     /// Tabs you closed, last one last (⌘⇧T opens it again).
     private var closedTabs: [(url: URL, doc: Bool)] = []
@@ -116,8 +114,9 @@ final class SessionBrowser: ObservableObject {
 
     /// The note is a view of its own on top of the window (over the terminal, the page and all
     /// else), so it takes no room in the layout.
-    lazy var noteView: NSHostingView<StickyNoteView> = {
-        let v = NSHostingView(rootView: StickyNoteView(browser: self))
+    lazy var noteView: NoteHostingView = {
+        let v = NoteHostingView(rootView: StickyNoteView(browser: self))
+        v.browser = self
         v.appearance = NSAppearance(named: .aqua)   // a sticky note is yellow paper, also in dark mode
         v.wantsLayer = true
         v.layer?.masksToBounds = false
@@ -141,11 +140,6 @@ final class SessionBrowser: ObservableObject {
 
     var sessionName: String {
         Switchboard.shared.entry(key)?.name ?? SessionsStore.shared.payload?.s.first { $0.k == key }?.n ?? "This session"
-    }
-
-    /// The session's row in the sidebar's data.
-    func sessionItem(_ p: SidebarPayload?) -> SessionItem? {
-        p?.s.first { $0.k == key && $0.isOpen } ?? p?.s.first { $0.k == key }
     }
 
     // MARK: Tabs
@@ -183,10 +177,13 @@ final class SessionBrowser: ObservableObject {
         tabs.first { Self.samePage($0.url, url) || Self.samePage($0.openedURL, url) }
     }
 
-    /// The tab's note from the session's own words: the "Review:" line the session wrote under
-    /// this link (SBReview). The conversation may get it a moment after the link opened: look
-    /// again every 3 seconds, for 30 seconds. A note the session gave with switchboard-open
-    /// --note stays.
+    /// The tab's note from the session's own words: the "Review:" bullets the session wrote under
+    /// this link (SBReview). Only a Review with 2 or more bullets makes a note: a one-sentence
+    /// Review is for a link you asked for, and needs no note (Calvin, 2026-11-30: "if I ask for a
+    /// thing and I get the thing, I don't need a sticky … if we're 10 iterations deep and there's
+    /// like three things I need to review … bullet, bullet, bullet"). The conversation may get it a
+    /// moment after the link opened: look again every 3 seconds, for 30 seconds. A note the session
+    /// gave with switchboard-open --note stays.
     func fillReview(_ page: DocPage) {
         guard let link = page.openedURL else { return }
         page.reviewGen += 1
@@ -196,7 +193,7 @@ final class SessionBrowser: ObservableObject {
                 guard let page, page.reviewGen == gen, !page.noteFromHelper else { return }
                 if let e = Switchboard.shared.entry(key), let r = await SBReview.review(for: link, entry: e) {
                     guard page.reviewGen == gen, !page.noteFromHelper else { return }
-                    if page.noteAgent != r { self?.setNote(r, on: page) }
+                    if r.makesNote, page.noteAgent != r.note { self?.setNote(r.note, on: page) }
                     return
                 }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -461,10 +458,12 @@ final class SessionBrowser: ObservableObject {
 
     /// The session wrote the note of a tab (its Review line, or switchboard-open --note): it
     /// shows, unfolded. No tab given: the tab in front.
+    /// A note from switchboard-open --note always shows; each of its lines is a bullet when it has
+    /// more than one.
     func setNote(_ text: String, on tab: DocPage? = nil, fromHelper: Bool = false) {
         guard let page = tab ?? front else { return }
         if fromHelper { page.noteFromHelper = true }
-        page.noteAgent = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        page.noteAgent = fromHelper ? SBReview.bulleted(text) : text.trimmingCharacters(in: .whitespacesAndNewlines)
         page.noteAt = Date().timeIntervalSince1970
         page.noteShown = true
         noteFolded = false
@@ -896,9 +895,10 @@ extension SessionsAPI {
                      "text": b.noteText],
             "keyboard": keyWindow.map { b.hasKeyboard(in: $0) ? (b.noteHasKeyboard ? "note" : (($0.firstResponder as? NSTextView)?.delegate is AddressTextField ? "address" : "browser")) : SessionsAPI.responderName($0.firstResponder) } ?? "nothing",
             "saved": BrowserStore.shared.saved[b.key] != nil,
-            // The note's window, and the right edge of the sidebar in the session's window (the note never goes over it).
+            // The note's window, and the sidebar's page in the session's window (the note can go over it).
             "note_window": b.noteView.window == nil ? "none" : b.noteView.window === b.popWindow ? "popout" : b.noteView.window === window ? "session" : "other",
-            "sidebar_maxx": Double(SessionBrowser.sidebarEdge),
+            "sidebar_frame": { let v = SessionsWeb.shared.webView; guard v.window != nil, v.window === window else { return [] as [CGFloat] }
+                               let f = v.convert(v.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] }(),
         ]
     }
 
@@ -1028,7 +1028,6 @@ private enum BP {
     static let accent = Color(nsColor: rgb(0x4C7DFF))
     static let accentKbd = Color(nsColor: rgb(0x3A63D8))
     static let line = dyn(0xD6D6DC, 0x34343C)
-    static let rail = dyn(0xEFEFF2, 0x141418)
     static let secure = dyn(0x1E7A4C, 0x4CC38A)
     // The sticky note: always yellow paper.
     static let paper = Color(nsColor: rgb(0xF7E27A))
@@ -1641,30 +1640,24 @@ final class BrowserPageHolder: NSView {
     }
 
     /// The note at its place from the page's top left corner (first: just left of the page, near
-    /// its top; in a window of its own: the window's top left corner), always inside the window.
+    /// its top; in a window of its own: the window's top left corner). It goes anywhere in the
+    /// window, over the terminal and the sidebar too (Calvin, 2026-11-30: "I can't move it out past
+    /// here"); only its title bar must stay inside, so you can always take it again.
     private func placeNote() {
         let note = browser.noteView
         guard let window, let top = note.superview, note.window === window, let content = window.contentView else { return }
         let maxH = max(120, (content.bounds.height * 0.4).rounded())
         if abs(browser.noteMaxHeight - maxH) > 1 { browser.noteMaxHeight = maxH }
         let page = convert(bounds, to: top)
-        var area = content.convert(content.bounds, to: top)
-        // Bigger: inside the rail and the page (what is to their left is covered or not this session's).
-        if browser.big, !browser.popped {
-            let edge = page.minX - SessionBrowser.railWidth - 1
-            if edge > area.minX { area.size.width -= edge - area.minX; area.origin.x = edge }
-        }
-        // The session's own part of the window: never over the sidebar (in the session's window).
-        if window !== browser.popWindow {
-            let edge = content.convert(NSPoint(x: SessionBrowser.sidebarEdge, y: 0), to: top).x
-            if edge > area.minX, edge < area.maxX - SessionBrowser.noteWidth { area.size.width -= edge - area.minX; area.origin.x = edge }
-        }
+        let area = content.convert(content.bounds, to: top)
         let w = SessionBrowser.noteWidth, h = min(note.fittingSize.height, maxH)
         let off = browser.notePos ?? (browser.popped ? CGPoint(x: 12, y: 12) : CGPoint(x: -(w + 10), y: 16))
-        // Kept inside the window, 4 points from its edges.
+        // Inside the window, 4 points from its edges, while the window is big enough for the whole
+        // note; when it is not, the note goes past the bottom edge, never past the top.
         let left = max(area.minX + 4 - page.minX, min(off.x, area.maxX - 4 - w - page.minX))
         let pageTop = top.isFlipped ? page.minY : page.maxY, areaTop = top.isFlipped ? area.minY : area.maxY
-        let down = max(4 - abs(pageTop - areaTop), min(off.y, area.height - 4 - h - abs(pageTop - areaTop)))
+        let fromTop = abs(pageTop - areaTop)
+        let down = max(4 - fromTop, min(off.y, max(4, area.height - 4 - h) - fromTop))
         browser.noteShownAt = CGPoint(x: left, y: down)
         let y = top.isFlipped ? pageTop + down : pageTop - down - h
         note.frame = NSRect(x: page.minX + left, y: y, width: w, height: h).integral
@@ -1792,6 +1785,8 @@ struct StickyNoteView: View {
     @State private var dragStart: (mouse: NSPoint, at: CGPoint)?
     /// The height of the note's text, for its own scroll past the tallest it gets.
     @State private var textHeight: CGFloat = 0
+    /// The session's bullets are edited as text (after a click on the list).
+    @State private var editAgent = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1808,12 +1803,29 @@ struct StickyNoteView: View {
         .background(BP.paper)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .environment(\.colorScheme, .light)
+        .coordinateSpace(name: "note")
+        .onPreferenceChange(NoteZonesKey.self) { browser.noteZones = $0 }
+    }
+
+    /// Under the mouse, ✕ and − get a darker square behind them (not only another color).
+    private func hoverBack(_ zone: String) -> some View {
+        RoundedRectangle(cornerRadius: 4).fill(BP.paperHead.opacity(browser.noteHover == zone ? 0.18 : 0))
     }
 
     private var text: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NoteEditor(text: $browser.noteAgent, placeholder: "No note from the session yet.", color: BP.paperInk, maxLines: 400)
+            // Bullets show as a list; a click on it edits the text.
+            Group {
+                if browser.noteAgent.contains("• ") && !editAgent {
+                    NoteList(text: browser.noteAgent)
+                        .onTapGesture { editAgent = true }
+                        .help("Click to edit")
+                } else {
+                    NoteEditor(text: $browser.noteAgent, placeholder: "No note from the session yet.", color: BP.paperInk, maxLines: 400)
+                }
+            }
                 .accessibilityLabel("The session's note")
+                .onChange(of: browser.noteAt) { _ in editAgent = false }
             Rectangle()
                 .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 .foregroundStyle(BP.paperLine)
@@ -1841,15 +1853,17 @@ struct StickyNoteView: View {
             Spacer(minLength: 4)
             Button { browser.noteFolded.toggle() } label: {
                 Image(systemName: browser.noteFolded ? "plus" : "minus").font(.system(size: 10, weight: .bold))
-                    .frame(width: 18, height: 18).contentShape(Rectangle())
+                    .frame(width: 18, height: 18).background(hoverBack("fold")).contentShape(Rectangle())
             }
+            .noteZone("fold")
             .buttonStyle(.plain)
             .help(browser.noteFolded ? "Unfold the note" : "Fold the note")
             .accessibilityLabel(browser.noteFolded ? "Unfold the note" : "Fold the note")
             Button { browser.noteShown = false; browser.focusPage() } label: {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                    .frame(width: 18, height: 18).contentShape(Rectangle())
+                    .frame(width: 18, height: 18).background(hoverBack("close")).contentShape(Rectangle())
             }
+            .noteZone("close")
             .buttonStyle(.plain)
             .help("Hide the note (⌘J shows it again)")
             .accessibilityLabel("Hide the note")
@@ -1860,10 +1874,12 @@ struct StickyNoteView: View {
         .frame(height: 30)
         .background(BP.paperTop)
         .contentShape(Rectangle())
-        .onHover { inside in if inside { NSCursor.openHand.push() } else { NSCursor.pop() } }
+        .noteZone("header")
         // By the mouse on the screen: the note moves while you drag it, so its own coordinates do too.
         .gesture(DragGesture(minimumDistance: 2)
             .onChanged { _ in
+                browser.noteDragging = true
+                NSCursor.closedHand.set()
                 let m = NSEvent.mouseLocation
                 if dragStart == nil { dragStart = (m, browser.noteShownAt) }
                 guard let s = dragStart else { return }
@@ -1871,6 +1887,8 @@ struct StickyNoteView: View {
             }
             .onEnded { _ in
                 dragStart = nil
+                browser.noteDragging = false
+                NSCursor.openHand.set()
                 browser.notePos = browser.noteShownAt   // where it shows: inside the window
                 browser.changed()
             })
@@ -1891,6 +1909,114 @@ private struct NoteHeightKey: PreferenceKey {
 }
 
 /// A text you can edit that is as tall as its text (up to `maxLines`; then it scrolls).
+/// Where the note's parts are, from its top left corner (for the pointer over each).
+struct NoteZonesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+extension View {
+    /// This part of the note, by name, for NoteHostingView's pointer.
+    func noteZone(_ name: String) -> some View {
+        background(GeometryReader { g in Color.clear.preference(key: NoteZonesKey.self, value: [name: g.frame(in: .named("note"))]) })
+    }
+}
+
+/// The note on top of the window. It sets the pointer itself, from where the mouse is on it: the
+/// pointing hand over ✕ and −, the open hand over the title bar (closed while you drag), the
+/// I-beam over the text. A page or a terminal under the note sets its own pointer when the mouse
+/// moves, so the note sets its pointer again a moment after (Calvin, 2026-11-30: "if I hover the
+/// mouse over the X or the minimize, that it shows the correct cursor").
+final class NoteHostingView: NSHostingView<StickyNoteView> {
+    weak var browser: SessionBrowser?
+    private var area: NSTrackingArea?
+    /// For checks: the pointer the note set last.
+    private(set) var lastPointer = ""
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        area = a
+    }
+
+    /// The part of the note at a point of this view.
+    func zone(at p: NSPoint) -> String {
+        let top = isFlipped ? p : NSPoint(x: p.x, y: bounds.height - p.y)
+        let zones = browser?.noteZones ?? [:]
+        for name in ["close", "fold"] where zones[name]?.insetBy(dx: -2, dy: -2).contains(top) == true { return name }
+        if zones["header"]?.contains(top) == true { return "header" }
+        return "text"
+    }
+
+    private func pointer(for zone: String) -> NSCursor {
+        switch zone {
+        case "close", "fold": return .pointingHand
+        case "header": return browser?.noteDragging == true ? .closedHand : .openHand
+        default: return .iBeam
+        }
+    }
+
+    /// Set the pointer and the hover of ✕ and − for the mouse at this event.
+    func track(_ event: NSEvent) {
+        let z = zone(at: convert(event.locationInWindow, from: nil))
+        let hover: String? = z == "close" || z == "fold" ? z : nil
+        if browser?.noteHover != hover { browser?.noteHover = hover }
+        let c = pointer(for: z)
+        c.set()
+        lastPointer = z == "close" || z == "fold" ? "pointingHand" : z == "header" ? (c == NSCursor.closedHand ? "closedHand" : "openHand") : "iBeam"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, let w = self.window else { return }
+            let now = self.convert(w.mouseLocationOutsideOfEventStream, from: nil)
+            guard self.bounds.contains(now), self.zone(at: now) == z else { return }
+            c.set()
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) { track(event) }
+    override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); track(event) }
+    override func mouseMoved(with event: NSEvent) { super.mouseMoved(with: event); track(event) }
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if browser?.noteHover != nil { browser?.noteHover = nil }
+    }
+}
+
+/// The session's note as a list: one line per bullet, with its mark, wrapped lines indented.
+private struct NoteList: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                if line.hasPrefix("• ") {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•").accessibilityHidden(true)
+                        Self.rich(String(line.dropFirst(2)))
+                    }
+                } else if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Self.rich(line)
+                }
+            }
+        }
+        .font(.system(size: 14))
+        .foregroundColor(BP.paperInk)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 5)
+        .contentShape(Rectangle())
+    }
+
+    /// `code` and **bold** as the session wrote them.
+    private static func rich(_ s: String) -> some View {
+        Text((try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct NoteEditor: View {
     @Binding var text: String
     let placeholder: String
@@ -1924,91 +2050,152 @@ private struct NoteEditor: View {
     }
 }
 
-// MARK: - Bigger: the rail and the browser
+// MARK: - Bigger
 
-/// Bigger: the terminal folds into a thin rail with the session's state; the browser takes
-/// the rest. A click on the rail (or ⌘\) brings the terminal back.
+/// Bigger (⌘\): the browser at the right edge of the window, drawn over what is to its left.
+/// Its left edge is a handle: drag it to make Bigger as wide as you want, up to the whole window.
 struct BigBrowserView: View {
     @ObservedObject var browser: SessionBrowser
+    let changed: (CGFloat) -> Void
+    let ended: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
-            BrowserRail(browser: browser)
-            Rectangle().fill(BP.line).frame(width: 1)
+            EdgeHandle(name: "bigger", changed: changed, ended: ended)
             BrowserPaneView(browser: browser)
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
-private struct BrowserRail: View {
-    @ObservedObject var browser: SessionBrowser
-    @ObservedObject private var store = SessionsStore.shared
+/// The edge of the browser that you drag to set its width (at its normal width and in Bigger).
+/// It is 12 points wide, so it is easy to hit. The resize pointer shows over all of it, and its line
+/// gets wider and stronger under the pointer and while you drag (Calvin, 2026-11-30: "this needs to
+/// be a very easy tap target to hit, don't make me work for it, make sure there's a clear mouse,
+/// different mouse cursor over it").
+struct EdgeHandle: View {
+    static let width: CGFloat = 12
+    let name: String
+    let changed: (CGFloat) -> Void
+    let ended: () -> Void
 
     var body: some View {
-        let s = browser.sessionItem(store.payload)
-        let look = Self.look(s)
-        let label = "\(s?.n ?? browser.sessionName) · \(look.word)" + (s?.la.map { " · " + Self.ago($0, now: store.now) } ?? "")
-        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        let w = ceil((label as NSString).size(withAttributes: [.font: font]).width) + 4
-        VStack(spacing: 12) {
-            Group {
-                if look.spin {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: look.symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(look.color)
-                }
-            }
-            .frame(width: 24, height: 24)
-            Text(label)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(width: w, height: 16)
-                .rotationEffect(.degrees(-90))
-                .frame(width: 16, height: w)
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 14)
-        .frame(width: SessionBrowser.railWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .clipped()
-        .background(BP.rail)
-        .contentShape(Rectangle())
-        .onTapGesture { browser.setBig(false) }
-        .help("Show the terminal again (⌘\\)")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label + ". Click to show the terminal again.")
-        .accessibilityAddTraits(.isButton)
+        EdgeHandleRep(name: name, changed: changed, ended: ended)
+            .frame(width: Self.width)
+            .frame(maxHeight: .infinity)
+    }
+}
+
+private struct EdgeHandleRep: NSViewRepresentable {
+    let name: String
+    let changed: (CGFloat) -> Void
+    let ended: () -> Void
+
+    func makeNSView(context: Context) -> EdgeHandleView {
+        let v = EdgeHandleView()
+        updateNSView(v, context: context)
+        return v
     }
 
-    /// The session's state as the panel says it: a sign and a word (never only a color).
-    private static func look(_ s: SessionItem?) -> (symbol: String, word: String, color: Color, spin: Bool) {
-        let needs: Set<String> = ["permission", "question", "review", "heads_up"]
-        let st = (s?.u == true && needs.contains(s?.st ?? "")) ? "urgent" : (s?.st ?? "info")
-        switch st {
-        case "working": return ("circle.dotted", "Working", .accentColor, true)
-        case "urgent": return ("exclamationmark.triangle.fill", "Urgent", .orange, false)
-        case "permission": return ("hand.raised.fill", "Approve", .orange, false)
-        case "question": return ("questionmark.circle.fill", "Answer", .orange, false)
-        case "review": return ("eye.fill", "Look at it", .orange, false)
-        case "heads_up": return ("exclamationmark.triangle.fill", "Read this", .orange, false)
-        case "reading": return ("ellipsis.circle", "Reading", .secondary, false)
-        case "done": return ("checkmark.circle.fill", "Done", .green, false)
-        case "handled": return ("checkmark.circle.fill", "Handled", .green, false)
-        case "shell": return ("terminal", "Terminal", .secondary, false)
-        default: return ("checkmark.circle", "Answered", .secondary, false)
+    func updateNSView(_ v: EdgeHandleView, context: Context) {
+        v.name = name
+        v.changed = changed
+        v.ended = ended
+    }
+}
+
+/// An AppKit view, so the pointer is right also when the handle is over a terminal or a web page
+/// (Bigger): a cursor rect, cursor updates, and the pointer set again after a page under it set its own.
+final class EdgeHandleView: NSView {
+    /// Every handle there is (for checks).
+    static let all = NSHashTable<EdgeHandleView>.weakObjects()
+    var name = ""
+    var changed: (CGFloat) -> Void = { _ in }
+    var ended: () -> Void = {}
+    private(set) var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+    private(set) var dragging = false { didSet { if dragging != oldValue { needsDisplay = true } } }
+    private var startX: CGFloat = 0
+    private var area: NSTrackingArea?
+    /// The line: 1 point at rest, 3 points under the pointer or while you drag.
+    var lineWidth: CGFloat { hovering || dragging ? 3 : 1 }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        Self.all.add(self)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.splitter)
+        setAccessibilityLabel("Browser width. Drag to change it.")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let w = lineWidth
+        (hovering || dragging ? NSColor.controlAccentColor : NSColor.separatorColor).setFill()
+        NSRect(x: ((bounds.width - w) / 2).rounded(.down), y: 0, width: w, height: bounds.height).fill()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        area = a
+    }
+
+    private func showPointer() {
+        NSCursor.resizeLeftRight.set()
+        // A web page under the handle (Bigger, over the sidebar) sets its own pointer a moment
+        // after the mouse moves: set ours again after it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, self.hovering || self.dragging else { return }
+            NSCursor.resizeLeftRight.set()
         }
     }
 
-    /// "now", "5m", "1h 31m", "3d".
-    private static func ago(_ t: Int, now: Int) -> String {
-        let d = max(0, now - t)
-        if d < 60 { return "now" }
-        if d < 3600 { return "\(d / 60)m" }
-        if d < 86400 { return "\(d / 3600)h \((d % 3600) / 60)m" }
-        return "\(d / 86400)d"
+    private func inside(_ event: NSEvent) -> Bool {
+        bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    override func cursorUpdate(with event: NSEvent) { NSCursor.resizeLeftRight.set() }
+    override func mouseEntered(with event: NSEvent) { hovering = true; showPointer() }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseMoved(with event: NSEvent) {
+        hovering = inside(event)
+        if hovering { showPointer() }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        dragging = true
+        startX = event.locationInWindow.x
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        NSCursor.resizeLeftRight.set()
+        changed(event.locationInWindow.x - startX)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragging = false
+        hovering = inside(event)
+        ended()
+    }
+
+    /// For checks: where it is in its window, and how it looks now.
+    var check: [String: Any] {
+        let f = window.map { _ in convert(bounds, to: nil) } ?? .zero
+        return ["name": name, "x": Double(f.minX), "width": Double(f.width), "height": Double(f.height),
+                "hovering": hovering, "dragging": dragging, "line": Double(lineWidth), "in_window": window != nil,
+                "pointer_is_resize": NSCursor.current == NSCursor.resizeLeftRight]
     }
 }
 
@@ -2022,8 +2209,35 @@ enum SBReview {
     nonisolated(unsafe) private static var readers: [String: SBConversation.Reader] = [:]
     private static let queue = DispatchQueue(label: "switchboard.review")
 
-    /// The Review line under this link in the session's last 10 agent messages, newest first.
-    @MainActor static func review(for link: URL, entry e: SBEntry) async -> String? {
+    /// A Review: its sentence (can be empty) and its bullets.
+    struct Found: Equatable {
+        let text: String
+        let bullets: [String]
+        /// Only a Review with 2 or more bullets makes a note.
+        var makesNote: Bool { bullets.count >= 2 }
+        /// The note's text: the sentence, then one "• " line per bullet.
+        var note: String { ([text].filter { !$0.isEmpty } + bullets.map { "• " + $0 }).joined(separator: "\n") }
+    }
+
+    /// A list mark at the start of a line ("- ", "* ", "• ", "1. ", "1) "), also in a quote.
+    private static let mark = try? NSRegularExpression(pattern: #"^\s*(?:>\s*)?(?:[-*•]|\d+[.)])\s+(.*\S)\s*$"#)
+
+    /// The bullet text of a line with a list mark, else nil.
+    static func bullet(_ line: String) -> String? {
+        let ns = line as NSString
+        guard let m = mark?.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        return ns.substring(with: m.range(at: 1))
+    }
+
+    /// switchboard-open --note: one line stays as it is; more lines are bullets ("• ").
+    static func bulleted(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard lines.count > 1 else { return lines.first ?? "" }
+        return lines.map { "• " + (bullet($0) ?? $0) }.joined(separator: "\n")
+    }
+
+    /// The Review under this link in the session's last 10 agent messages, newest first.
+    @MainActor static func review(for link: URL, entry e: SBEntry) async -> Found? {
         guard let sid = e.session_id else { return nil }
         let kind = e.agent.flatMap { SBConversation.kinds.contains($0) ? $0 : nil } ?? "claude"
         let machine = SBMachines.named(e.machine)
@@ -2051,10 +2265,10 @@ enum SBReview {
 
     /// The first message (newest first) with the link and a Review line under it. A link with
     /// the same address wins over one with the same page but another query.
-    static func find(_ link: URL, in messages: [String]) -> String? {
+    static func find(_ link: URL, in messages: [String]) -> Found? {
         let want = norm(link)
         for text in messages {
-            var near: String?
+            var near: Found?
             let lines = text.components(separatedBy: "\n")
             for (i, line) in lines.enumerated() {
                 for u in urls(in: line) {
@@ -2070,8 +2284,10 @@ enum SBReview {
         return nil
     }
 
-    /// The line under the link: past the end of its code block and empty lines (at most 3).
-    private static func reviewLine(after i: Int, in lines: [String]) -> String? {
+    /// The Review under the link: past the end of its code block and empty lines (at most 3).
+    /// "Review: one sentence", or "Review:" and the bullets on the lines right under it (a
+    /// sentence and then bullets too).
+    private static func reviewLine(after i: Int, in lines: [String]) -> Found? {
         var j = i + 1, skipped = 0
         while j < lines.count, skipped < 3 {
             let t = lines[j].trimmingCharacters(in: .whitespaces)
@@ -2087,7 +2303,10 @@ enum SBReview {
         t = String(t.dropFirst("review:".count))
         while let c = t.first, "*_ ".contains(c) { t.removeFirst() }
         let r = t.trimmingCharacters(in: .whitespaces)
-        return r.isEmpty ? nil : r
+        var bullets: [String] = []
+        var k = j + 1
+        while k < lines.count, let b = bullet(lines[k]) { bullets.append(b); k += 1 }
+        return r.isEmpty && bullets.isEmpty ? nil : Found(text: r, bullets: bullets)
     }
 
     private static func urls(in line: String) -> [URL] {

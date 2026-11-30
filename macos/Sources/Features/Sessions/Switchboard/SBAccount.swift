@@ -234,7 +234,7 @@ final class SBAccount: NSObject, ObservableObject {
 
     /// This Mac on Tailscale: its first IPv4 address, its host name and its full name.
     nonisolated static func tailscaleSelf() -> (ip: String?, host: String?, dnsName: String?) {
-        guard let r = SBBackground.run(SBRemote.tailscale, ["status", "--json", "--peers=false"], timeout: 8), r.code == 0,
+        guard let r = SBRemote.runTailscale(["status", "--json", "--peers=false"]), r.code == 0,
               let j = try? JSONSerialization.jsonObject(with: Data(r.out.utf8)) as? [String: Any],
               let me = j["Self"] as? [String: Any] else { return (nil, nil, nil) }
         let ips = me["TailscaleIPs"] as? [String] ?? []

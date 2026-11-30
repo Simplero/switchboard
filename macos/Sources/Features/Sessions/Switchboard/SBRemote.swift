@@ -392,6 +392,15 @@ final class SBRemote {
     // MARK: Tailscale
 
     nonisolated static let tailscale = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+    /// Run the Tailscale app's CLI. It acts as a command only when it sees a terminal (TERM).
+    /// Without TERM, as in an app started from the Dock, it tries to start the Tailscale app
+    /// and fails ("The Tailscale GUI failed to start"), so every check of a device said no.
+    nonisolated static func runTailscale(_ args: [String]) -> (code: Int32, out: String)? {
+        var env = SBBackground.toolEnv()
+        if env["TERM"] == nil { env["TERM"] = "xterm-256color" }
+        return SBBackground.run(tailscale, args, env: env, timeout: 8)
+    }
     nonisolated(unsafe) private static var ownerCache: [String: (login: String, at: Double)] = [:]
     nonisolated private static let ownerLock = NSLock()
 
@@ -411,11 +420,11 @@ final class SBRemote {
         if let hit, now - hit.at < 600 { return hit.login }
         var login: String?
         if let ip {
-            if let r = SBBackground.run(tailscale, ["whois", "--json", ip], timeout: 8), r.code == 0,
+            if let r = runTailscale(["whois", "--json", ip]), r.code == 0,
                let j = try? JSONSerialization.jsonObject(with: Data(r.out.utf8)) as? [String: Any] {
                 login = (j["UserProfile"] as? [String: Any])?["LoginName"] as? String
             }
-        } else if let r = SBBackground.run(tailscale, ["status", "--json", "--peers=false"], timeout: 8), r.code == 0,
+        } else if let r = runTailscale(["status", "--json", "--peers=false"]), r.code == 0,
                   let j = try? JSONSerialization.jsonObject(with: Data(r.out.utf8)) as? [String: Any],
                   let uid = ((j["Self"] as? [String: Any])?["UserID"] as? NSNumber)?.stringValue {
             login = ((j["User"] as? [String: Any])?[uid] as? [String: Any])?["LoginName"] as? String

@@ -414,7 +414,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                 SessionSwitchLog.because("the sidebar: \(o["op"] as? String ?? "an action")")
                 if let op = o["op"] as? String, let k = o["k"] as? String,
                    let action = ["done": "Archive", "close": "Close", "park": "Park", "pin_off": "Turn off"][op],
-                   !store.confirmClose(k, action: action) { return }
+                   !(op == "pin_off" ? store.confirmTurnOff(k) : store.confirmClose(k, action: action)) { return }
                 if o["op"] as? String == "resume_conv", let key = o["key"] as? String,
                    let d = SBHistory.shared.doc(key), let warning = SBHistory.shared.otherMacWarning(d) {
                     // Another Mac changed it in the last minutes: it may still run there.
@@ -670,7 +670,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             if s.isOpen {
                 // It stops (its memory is free again) and stays pinned: a click starts it again.
                 menu.addItem(item("Turn off (keeps the pin)") {
-                    guard store.confirmClose(s.k, action: "Turn off") else { return }
+                    guard store.confirmTurnOff(s.k) else { return }
                     store.send(["op": "pin_off", "k": s.k])
                 })
             }

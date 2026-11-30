@@ -281,10 +281,27 @@ final class SessionsStore: ObservableObject {
     /// Before Done / Close / Park: if something other than the agent still runs in the
     /// session (a server in a shell tab, an editor), ask first. The agent's conversation
     /// is saved, so it does not need asking. Returns true to go ahead.
-    func confirmClose(_ k: String, action: String) -> Bool {
+    /// Turn off a pinned session: always a dialog, so a stray click cannot stop it.
+    /// Cancel is the default button (Return keeps it running).
+    func confirmTurnOff(_ k: String) -> Bool {
+        guard let s = payload?.s.first(where: { $0.k == k }), s.isOpen else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Turn off “\(s.n)”?"
+        let working = s.a != "shell" && s.st == "working" ? "It is still working. Turn off stops what it does now.\n\n" : ""
+        alert.informativeText = working + "It stops and frees its memory. The pin stays. Click the pin to start it again."
+        let off = alert.addButton(withTitle: "Turn off")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        off.keyEquivalent = ""
+        cancel.keyEquivalent = "\r"
+        off.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        return confirmClose(k, action: "Turn off", askWorking: false)
+    }
+
+    func confirmClose(_ k: String, action: String, askWorking: Bool = true) -> Bool {
         guard let s = payload?.s.first(where: { $0.k == k }), s.isOpen, let sf = s.sf else { return true }
         // Its agent is in the middle of a turn: closing or archiving it stops that work.
-        if s.a != "shell", s.st == "working" {
+        if askWorking, s.a != "shell", s.st == "working" {
             let alert = NSAlert()
             alert.messageText = "\(action) “\(s.n)”?"
             alert.informativeText = "It is still working. \(action) stops what it does now."

@@ -141,6 +141,24 @@ final class SessionsAPI {
                         }
                         return
                     }
+                    if req.method == "POST", req.path == "/sb/modal", req.headers["x-token"] == self.token {
+                        // For checks: the dialog that is open now (its text and buttons), and with
+                        // "press": <button title>, a press on that button.
+                        guard let w = NSApp.modalWindow, let alert = w.contentView.flatMap({ v -> [NSButton] in
+                            func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                            return all(v).compactMap { $0 as? NSButton }
+                        }) else { self.respond(conn, status: 200, body: ["open": false]); return }
+                        let texts = w.contentView.map { v -> [String] in
+                            func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                            return all(v).compactMap { ($0 as? NSTextField)?.stringValue }.filter { !$0.isEmpty }
+                        } ?? []
+                        let buttons = alert.map { ["title": $0.title, "key": $0.keyEquivalent] }
+                        if let press = req.json["press"] as? String, let b = alert.first(where: { $0.title == press }) {
+                            DispatchQueue.main.async { b.performClick(nil) }
+                        }
+                        self.respond(conn, status: 200, body: ["open": true, "text": texts, "buttons": buttons])
+                        return
+                    }
                     if req.method == "POST", req.path == "/sb/eval", req.headers["x-token"] == self.token {
                         // For checks: run JavaScript in the sidebar or the panel page (or, with "pane":
                         // <terminal id>, the page next to that terminal's session) and return its result.

@@ -1100,7 +1100,7 @@ function pinTile(s, i){
     <span class="pi" style="color:${front ? 'inherit' : `var(${color})`}">${ic(icon, 14, 2.2, st === 'working' && s.o ? 'spin' : '')}</span>
     <span class="pt"><b>${esc(s.n)}</b><small>${small || '&nbsp;'}</small></span>${s.o ? (offArm === s.k
       ? `<span class="poff arm" data-pinoff="${esc(s.k)}" role="button" aria-label="Click again to turn off ${esc(s.n)}" title="Click again to turn it off. Move away or press Esc to keep it running.">${ic('power', 12, 2.2)}Turn off?</span>`
-      : `<span class="poff" data-pinoff="${esc(s.k)}" role="button" aria-label="Turn off ${esc(s.n)}" title="Turn off: it stops and frees its memory. The pin stays; click the pin to start it again. Asks first.">${ic('power', 13, 2.2)}</span>`) : ''}${key && offArm !== s.k ? `<kbd>${key}</kbd>` : ''}</button>`;
+      : `<span class="poff" data-pinoff="${esc(s.k)}" role="button" aria-label="Turn off ${esc(s.n)}" title="Turn off: it stops and frees its memory. The pin stays; click the pin to start it again. A dialog asks first.">${ic('power', 13, 2.2)}</span>`) : ''}${key && offArm !== s.k ? `<kbd>${key}</kbd>` : ''}</button>`;
 }
 // Turn off asks first: the first click arms the button ("Turn off?"), the second click turns it off.
 // Leaving the pin, Esc or 4 seconds puts it back.
@@ -1566,7 +1566,7 @@ document.addEventListener('click', e => {
   if (off){
     e.stopPropagation();
     const k = off.dataset.pinoff;
-    if (offArm === k){ setOffArm(null); op({op:'pin_off', k}); } else setOffArm(k);
+    setOffArm(null); op({op:'pin_off', k});  // Switchboard asks in a dialog first.
     return;
   }
   const ack = t.closest('[data-ack]'); if (ack){ e.stopPropagation(); op({op:'ack', k: ack.dataset.ack}); return; }

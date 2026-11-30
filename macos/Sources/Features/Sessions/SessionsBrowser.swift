@@ -239,7 +239,7 @@ final class SessionBrowser: ObservableObject {
         remember(page)
         let order = shownTabs
         let j = order.firstIndex { $0 === page } ?? 0
-        let hadKeyboard = page.webView.window.map { hasKeyboard(in: $0) } ?? false
+        let hadKeyboard = page.pageView.window.map { hasKeyboard(in: $0) } ?? false
         retire(page)
         tabs.remove(at: i)
         if front === page {
@@ -289,6 +289,8 @@ final class SessionBrowser: ObservableObject {
     private func retire(_ page: DocPage) {
         page.webView.stopLoading()
         page.webView.removeFromSuperview()
+        page.pageView.removeFromSuperview()
+        page.closeEngine()
         page.browser = nil
     }
 
@@ -341,7 +343,7 @@ final class SessionBrowser: ObservableObject {
 
     /// "Open in browser" (⌘⇧O): the page in front opens in your own browser; its tab stays.
     func openFrontInSystemBrowser() {
-        guard let u = front?.webView.url ?? front?.url, u.absoluteString != "about:blank" else { return }
+        guard let u = front?.liveURL ?? front?.url, u.absoluteString != "about:blank" else { return }
         SessionsLinkOpener.openInSystemBrowser(u)
     }
 
@@ -372,7 +374,7 @@ final class SessionBrowser: ObservableObject {
         popWindow = w
         popped = true
         // The pages leave the session window, so the window of their own takes them.
-        for p in tabs { p.webView.removeFromSuperview() }
+        for p in tabs { p.pageView.removeFromSuperview() }
         noteView.removeFromSuperview()
         if SBPaths.quiet { w.orderFront(nil) } else { w.makeKeyAndOrderFront(nil) }
         changed()
@@ -385,7 +387,7 @@ final class SessionBrowser: ObservableObject {
         popWindow = nil
         w?.delegate = nil
         popDelegate = nil
-        for p in tabs where p.webView.window === w { p.webView.removeFromSuperview() }
+        for p in tabs where p.pageView.window === w { p.pageView.removeFromSuperview() }
         if noteView.window === w { noteView.removeFromSuperview() }
         w?.contentView = nil
         w?.orderOut(nil)
@@ -421,7 +423,7 @@ final class SessionBrowser: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let fields = self.addressFields.allObjects.filter { $0.window != nil }
-            let place = self.front?.webView.window
+            let place = self.front?.pageView.window
             let f = fields.first { $0.window === place && $0.window?.isKeyWindow == true }
                 ?? fields.first { $0.window?.isKeyWindow == true } ?? fields.first { $0.window === place } ?? fields.first
             guard let f, let w = f.window, tries < 15 || place != nil || self.front == nil else {
@@ -437,7 +439,7 @@ final class SessionBrowser: ObservableObject {
     /// moment later: try again for half a second (else the keyboard landed nowhere).
     func focusPage(tries: Int = 15) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let web = self.front?.webView else { return }
+            guard let self, let web = self.front?.pageView else { return }
             guard let w = web.window else {
                 if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.focusPage(tries: tries - 1) } }
                 return
@@ -944,9 +946,9 @@ extension SessionsAPI {
         let tabs: [[String: Any]] = b.shownTabs.map { p in
             ["title": p.name, "url": p.url?.absoluteString ?? "", "doc": p.isDoc, "front": p === b.front,
              "note": p.noteAgent, "you": p.noteYou, "note_shown": p.noteShown, "note_own": p.noteFromHelper,
-             "phone": p.phone, "progress": p.progress, "status": p.statusText, "zoom": Double(p.zoom), "page_url": p.webView.url?.absoluteString ?? "",
+             "phone": p.phone, "progress": p.progress, "status": p.statusText, "zoom": Double(p.zoom), "page_url": p.liveURL?.absoluteString ?? "", "engine": p.cef != nil ? "chrome" : "webkit",
              "trouble": p.trouble.map { ["what": $0.what, "cause": $0.cause, "attempt": $0.attempt, "stopped": $0.stopped, "server": $0.server] as [String: Any] } as Any? ?? NSNull(),
-             "loading": p.loading, "loaded": p.webView.url != nil, "favicon": p.favicon != nil]
+             "loading": p.loading, "loaded": p.liveURL != nil, "favicon": p.favicon != nil]
         }
         let web = b.front?.webView
         let keyWindow = b.popWindow?.isKeyWindow == true ? b.popWindow : window
@@ -1347,10 +1349,10 @@ private struct BrowserToolbar: View {
         GeometryReader { g in
             let f = fit(g.size.width)
             HStack(spacing: 6) {
-                icon("chevron.left", "Back") { page.webView.goBack() }.disabled(!page.canGoBack)
-                icon("chevron.right", "Forward") { page.webView.goForward() }.disabled(!page.canGoForward)
+                icon("chevron.left", "Back") { page.goBack() }.disabled(!page.canGoBack)
+                icon("chevron.right", "Forward") { page.goForward() }.disabled(!page.canGoForward)
                 icon(page.loading ? "xmark" : "arrow.clockwise", page.loading ? "Stop loading" : "Reload this page") {
-                    if page.loading { page.webView.stopLoading() } else if page.webView.url == nil { page.loadIfPending() } else { page.webView.reload() }
+                    if page.loading { page.stopLoading() } else { page.reloadPage() }
                 }
                 AddressBox(browser: browser, page: page)
                     .frame(minWidth: g.size.width * 0.45)
@@ -1660,14 +1662,14 @@ final class BrowserPageHolder: NSView {
 
     @MainActor func adoptIfFront() {
         guard let window, browser.popped == (window === browser.popWindow) else { return }
-        guard let web = browser.front?.webView else { adopt(); return }
+        guard let web = browser.front?.pageView else { adopt(); return }
         if window.isKeyWindow || web.superview == nil || web.window == nil || web.superview === self { adopt() }
     }
 
     @MainActor func adopt() {
         guard let window, browser.popped == (window === browser.popWindow) else { return }
         let note = browser.noteView
-        guard let web = browser.front?.webView else {
+        guard let web = browser.front?.pageView else {
             for v in subviews { v.removeFromSuperview() }
             return
         }
@@ -1704,8 +1706,8 @@ final class BrowserPageHolder: NSView {
 
     override func layout() {
         super.layout()
-        if let page = browser.front, page.webView.superview === self {
-            let web = page.webView
+        if let page = browser.front, page.pageView.superview === self {
+            let web = page.pageView
             if page.phone {
                 // An iPhone 16 in the middle; shorter when the place is not 852 points tall.
                 let size = DocPage.phoneSize, pad: CGFloat = 16

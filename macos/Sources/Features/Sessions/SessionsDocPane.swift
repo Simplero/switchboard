@@ -175,6 +175,11 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let web = DocWebView(frame: .zero, configuration: config)
         webView = web
         super.init()
+        // CEF spike: a Chrome page instead of the WKWebView (SWITCHBOARD_BROWSER_ENGINE=chrome).
+        if given == nil, SessionsCEF.enabled, let c = SessionsCEF.Page(url: nil) {
+            cef = c
+            c.owner = self
+        }
         web.owner = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -195,7 +200,44 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// The page that waits for a sign-in (shown again when Phone Link signs in).
     private(set) var waitingFor: URL?
 
+    // MARK: CEF spike
+
+    /// The tab's Chrome page (SWITCHBOARD_BROWSER_ENGINE=chrome), else nil: the WKWebView shows.
+    private(set) var cef: SessionsCEF.Page?
+    /// The view the browser shows for this tab.
+    var pageView: NSView { cef?.view ?? webView }
+    /// The page's address now (the Chrome page's, else WebKit's).
+    var liveURL: URL? { cef != nil ? cef?.url : webView.url }
+
+    func cefChanged(_ p: SessionsCEF.Page) {
+        if title != p.title { title = p.title }
+        if let u = p.url, u != url { urlChanged(u) }
+        canGoBack = p.canGoBack
+        canGoForward = p.canGoForward
+        loading = p.loading
+        progress = p.loading ? 0.5 : 1
+        browser?.changed()
+    }
+
+    func goBack() { if let cef { cef.back() } else { webView.goBack() } }
+    func goForward() { if let cef { cef.forward() } else { webView.goForward() } }
+    func stopLoading() { if let cef { cef.stop() } else { webView.stopLoading() } }
+    func reloadPage() {
+        if let cef { if cef.url == nil { loadIfPending() } else { cef.reload() }; return }
+        if webView.url == nil { loadIfPending() } else { webView.reload() }
+    }
+    /// The tab closes: its Chrome browser closes too.
+    func closeEngine() { cef?.close() }
+
     func load(_ url: URL) {
+        if let cef {
+            generation += 1
+            pendingURL = nil
+            self.url = url
+            openedURL = openedURL ?? url
+            cef.load(url)
+            return
+        }
         // Another page than the one that did not come: the panel goes (and the log says you left it).
         if let t = trouble, t.url != url {
             retry?.cancel()

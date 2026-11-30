@@ -159,6 +159,10 @@ final class SessionsAPI {
                         self.respond(conn, status: 200, body: ["open": true, "text": texts, "buttons": buttons])
                         return
                     }
+                    if req.method == "POST", req.path == "/sb/cef", req.headers["x-token"] == self.token {
+                        MainActor.assumeIsolated { self.cefCheck(conn, req) }
+                        return
+                    }
                     if req.method == "POST", req.path == "/sb/eval", req.headers["x-token"] == self.token {
                         // For checks: run JavaScript in the sidebar or the panel page (or, with "pane":
                         // <terminal id>, the page next to that terminal's session) and return its result.
@@ -308,6 +312,219 @@ final class SessionsAPI {
         var out = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n".utf8)
         out.append(data)
         conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    /// CEF spike: the /sb/cef checks (see SessionsCEF).
+    private func cefCheck(_ conn: NWConnection, _ req: Request) {
+        // CEF spike, for checks: {"id": terminal, "act": "state" | "devtools" (+ "method",
+        // "params") | "eval" (+ "js") | "shot" | "showdevtools" | "closedevtools" | "alert"}.
+        let browser = SessionsAPI.surface(id: req.json["id"] as? String)
+            .flatMap { BaseTerminalController.controller(owning: $0) as? TerminalController }
+            .flatMap { SessionsDocPanes.shared.browser($0.sessionsWorkspace, create: false) }
+        let page = browser?.front
+        let cef = page?.cef
+        func state() -> [String: Any] {
+            var out: [String: Any] = ["enabled": SessionsCEF.enabled, "started": SessionsCEF.started,
+                                      "start_seconds": SessionsCEF.startSeconds, "problem": SessionsCEF.problem ?? "",
+                                      "windows": NSApp.windows.filter { $0.isVisible }.map { $0.title },
+                                      "all_windows": NSApp.windows.count, "browsers": SessionsCEF.browserCount,
+                                      "modal": NSApp.modalWindow != nil]
+            if let cef {
+                out["url"] = cef.url?.absoluteString ?? ""
+                out["title"] = cef.title
+                out["loading"] = cef.loading
+                out["back"] = cef.canGoBack
+                out["forward"] = cef.canGoForward
+                out["bits"] = Int(cef.state)
+                out["crashes"] = cef.crashes
+                out["errors"] = cef.errors
+                out["created_after"] = cef.createdAt.map { $0.timeIntervalSince(cef.made) } ?? -1
+                out["first_load_after"] = cef.firstLoaded.map { $0.timeIntervalSince(cef.made) } ?? -1
+                out["view_frame"] = [cef.view.frame.minX, cef.view.frame.minY, cef.view.frame.width, cef.view.frame.height]
+                out["in_window"] = cef.view.window != nil
+            }
+            return out
+        }
+        let act = req.json["act"] as? String ?? "state"
+        if act == "quit" {
+            // Quit as an update does (no "Quit Switchboard?" question): applicationWillTerminate shuts CEF down.
+            self.respond(conn, status: 200, body: state())
+            RunLoop.main.perform(inModes: [.default]) {
+                SessionsVersion.quittingForUpdate = true
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if act == "alert" {
+            // A modal dialog, as Switchboard's own alerts are (the run loop goes modal).
+            // Not in a main-queue block: a modal loop inside one would hold the main queue (and
+            // this API) until it ends. The run loop runs it, as a click on a button does.
+            RunLoop.main.perform(inModes: [.default]) {
+                let a = NSAlert()
+                a.messageText = "CEF spike modal"
+                a.addButton(withTitle: "OK")
+                a.runModal()
+            }
+            self.respond(conn, status: 200, body: state())
+            return
+        }
+        guard let cef else { self.respond(conn, status: 200, body: state()); return }
+        let win = cef.view.window
+        /// A point of the page (CSS pixels from its top left) in the window, and an event there.
+        func inWindow(_ xy: [Double]) -> NSPoint {
+            cef.view.convert(NSPoint(x: xy[0], y: cef.view.isFlipped ? xy[1] : cef.view.bounds.height - xy[1]), to: nil)
+        }
+        /// The deepest view of the Chrome page that takes the keyboard (Chromium's own view).
+        func pageResponder() -> NSView? {
+            var best: NSView?
+            var stack: [NSView] = [cef.view]
+            while let v = stack.popLast() { if v.acceptsFirstResponder { best = v }; stack += v.subviews }
+            return best
+        }
+        switch act {
+        case "load":
+            // {"url": "..."}: the tab loads it as the address bar does (also chrome:// pages).
+            if let u = (req.json["url"] as? String).flatMap(URL.init(string:)) { page?.load(u) }
+            self.respond(conn, status: 200, body: state())
+        case "crash":
+            // The page's renderer process crashes (Chromium's own debug address, as the address bar loads it).
+            cef.load(URL(string: "chrome://crash")!)
+            self.respond(conn, status: 200, body: state())
+        case "reload", "back", "forward":
+            // The toolbar's buttons (DocPage's own code).
+            if act == "reload" { page?.reloadPage() } else if act == "back" { page?.goBack() } else { page?.goForward() }
+            self.respond(conn, status: 200, body: state())
+        case "events": var body = state(); body["events"] = cef.takeEvents(); self.respond(conn, status: 200, body: body)
+        case "winsize":
+            // {"size": [w, h]}: the session window's size (a test copy starts small).
+            if let wh = req.json["size"] as? [Double], wh.count == 2, let w = win {
+                w.setFrame(NSRect(x: w.frame.minX, y: w.frame.minY, width: wh[0], height: wh[1]), display: true)
+            }
+            self.respond(conn, status: 200, body: state())
+        case "scroll":
+            // {"at": [x, y], "dy": -300}: a scroll wheel event through the window, as the mouse sends it.
+            guard let w = win, let xy = req.json["at"] as? [Double], xy.count == 2,
+                  let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(req.json["dy"] as? Double ?? -300), wheel2: 0, wheel3: 0) else {
+                self.respond(conn, status: 200, body: state()); return
+            }
+            let p = inWindow(xy)
+            cg.location = CGPoint(x: w.frame.minX + p.x, y: (NSScreen.screens.first?.frame.height ?? 0) - (w.frame.minY + p.y))
+            cg.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(w.windowNumber))
+            cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(w.windowNumber))
+            var body = state()
+            if let ev = NSEvent(cgEvent: cg) {
+                let hit = w.contentView?.superview?.hitTest(ev.locationInWindow) ?? w.contentView?.hitTest(ev.locationInWindow)
+                body["hit"] = hit.map { String(describing: type(of: $0)) } ?? ""
+                if req.json["via"] as? String == "view", let r = pageResponder() { r.scrollWheel(with: ev); body["hit"] = "direct " + String(describing: type(of: r)) }
+                else if let hit { hit.scrollWheel(with: ev) } else { w.sendEvent(ev) }
+            }
+            self.respond(conn, status: 200, body: body)
+        case "click", "rightclick":
+            // {"at": [x, y]}: a mouse click (or right click) through the window.
+            guard let w = win, let xy = req.json["at"] as? [Double], xy.count == 2 else { self.respond(conn, status: 200, body: state()); return }
+            let p = inWindow(xy)
+            let right = act == "rightclick"
+            let direct = req.json["via"] as? String == "view"
+            let target = pageResponder()
+            var body = state()
+            // A right click opens Chromium's context menu, which runs its own loop: answer first.
+            self.respond(conn, status: 200, body: body)
+            body = [:]
+            RunLoop.main.perform(inModes: [.default]) {
+                for type in right ? [NSEvent.EventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
+                    guard let ev = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                                      pressure: type == .leftMouseUp || type == .rightMouseUp ? 0 : 1) else { continue }
+                    if direct, let r = target {
+                        switch type {
+                        case .leftMouseDown: r.mouseDown(with: ev)
+                        case .leftMouseUp: r.mouseUp(with: ev)
+                        case .rightMouseDown: r.rightMouseDown(with: ev)
+                        default: r.rightMouseUp(with: ev)
+                        }
+                    } else { w.sendEvent(ev) }
+                }
+            }
+        case "focus":
+            // The page takes the keyboard: Chromium's view becomes first responder, and CEF's SetFocus.
+            if let r = pageResponder() { win?.makeFirstResponder(r) }
+            cef.focus()
+            var body = state()
+            body["first_responder"] = win?.firstResponder.map { String(describing: type(of: $0)) } ?? ""
+            body["key_window"] = win?.isKeyWindow ?? false
+            body["app_active"] = NSApp.isActive
+            body["app_hidden"] = NSApp.isHidden
+            body["window_visible"] = win?.isVisible ?? false
+            body["occlusion_visible"] = win?.occlusionState.contains(.visible) ?? false
+            self.respond(conn, status: 200, body: body)
+        case "escape":
+            // Closes the menu that tracks now (Chromium's context menu), else an esc key at the front of the event queue.
+            var body = state()
+            body["menu"] = SessionsCEF.trackingMenu.map { $0.items.map(\.title).filter { !$0.isEmpty } } ?? []
+            if let m = SessionsCEF.trackingMenu { m.cancelTracking(); self.respond(conn, status: 200, body: body); return }
+            if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: win?.windowNumber ?? 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                         isARepeat: false, keyCode: 53) {
+                NSApp.postEvent(ev, atStart: true)
+            }
+            self.respond(conn, status: 200, body: state())
+        case "type":
+            // {"text": "abc"}: the page takes the keyboard, then key events through the window.
+            guard let w = win, let r = pageResponder() else { self.respond(conn, status: 200, body: state()); return }
+            w.makeFirstResponder(r)
+            var body = state()
+            body["responder"] = String(describing: type(of: r))
+            for ch in (req.json["text"] as? String ?? "") {
+                let s = String(ch)
+                for t in [NSEvent.EventType.keyDown, .keyUp] {
+                    if let ev = NSEvent.keyEvent(with: t, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: w.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s,
+                                                 isARepeat: false, keyCode: 0) {
+                        if req.json["via"] as? String == "view" { t == .keyDown ? r.keyDown(with: ev) : r.keyUp(with: ev) } else { w.sendEvent(ev) }
+                    }
+                }
+            }
+            self.respond(conn, status: 200, body: body)
+        case "windowshot":
+            // The session window as a picture, with the Chrome page drawn in its place (a window
+            // picture leaves GPU-drawn pages blank; DevTools draws the page itself).
+            guard let w = win else { self.respond(conn, status: 200, body: state()); return }
+            let frame = cef.view.convert(cef.view.bounds, to: nil)
+            SessionsAPI.windowPicture(w) { png in
+                cef.devtools("Page.captureScreenshot", ["format": "png"]) { ok, json in
+                    var body = state()
+                    guard let png, let base = NSImage(data: png) else { body["error"] = "no window picture"; self.respond(conn, status: 200, body: body); return }
+                    let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                    let page = (obj?["data"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { NSImage(data: $0) }
+                    let size = w.frame.size
+                    let out = NSImage(size: size)
+                    out.lockFocus()
+                    base.draw(in: NSRect(origin: .zero, size: size))
+                    page?.draw(in: frame)
+                    out.unlockFocus()
+                    if let tiff = out.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let data = rep.representation(using: .png, properties: [:]) {
+                        body["png"] = data.base64EncodedString()
+                    }
+                    body["page_drawn"] = page != nil
+                    self.respond(conn, status: 200, body: body)
+                }
+            }
+        case "showdevtools": cef.showDevTools(); self.respond(conn, status: 200, body: state())
+        case "closedevtools": cef.closeDevTools(); self.respond(conn, status: 200, body: state())
+        case "devtools", "eval", "shot":
+            let method = act == "eval" ? "Runtime.evaluate" : act == "shot" ? "Page.captureScreenshot" : req.json["method"] as? String ?? ""
+            let params: [String: Any]? = act == "eval" ? ["expression": req.json["js"] as? String ?? "", "returnByValue": true, "awaitPromise": true]
+                : act == "shot" ? ["format": "png"] : req.json["params"] as? [String: Any]
+            let t0 = Date()
+            cef.devtools(method, params) { ok, json in
+                var body = state()
+                body["ok"] = ok
+                body["ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+                body["result"] = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) ?? json
+                self.respond(conn, status: 200, body: body)
+            }
+        default: self.respond(conn, status: 200, body: state())
+        }
     }
 
     private func respond(_ conn: NWConnection, status: Int, body: Any) {

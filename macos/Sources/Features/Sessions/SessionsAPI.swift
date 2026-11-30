@@ -710,6 +710,7 @@ final class SessionsAPI {
                         }
                     }
                 case "reloadnow": b.front?.reloadNow()                      // the panel's Reload now
+                case "noteclose": b.noteShown = false                       // the note's ✕
                 case "hide": b.setHidden(true)                              // Hide browser (⌘⇧B)
                 case "show": b.setHidden(false)
                 default: break
@@ -962,7 +963,10 @@ final class SessionsAPI {
                 front.appearance = NSApp.appearance   // Ghostty gives the window its theme's look
             }
             func r(_ w: NSWindow) -> [Int] { [Int(w.frame.minX), Int(w.frame.minY), Int(w.frame.width), Int(w.frame.height)] }
+            let side = SessionsWeb.shared.webView
             return (200, ["front": r(front), "key": front.isKeyWindow, "active": NSApp.isActive, "tabs": (front.tabGroup?.windows ?? [front]).map(r),
+                          "sidebar_web": side.window == nil ? [] : { let f = side.convert(side.bounds, to: nil); return [Int(f.minX), Int(f.minY), Int(f.width), Int(f.height)] }(),
+                          "form_open": SessionsFormState.shared.open,
                           "spares": SBSpares.shared.spares.values.compactMap { $0.controller.window }.map(r)])
         case ("GET", "/sb/spares"):
             // For checks: the spares (Claude started ahead of time, one per login).

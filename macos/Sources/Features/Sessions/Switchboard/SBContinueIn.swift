@@ -135,6 +135,9 @@ enum SBContinue {
             + "Continue the work from where it stopped. First tell me in 3 lines where it stands."
         let started: (ok: Bool, message: String, surface: String?)
         switch (target, machine) {
+        case (_, nil) where e.tmux != nil && SBLocalTmux.available:
+            // It ran in tmux on this Mac: the new session does too.
+            started = await sb.newLocalTmux(target, login: loginDir ?? "~/.claude", focus: focus, cwd: cwd, prompt: prompt, name: e.name)
         case ("claude", nil):
             started = sb.newClaude(loginDir ?? "~/.claude", focus: focus, cwd: cwd, prompt: prompt, name: e.name)
         case ("claude", let m?):

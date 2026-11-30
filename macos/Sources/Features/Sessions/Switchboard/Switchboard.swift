@@ -84,6 +84,9 @@ final class Switchboard {
     /// Names given in the new-session form, by terminal: the session takes the name when the
     /// scan first sees its agent.
     private var pendingNames: [String: (name: String, at: Double)] = [:]
+    /// Terminals that showed a session in tmux during this run of Switchboard. When one of them
+    /// goes away (you closed its tab), its agent ends too, as for a session in its terminal.
+    private var tmuxShown = Set<String>()
     /// Since when each open session needs you (by key): the sidebar lists the longest-waiting first.
     private var needsSince: [String: Double] = [:]
     static let needsStates: Set<String> = ["permission", "question", "review", "heads_up"]
@@ -110,6 +113,8 @@ final class Switchboard {
         let real = !SBPaths.overridden
         // Changes from the last second must not be lost when the app quits.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            // Sessions in tmux keep running: their terminals going away now does not end them.
+            SBLocalTmux.quitting = true
             MainActor.assumeIsolated { _ = Switchboard.shared.saveNow(wait: true) }
         }
         Task.detached(priority: .userInitiated) {
@@ -202,6 +207,11 @@ final class Switchboard {
                 let (ok, msg) = await restoreAfterRestart(skipping: handedOver)
                 UserDefaults.standard.set(false, forKey: "sessions.restoreAfterRestart")
                 if !ok { SessionsStore.shared.showFailure(msg) }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                SessionsStore.closeUntouched(initial)
+            }
+            // Sessions that kept running in tmux while Switchboard did not run: a terminal again.
+            if await reattachTmux() > 0, !(restoring || !handedOver.isEmpty) {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 SessionsStore.closeUntouched(initial)
             }
@@ -815,6 +825,11 @@ final class Switchboard {
                 e.custom_name = true
                 e.rename_seen = a.transcriptTitle   // an older /rename does not undo the name you just gave
             }
+            if let id = a.tmux {
+                // Runs in tmux on this Mac: the id of its tmux session (the agent's own id, once known).
+                e.tmux = id
+                tmuxShown.insert(sf)
+            }
             followRename(&e, a.transcriptTitle)
             if e.custom_name != true {
                 e.cwd = e.cwd ?? cwd
@@ -964,6 +979,12 @@ final class Switchboard {
             if e.machine != nil, e.closing == nil, let sf = e.surface_id,
                let last = SessionsAPI.activeText(sf)?.split(separator: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
                last.contains("Connecting again in 5 s") { continue }
+            // In tmux on this Mac, and you closed its tab: its agent ends too (not when Switchboard quits).
+            if e.tmux != nil, e.machine == nil, e.closing == nil, !SBLocalTmux.quitting, !SessionsVersion.quittingForUpdate,
+               let sf = e.surface_id, tmuxShown.contains(sf), SessionsAPI.surface(id: sf) == nil {
+                stopRemote(e)
+            }
+            if let sf = e.surface_id { tmuxShown.remove(sf) }
             e.open = false
             e.closed_at = now
             e.closed_reason = e.closing ?? "vanished"
@@ -1187,6 +1208,8 @@ final class Switchboard {
             "ml": loginMoves[e.key].map { SBLogins.short($0) as Any } ?? NSNull(),
             "mvr": e.move_to.map { $0 as Any } ?? NSNull(),
             "m": e.machine.map { $0 as Any } ?? NSNull(),
+            // Runs in tmux on this Mac: it keeps running when Switchboard quits.
+            "tx": e.machine == nil && e.tmux != nil,
             "md": (e.isOpen ? SBBackground.modelName(details[e.key]?.model) : nil).map { $0 as Any } ?? NSNull(),
             "wt": worktreeObject(e),
             // Files with uncommitted changes it left in its work tree (nil: not known).
@@ -1240,6 +1263,8 @@ final class Switchboard {
             // The logins in order (SBLogins), with the name each shows.
             "logins": SBLogins.dirs.map { ["d": $0, "lg": SBLogins.short($0)] },
             "folders": usualFolders(8),
+            // tmux is on this Mac: the new-session form offers "Keep running when Switchboard quits".
+            "tmux": SBLocalTmux.available,
             "machines": SBMachines.all.map { m -> [String: Any] in
                 let st = SBMachines.status[m.name]
                 return ["n": m.name, "ok": st.map { $0.ok as Any } ?? NSNull(), "msg": st?.message ?? ""]
@@ -1409,6 +1434,16 @@ final class Switchboard {
             }
             return SBMachines.attachCommand(m, sid: sid, login: e.login_dir ?? "~/.claude", folder: e.cwd ?? "~", mode: "resume")
         }
+        if let start = e.tmux, SBLocalTmux.available {
+            // In tmux on this Mac: attach to its tmux session when it runs (nothing starts again),
+            // else resume the conversation in a new one.
+            let id = SBLocalTmux.running(e, fresh: true) ?? e.session_id ?? start
+            if e.agent == "claude" {
+                return SBMachines.attachCommand(SBLocalTmux.machine, sid: id, login: e.login_dir ?? "~/.claude", folder: e.cwd ?? "~", mode: "resume")
+            }
+            guard Self.otherAgents[e.agent ?? ""] != nil else { return nil }
+            return SBMachines.attachCommand(SBLocalTmux.machine, sid: id, login: "-", folder: e.cwd ?? "~", mode: "resume", agent: e.agent ?? "")
+        }
         if let sid = e.session_id, !sid.isEmpty {
             // A test copy runs stand-ins for the other agents (SWITCHBOARD_AGENT_BIN).
             let bin = ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_BIN"].map { $0 + "/" } ?? ""
@@ -1508,6 +1543,13 @@ final class Switchboard {
             return (r.ok, r.message)
         case "new":
             // From the sidebar's new-session form: a first message, files and a name, all optional.
+            // "tmux": on this Mac, in tmux, so it keeps running when Switchboard quits.
+            if msg["tmux"] as? Bool == true, (msg["machine"] as? String ?? "").isEmpty {
+                let r = await newLocalTmux(msg["agent"] as? String ?? "claude", login: msg["login"] as? String ?? "~/.claude",
+                                           focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String, prompt: msg["prompt"] as? String,
+                                           name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
+                return (r.ok, r.message)
+            }
             if let kind = msg["agent"] as? String, kind != "claude" {
                 if let m = msg["machine"] as? String, !m.isEmpty {
                     let r = await newRemoteAgent(kind, on: m, focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
@@ -1590,7 +1632,7 @@ final class Switchboard {
             return (false, "“\(e.name ?? "This session")” still runs outside Switchboard (\(elsewhereName(e))). Click its row in the sidebar to move it here.", nil)
         }
         // Its login is almost out or signed out: it starts with the login that has room (see switchOffFullLogins).
-        if e.agent == "claude", e.backend != "claude-app", !switching.contains(k),
+        if e.agent == "claude", e.backend != "claude-app", !switching.contains(k), SBLocalTmux.running(e) == nil,
            leaves(SBLogins.norm(e.login_dir), remote: e.machine != nil), let to = loginWithRoom {
             SessionSwitchLog.line("“\(e.name ?? k)” starts on \(SBLogins.short(to)): \(leaveReason(SBLogins.norm(e.login_dir)))")
             update(k) { $0.login_dir = to }
@@ -1600,6 +1642,8 @@ final class Switchboard {
             if let m = e.machine, SBMachines.named(m) == nil { return (false, "“\(e.name ?? "This session")” ran on \(m), which is no longer in \(SBPaths.tilde(SBMachines.path)).", nil) }
             return (false, "No way to resume this session.", nil)
         }
+        // Ran in tmux, and this Mac has no tmux now: it resumes in its terminal.
+        if e.tmux != nil, !SBLocalTmux.available { update(k) { $0.tmux = nil } }
         // A session on another machine: the terminal here only runs ssh (its folder is there).
         let here = e.machine == nil ? e.cwd : "~"
         // The same SWITCHBOARD_SESSION as before: simplero-slot gives it its own slot back.
@@ -1701,6 +1745,12 @@ final class Switchboard {
     /// A session on another machine keeps running there without a terminal here (tmux):
     /// closing, parking or archiving it also ends its Claude there.
     private func stopRemote(_ e: SBEntry) {
+        if e.machine == nil, let start = e.tmux {
+            // In tmux on this Mac: end it there (its tmux session, under either id).
+            let ids = Set([start, e.session_id].compactMap { $0 })
+            Task.detached { for id in ids { await SBMachines.stop(SBLocalTmux.machine, sid: id) } }
+            return
+        }
         guard let name = e.machine, let m = SBMachines.named(name), let sid = e.session_id else { return }
         remoteRunning[name]?.remove(sid)
         Task.detached { await SBMachines.stop(m, sid: sid) }
@@ -2868,6 +2918,69 @@ final class Switchboard {
                 if SBMachines.alias(host: m.host, sid) != nil { publish(); return }
             }
         }
+    }
+
+    /// A new session on this Mac that runs in tmux (SBLocalTmux), so it keeps running when
+    /// Switchboard quits. Claude (with its login), Codex, Grok or Antigravity, started by the same
+    /// helper as on another machine; this Mac's terminal attaches to it with no ssh.
+    func newLocalTmux(_ kind: String, login loginDir: String, focus: Bool = true, cwd: String? = nil, prompt: String? = nil,
+                      name: String? = nil, files: [String] = []) async -> (ok: Bool, message: String, surface: String?) {
+        guard kind == "claude" || Self.otherAgents[kind] != nil else { return (false, "Switchboard cannot start “\(kind)”.", nil) }
+        guard SBLocalTmux.available else { return (false, "This Mac has no tmux. Install it with Homebrew (brew install tmux).", nil) }
+        let folder = SBPaths.expand(cwd ?? Self.defaultFolder)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDir), isDir.boolValue else {
+            return (false, "The folder \(cwd ?? folder) does not exist.", nil)
+        }
+        let st = await SBMachines.prepare(SBLocalTmux.machine)
+        guard st.ok else { return (false, st.message, nil) }
+        let sid = UUID().uuidString.lowercased()
+        // The first message goes to the helper in a file (it deletes it once the agent has it).
+        let text = Self.firstMessage(prompt, files: files)
+        var first: String?
+        if !text.isEmpty {
+            let path = SBPaths.home + "/.cache/switchboard/first-\(sid).txt"
+            try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            guard SBFiles.writeAtomic(Data((text.hasPrefix("-") ? " " + text : text).utf8), path) else {
+                return (false, "Could not save the first message.", nil)
+            }
+            first = path
+        }
+        let label = Self.sessionLabel(name)
+        let renameTo = kind == "claude" ? label : remoteAgentName(label, folder: folder, sid: sid)
+        let command = SBMachines.attachCommand(SBLocalTmux.machine, sid: sid, login: kind == "claude" ? loginDir : "-", folder: folder,
+                                               mode: "new", first: first, name: renameTo, agent: kind)
+        guard let sf = openAgentTerminal(cwd: folder, command: command, loginDir: nil, focus: focus) else {
+            return (false, "Switchboard could not open a terminal.", nil)
+        }
+        if let label { pendingNames[sf] = (label, now) }
+        if focus { SessionsAPI.focusTerminal(sf) }
+        return (true, "Started \(kind == "claude" ? "Claude" : Self.otherAgents[kind]?.name ?? kind) in tmux.", sf)
+    }
+
+    /// After a start: the sessions on this Mac that kept running in tmux while Switchboard did not
+    /// run get a terminal again, attached to the same agent (nothing starts again). How many.
+    @discardableResult
+    func reattachTmux() async -> Int {
+        guard SBLocalTmux.available, reg.sessions.values.contains(where: { $0.tmux != nil && $0.machine == nil }) else { return 0 }
+        _ = await SBMachines.prepare(SBLocalTmux.machine)
+        var n = 0
+        let waiting = reg.sessions.values.filter { !$0.isOpen && $0.agent != "shell" && SBLocalTmux.running($0, fresh: true) != nil }
+        for e in waiting.sorted(by: { ($0.last_activity ?? 0) > ($1.last_activity ?? 0) }) {
+            guard let x = reg.sessions[e.key], !x.isOpen, now - (x.opening_at ?? 0) >= 25 else { continue }   // opening already
+            if let sf = x.surface_id, let view = SessionsAPI.surface(id: sf), !view.needsConfirmQuit,
+               !reg.sessions.values.contains(where: { $0.isOpen && $0.surface_id == sf && $0.agent != "shell" }),
+               let cmd = resumeCommand(x), SessionsAPI.sendInput(sf, text: cmd, enter: true) {
+                // After a crash the app restores its terminal (same id, a new shell): it attaches there, in its place.
+                update(e.key) { $0.opening_at = now; $0.open = false; $0.parked = false; $0.archived = false }
+                n += 1
+            } else if openEntry(e.key, focus: false).ok {
+                n += 1
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        if n > 0 { SessionSwitchLog.did("\(n) session\(n == 1 ? "" : "s") that kept running in tmux got \(n == 1 ? "its terminal" : "their terminals") again") }
+        return n
     }
 
     /// The name you typed for a new session: one line, at most 80 characters.

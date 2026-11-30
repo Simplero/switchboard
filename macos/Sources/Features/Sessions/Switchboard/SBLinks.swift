@@ -383,7 +383,10 @@ enum SBLinks {
             guard sqlite3_open_v2(tmp, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { sqlite3_close(db); continue }
             defer { sqlite3_close(db) }
             var st: OpaquePointer?
-            let q = "SELECT url, title FROM urls WHERE (url LIKE '%.test%' OR url LIKE '%.internal%') AND title != '' ORDER BY last_visit_time DESC LIMIT 20000"
+            // Dev TLDs are [a-z0-9-] only (SBDevHosts), so they are safe in the query.
+            let tlds = SBDevHosts.tlds
+            let likes = tlds.map { "url LIKE '%.\($0)%'" }.joined(separator: " OR ")
+            let q = "SELECT url, title FROM urls WHERE (\(likes)) AND title != '' ORDER BY last_visit_time DESC LIMIT 20000"
             guard sqlite3_prepare_v2(db, q, -1, &st, nil) == SQLITE_OK else { continue }
             defer { sqlite3_finalize(st) }
             while sqlite3_step(st) == SQLITE_ROW {
@@ -392,8 +395,8 @@ enum SBLinks {
                 // Chrome shows the address when a page has no title (or did not load), and a
                 // page that sent you to the login says nothing about the page you wanted.
                 let lower = title.lowercased()
-                guard !title.isEmpty, !lower.hasPrefix("http"), !lower.hasSuffix(".test"), !lower.contains(".test/"),
-                      !lower.contains(".test:"), !lower.hasSuffix(".internal"),
+                guard !title.isEmpty, !lower.hasPrefix("http"),
+                      !tlds.contains(where: { lower.hasSuffix(".\($0)") || lower.contains(".\($0)/") || lower.contains(".\($0):") }),
                       !["log in", "login", "sign in", "sign in to simplero"].contains(lower) else { continue }
                 for k in keys(url) where out[k] == nil { out[k] = title }
             }

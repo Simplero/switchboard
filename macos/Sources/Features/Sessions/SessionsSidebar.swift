@@ -516,6 +516,7 @@ struct SessionsSidebarContainer<Content: View>: View {
     @State private var dragStart: Double?
     @State private var paneDragStart: Double?
     @ObservedObject private var panes = SessionsDocPanes.shared
+    @ObservedObject private var form = SessionsFormState.shared
     let surfaceIDs: [String]
     /// Off for the quick terminal: the sidebar and panel belong to the session window.
     let enabled: Bool
@@ -533,13 +534,19 @@ struct SessionsSidebarContainer<Content: View>: View {
 
     private var withSidebar: some View {
         GeometryReader { geo in layout(total: geo.size.width) }
-            // Bigger (⌘\): the browser covers the terminal column; the terminal keeps its size underneath.
+            // Bigger (⌘\): a width at the right edge of the window, drawn over whatever is to its
+            // left (the terminal, the sidebar too): the window width less the rail, at most
+            // SessionBrowser.bigWidth. Nothing under it moves or resizes; it is only covered
+            // (Calvin, 2026-11-29: "it just has a width and it just covers up whatever it needs to
+            // cover up in order to be that wide").
             .overlay {
                 if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue, let b = shownBrowser, b.big {
                     GeometryReader { geo in
+                        let rail = SessionBrowser.railWidth + 1
+                        let page = max(0, min(geo.size.width - rail, SessionBrowser.bigWidth))
                         HStack(spacing: 0) {
-                            Color.clear.frame(width: leftWidth).allowsHitTesting(false)
-                            BigBrowserView(browser: b).frame(width: max(0, geo.size.width - leftWidth))
+                            Color.clear.allowsHitTesting(false)
+                            BigBrowserView(browser: b).frame(width: page + rail)
                         }
                     }
                 }
@@ -572,16 +579,22 @@ struct SessionsSidebarContainer<Content: View>: View {
         HStack(spacing: 0) {
             if visible {
                 ZStack(alignment: .topTrailing) {
+                    // The New session form open: the page is wider than its column, over the
+                    // window (outside its column it is clear, so the window shows through).
                     SessionsWebSidebar()
+                        .frame(width: form.open ? max(CGFloat(width), min(SessionsFormState.width, total - 32)) : CGFloat(width), alignment: .leading)
+                        .frame(width: width, alignment: .leading)
                     Button { visible = false } label: {
                         Image(systemName: "sidebar.left").font(.system(size: 12)).foregroundStyle(.secondary)
                             .padding(8)
                     }
                     .buttonStyle(.plain)
                     .help("Hide the sessions sidebar")
+                    .opacity(form.open ? 0 : 1)
                 }
                     .frame(width: width)
                     .background(Color(nsColor: .windowBackgroundColor))
+                    .zIndex(form.open ? 10 : 0)   // over the terminal while the form is open
                 ResizeHandle { dx in
                     if dragStart == nil { dragStart = width }
                     width = min(1000, max(300, (dragStart ?? width) + dx))

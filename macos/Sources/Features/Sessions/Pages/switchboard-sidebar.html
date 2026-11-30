@@ -64,6 +64,14 @@ button{font:inherit;color:inherit;cursor:default}
 
 /* new-session form: drops down under the + buttons, over the list (nothing below moves) */
 #scrim{position:absolute;left:0;right:0;bottom:0;z-index:20;background:rgba(20,20,26,.08)}
+/* The New session form open: the app draws this page wider than its column, over the window.
+   The sidebar keeps its width; outside it the page is clear (the window shows through); the
+   form takes the room it needs, and a click anywhere outside it still closes it. */
+html.wideform,html.wideform body{background:transparent}
+html.wideform #app{width:var(--sbw,430px);background:var(--bg)}
+html.wideform #scrim{right:auto;width:100vw;background:transparent}
+html.wideform #newform{right:auto;width:min(700px,calc(100vw - 26px))}
+html.wideform #newform textarea{min-height:132px}
 #newform{position:absolute;left:10px;right:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
   box-shadow:0 12px 32px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.08);padding:12px;display:flex;flex-direction:column;gap:8px}
 #newform .hd{display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px}
@@ -276,6 +284,9 @@ body.dragging-rows,body.dragging-rows *{cursor:grabbing!important}
 /* Runs on another machine (a Linux box): its name, with a server icon, after the login. */
 .item .meta .mach{color:var(--ink2);font-weight:600}
 .item.sel .meta .mach{color:inherit}
+/* Runs in tmux on this Mac: it keeps running when Switchboard quits. */
+.item .meta .tmx{color:var(--ink2);font-weight:600}
+.item.sel .meta .tmx{color:inherit}
 /* The folder and the branch: when the line is too narrow, the branch gets shorter (a long folder too). */
 .item .meta>span{flex:none}
 .item .meta .dir{max-width:62%;overflow:hidden;text-overflow:ellipsis}
@@ -359,6 +370,7 @@ svg{flex-shrink:0}
     <div class="pick"><span class="lbl">Folder</span><button id="dirbtn" class="dirbtn" data-nf="folder" title="The folder this session starts in. Click to pick another one. The next session starts in ~/Simplero again."></button></div>
     <div class="pick"><span class="lbl">Agent</span><span class="logins" id="nfagents"></span></div>
     <div class="pick" id="nfloginrow"><span class="lbl">Login</span><span class="logins" id="nflogins"></span></div>
+    <div class="pick" id="nftmuxrow" hidden><span class="lbl">Keep</span><span class="logins" id="nftmux"></span></div>
     <div class="sub" id="nfsub"></div>
     <textarea id="nfmsg" rows="4" placeholder="First message (optional)" spellcheck="true"></textarea>
     <div class="files" id="nffiles"></div>
@@ -933,7 +945,7 @@ function itemHTML(s, ci){
         ${ageHTML(s, ci)}
       </span>
       <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>
-      <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
+      <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${s.tx ? `<span class="tmx" title="Runs in tmux on this Mac: it keeps running when Switchboard quits, and comes back when Switchboard starts.">· ${ic('term',10,2.2)} tmux</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
     </span></div>`;
 }
 
@@ -1321,7 +1333,9 @@ const BASE_LOGINS = [['~/.claude','simplero.com'],['~/.claude-ccl','corre.li'],[
 const loginList = () => data?.logins?.length ? data.logins.map(l => [l.d, l.lg]) : BASE_LOGINS;
 let LOGINS = BASE_LOGINS.map(l => l[0]);
 // The login is remembered: you often use up one subscription before the next.
-const nf = {open: false, agent: 'claude', login: null, machine: '', files: [], sent: null};
+const nf = {open: false, agent: 'claude', login: null, machine: '', tmux: false, files: [], sent: null};
+// On this Mac, in tmux: it keeps running when Switchboard quits. Off at first; remembered.
+const nfTmux = () => !nf.machine && nf.tmux && !!(data && data.tmux);
 // Claude, or another agent on this Mac, started like your shell aliases (cdx, gg): no approval prompts.
 const NEW_AGENTS = [['claude','Claude'],['codex','Codex'],['grok','Grok'],['agy','Antigravity']];
 const agentName = a => (NEW_AGENTS.find(x => x[0] === a) || NEW_AGENTS[0])[1];
@@ -1330,7 +1344,8 @@ const lastAgent = () => { const a = store.get('newAgent', 'claude'); return NEW_
 const nfMachine = () => nf.machine;
 // Claude starts now (a spare), while you write. The other agents start when you press Enter.
 // On another machine: look whether it answers.
-const nfWarm = () => bridge('newWarm', nf.agent === 'claude' ? {login: nf.login, machine: nf.machine} : {login: null, open: true, machine: nf.machine});
+// In tmux: no spare (Claude starts in tmux when you press Enter).
+const nfWarm = () => bridge('newWarm', nf.agent === 'claude' && !nfTmux() ? {login: nf.login, machine: nf.machine} : {login: null, open: true, machine: nf.machine});
 // Where Claude runs: this Mac (empty), or another machine. Remembered, like the login.
 const machineList = () => (data && data.machines) || [];
 const lastMachine = () => { const m = store.get('newMachine', ''); return machineList().some(x => x.n === m) ? m : ''; };
@@ -1359,8 +1374,15 @@ function nfStatus(){
   const who = agentName(nf.agent);
   $('#nfmachines').innerHTML = [['', 'This Mac', 'laptop'], ...ms.map(x => [x.n, x.n, 'server'])].map(([v, n, icon]) =>
     `<button class="newbtn" data-nf="machine" data-machine="${esc(v)}" aria-pressed="${nf.machine === v}" title="${v ? `${esc(who)} runs on ${esc(n)}, next to its files. You see and type in it here.` : `${esc(who)} runs on this Mac.`}">${ic(icon, 11, 2.2)}${esc(n)}${nf.machine === v ? ' ' + ic('check', 10, 2.8) : ''}</button>`).join('');
+  $('#nftmuxrow').hidden = !!nf.machine;
+  const hasTmux = !!(data && data.tmux);
+  $('#nftmux').innerHTML = `<button class="newbtn" data-nf="tmux" aria-pressed="${nfTmux()}" ${hasTmux ? '' : 'disabled'} title="${hasTmux
+    ? `${esc(who)} runs in tmux on this Mac. When Switchboard quits or crashes, it keeps running, and Switchboard shows it again when it starts. Close and Archive still end it.`
+    : 'This Mac has no tmux. Install it with Homebrew (brew install tmux), then this works.'}">${ic('term', 11, 2.2)}Keep running when Switchboard quits (tmux)${nfTmux() ? ' ' + ic('check', 10, 2.8) : ''}</button>`;
   let rd;
-  if (nf.machine){
+  if (nfTmux()){
+    rd = `<span class="rd">${ic('term', 11, 2.4)} ${esc(who)} starts in tmux when you press Enter</span>`;
+  } else if (nf.machine){
     const m = ms.find(x => x.n === nf.machine) || {};
     rd = m.ok === true ? `<span class="rd on">${ic('server', 11, 2.4)} Runs on ${esc(nf.machine)}</span><span>· ${esc(who)} starts there when you press Enter</span>`
       : m.ok === false ? `<span class="rd bad">${ic('warn', 11, 2.4)} ${esc(m.msg || nf.machine + ' does not answer.')}</span>`
@@ -1387,9 +1409,11 @@ function nfGrow(){ nfMsg.style.height = 'auto'; nfMsg.style.height = Math.min(nf
 function openNew(login){
   const was = nf.open;
   nf.open = true; nf.login = login || (was ? nf.login : '') || lastLogin();
-  if (!was){ nf.machine = lastMachine(); nf.agent = login ? 'claude' : lastAgent(); }
+  if (!was){ nf.machine = lastMachine(); nf.agent = login ? 'claude' : lastAgent(); nf.tmux = store.get('newTmux', false) === true; }
   login = nf.login;
   const r = $('#newbtns').getBoundingClientRect();
+  // The app draws the page wider while the form is open: the sidebar keeps the width it has now.
+  if (!was){ document.documentElement.style.setProperty('--sbw', innerWidth + 'px'); document.documentElement.classList.add('wideform'); }
   $('#newform').style.top = (r.bottom + 6) + 'px';
   $('#scrim').style.top = (r.bottom + 2) + 'px';
   $('#newform').hidden = false; $('#scrim').hidden = false;
@@ -1401,6 +1425,7 @@ function openNew(login){
 function closeNew(giveBack){
   if (!nf.open) return;
   nf.open = false;
+  document.documentElement.classList.remove('wideform');
   $('#newform').hidden = true; $('#scrim').hidden = true;
   $('#newform').classList.remove('drop');
   bridge('newWarm', {login: null});
@@ -1410,7 +1435,7 @@ function closeNew(giveBack){
 function submitNew(){
   if (!nf.open) return;
   nf.sent = {text: nfMsg.value, name: nfName.value, files: nf.files.slice()};
-  op({op:'new', agent: nf.agent, login: nf.login, machine: nfMachine() || null, cwd: newCwd, prompt: nfMsg.value, name: nfName.value.trim(), files: nf.files.slice()});
+  op({op:'new', agent: nf.agent, login: nf.login, machine: nfMachine() || null, tmux: nfTmux(), cwd: newCwd, prompt: nfMsg.value, name: nfName.value.trim(), files: nf.files.slice()});
   store.set('newLogin', nf.login);
   store.set('newMachine', nf.machine);
   store.set('newAgent', nf.agent);
@@ -1570,6 +1595,11 @@ document.addEventListener('click', e => {
       nf.machine = nfb.dataset.machine; store.set('newMachine', nf.machine);
       if (!nf.machine) bridge('newFolder', {cwd: newCwd});
       nfWarm();
+      nfStatus(); render(); nfMsg.focus();
+    }
+    else if (nfb.dataset.nf === 'tmux'){
+      nf.tmux = !nf.tmux; store.set('newTmux', nf.tmux);
+      nfWarm();   // in tmux there is no spare
       nfStatus(); render(); nfMsg.focus();
     }
     else if (nfb.dataset.nf === 'rm'){ nf.files = nf.files.filter(f => f !== nfb.dataset.path); nfFiles(); $('#nfmsg').focus(); }

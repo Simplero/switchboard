@@ -256,6 +256,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             let machine = (body["machine"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             SBSpares.shared.want(machine == nil ? body["login"] as? String : nil)
             SessionsWebView.newFormOpen = (body["login"] as? String) != nil || body["open"] as? Bool == true
+            if SessionsFormState.shared.open != SessionsWebView.newFormOpen { SessionsFormState.shared.open = SessionsWebView.newFormOpen }
             if let m = SBMachines.named(machine) {
                 Task { @MainActor in _ = await SBMachines.prepare(m, force: true); Switchboard.shared.publish() }
             }
@@ -790,6 +791,17 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     }
 }
 
+/// The New session form is open: the sidebar's page is drawn wider than its column, over the
+/// window, so the form has the room it needs (Calvin, 2026-11-29: "the new session modal doesn't
+/// have to be confined to the left part of the app").
+@MainActor
+final class SessionsFormState: ObservableObject {
+    static let shared = SessionsFormState()
+    @Published var open = false
+    /// The form's width over the window (the page lays the form out at this width, less 26).
+    static let width: CGFloat = 720
+}
+
 /// The pages' web view. Files dropped on it: the page only learns their names, so their paths
 /// go to the sidebar page from here (the new-session form attaches them).
 final class SessionsWebView: WKWebView {
@@ -991,7 +1003,14 @@ enum SessionsLinkHelper {
     port=$(sed -n 's/.*"port"[^0-9]*\([0-9][0-9]*\).*/\1/p' "$info" 2>/dev/null)
     token=$(sed -n 's/.*"token"[^"]*"\([^"]*\)".*/\1/p' "$info" 2>/dev/null)
     pid=$$; tty=""
-    while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    # In tmux (a session that keeps running when Switchboard quits): the terminal that shows it.
+    if [ -n "${TMUX:-}" ]; then
+      for tm in "$(command -v tmux 2>/dev/null)" /opt/homebrew/bin/tmux /usr/local/bin/tmux; do
+        [ -n "$tm" ] && [ -x "$tm" ] || continue
+        tty=$("$tm" -S "${TMUX%%,*}" display-message -p -t "${TMUX_PANE:-}" '#{client_tty}' 2>/dev/null); tty="${tty#/dev/}"; break
+      done
+    fi
+    while [ -z "$tty" ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
       t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
       case "$t" in ""|"?"|"??") pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') ;; *) tty="$t"; break ;; esac
     done
@@ -1007,11 +1026,11 @@ enum SessionsLinkHelper {
     case "$1" in -h|--help) sed -n '5,6p' "$0" | sed 's/^# //'; exit 0 ;; esac
     """# + "\n" + prelude + "\n" + #"""
     json() { printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,""); if (NR>1) printf "\\n"; print}'; }
-    # Says so when the link goes to your own browser: the session's browser takes .test, .internal and Doc links.
+    # Says so when the link goes to your own browser: the session's browser takes dev pages (.test, .internal, a machine's TLD such as .om01) and Doc links.
     send() {
       [ -n "$port" ] || return 1
       out=$(curl -sf -m 3 -H "x-token: $token" -H "Content-Type: application/json" -d "$1" "http://127.0.0.1:$port/sb/openlink") || return 1
-      case "$out" in *'"route":"browser"'*) echo "switchboard-open: $2 opens in your own browser (the session's browser takes only .test, .internal and Doc links)" ;; esac
+      case "$out" in *'"route":"browser"'*) echo "switchboard-open: $2 opens in your own browser (the session's browser takes only dev pages, such as .test, .internal and .om01, and Doc links)" ;; esac
     }
     note=""; hasnote=0; take=0
     for a in "$@"; do
@@ -1069,11 +1088,12 @@ enum SessionsLinkOpener {
     /// session's browser), and opens no other app.
     static var lastOpened: [String] = []
 
-    /// A page on a test server (*.test, *.internal, localhost), as Link Router sends to Chrome.
+    /// A page on a test server (*.test, *.internal, a machine's TLD such as *.om01, localhost),
+    /// as Link Router sends to Chrome.
     static func isTestServer(_ url: URL) -> Bool {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
         let host = (url.host ?? "").lowercased()
-        return host.hasSuffix(".test") || host.hasSuffix(".internal")
+        return SBDevHosts.isDevHost(host)
             || ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"].contains(host)
     }
 

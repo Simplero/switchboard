@@ -25,6 +25,8 @@ enum SBBackground {
         var inClaudeApp = false
         /// Runs on another machine (SBMachines): this is the ssh that shows it here.
         var machine: String? = nil
+        /// Runs in tmux on this Mac (SBLocalTmux): the id of the tmux session (sb-<id>) the terminal shows.
+        var tmux: String? = nil
         /// The model of its last answer and the folder it last worked in (from its transcript).
         var model: String? = nil
         var lastCwd: String? = nil
@@ -39,6 +41,17 @@ enum SBBackground {
         var devToTTY: [UInt32: String] = [:]
         for t in ttys { if let d = SBProcesses.deviceOf(ttyPath: t) { devToTTY[d] = t } }
         guard !devToTTY.isEmpty else { return [] }
+        // A session in tmux on this Mac: the terminal runs tmux's client, the agent runs on the
+        // pane's terminal. That pane counts as the terminal that shows it.
+        var paneDevs: [UInt32: String] = [:]
+        let snap = SBLocalTmux.snapshot()
+        for (client, id) in snap.clients {
+            guard let cd = SBProcesses.deviceOf(ttyPath: client), let tty = devToTTY[cd],
+                  let pane = snap.panes[id], let pd = SBProcesses.deviceOf(ttyPath: pane), devToTTY[pd] == nil else { continue }
+            devToTTY[pd] = tty
+            paneDevs[pd] = id
+        }
+        var inTmux: [String: String] = [:]
         var best: [String: (pid: pid_t, kind: String, args: [String], env: [String: String])] = [:]
         var remote: [String: (pid: pid_t, a: SBMachines.Attached)] = [:]
         for pid in SBProcesses.allPIDs() {
@@ -53,6 +66,7 @@ enum SBBackground {
             guard let kind = SBProcesses.agentKind(args) else { continue }
             if let cur = best[tty], cur.pid < pid { continue }
             best[tty] = (pid, kind, args, env)
+            inTmux[tty] = paneDevs[dev]
         }
         let now = Date().timeIntervalSince1970
         lock.lock()
@@ -80,7 +94,7 @@ enum SBBackground {
             let more: (model: String?, cwd: String?) = p.kind == "claude" ? transcriptDetails(sid) : (nil, nil)
             out.append(Agent(pid: pid, kind: p.kind, tty: tty, loginDir: loginDir, sid: sid, cwd: slow?.cwd,
                              branch: slow?.branch, transcriptTitle: t.title, transcriptMtime: t.mtime,
-                             model: more.model, lastCwd: more.cwd))
+                             tmux: inTmux[tty], model: more.model, lastCwd: more.cwd))
         }
         let machines = SBMachines.all
         for (tty, r) in remote where best[tty] == nil {
@@ -110,7 +124,8 @@ enum SBBackground {
     /// terminal (the oldest), only those with a conversation id. Processes without a terminal
     /// (`claude -p`) are not sessions and are skipped; the Claude app's are in SBClaudeApp.
     static func agentsElsewhere(notOn ttys: [String]) -> [Agent] {
-        let ours = Set(ttys.compactMap { SBProcesses.deviceOf(ttyPath: $0) })
+        // The agents in Switchboard's tmux on this Mac are its own sessions (shown or not).
+        let ours = Set(ttys.compactMap { SBProcesses.deviceOf(ttyPath: $0) }).union(SBLocalTmux.paneDevices())
         var best: [UInt32: (pid: pid_t, kind: String, args: [String], env: [String: String])] = [:]
         for pid in SBProcesses.allPIDs() {
             guard let dev = SBProcesses.ttyDevice(pid), !ours.contains(dev),
@@ -290,6 +305,8 @@ enum SBBackground {
     /// A process of this agent kind running this conversation, on a terminal that is not one
     /// of `notOn` (tty devices). `hint` (the pid last seen) is checked first.
     static func findAgent(kind: String, sid: String, notOn: Set<UInt32>, hint: Int?) -> Int? {
+        // An agent in Switchboard's tmux on this Mac is not elsewhere: attaching shows it.
+        let notOn = notOn.union(SBLocalTmux.paneDevices())
         func matches(_ pid: pid_t) -> Bool {
             if let dev = SBProcesses.ttyDevice(pid), notOn.contains(dev) { return false }
             guard let (args, env) = SBProcesses.argsAndEnv(pid), SBProcesses.agentKind(args) == kind else { return false }

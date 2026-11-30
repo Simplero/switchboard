@@ -31,7 +31,10 @@ enum SBMachines {
         /// false: no server for the phone there (SBServe). Its port, when not 4480.
         var serve: Bool? = nil
         var serve_port: Int? = nil
+        /// This Mac itself (SBLocalTmux): the helper runs here, with no ssh.
+        var local: Bool? = nil
         var host: String { ssh ?? name }
+        var isLocal: Bool { local == true }
     }
 
     static var path: String { SBPaths.data + "/machines.json" }
@@ -67,8 +70,16 @@ enum SBMachines {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-                p.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlPath=none", m.host, "--", remote]
+                if m.isLocal {
+                    // This Mac: the same command in bash, in the home folder (as ssh starts it there).
+                    p.executableURL = URL(fileURLWithPath: "/bin/bash")
+                    p.arguments = ["-c", remote]
+                    p.currentDirectoryURL = URL(fileURLWithPath: SBPaths.home)
+                    p.environment = SBLocalTmux.environment
+                } else {
+                    p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+                    p.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlPath=none", m.host, "--", remote]
+                }
                 let out = Pipe(), inp = Pipe()
                 p.standardOutput = out
                 p.standardError = out
@@ -108,13 +119,15 @@ enum SBMachines {
         let home = r.out.split(separator: "\n").last(where: { $0.hasPrefix("HOME=") }).map { String($0.dropFirst(5)) }
         var s: Status
         if r.status == 0, r.out.contains("NO-TMUX") {
-            s = Status(ok: false, message: "\(m.name) has no tmux. Install it there (sudo pacman -S tmux).", at: Date().timeIntervalSince1970, home: home)
+            let how = m.isLocal ? "This Mac has no tmux. Install it with Homebrew (brew install tmux)." : "\(m.name) has no tmux. Install it there (sudo pacman -S tmux)."
+            s = Status(ok: false, message: how, at: Date().timeIntervalSince1970, home: home)
         } else if r.status == 0, home != nil {
             s = Status(ok: true, message: "", at: Date().timeIntervalSince1970, home: home)
             installed.insert(m.name)
         } else {
             let why = r.out.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last.map(String.init) ?? "no answer"
-            s = Status(ok: false, message: "\(m.name) does not answer over ssh (\(why)).", at: Date().timeIntervalSince1970, home: nil)
+            s = Status(ok: false, message: m.isLocal ? "Switchboard could not put its tmux helper on this Mac (\(why))." : "\(m.name) does not answer over ssh (\(why)).",
+                       at: Date().timeIntervalSince1970, home: nil)
         }
         status[m.name] = s
         return s
@@ -363,8 +376,17 @@ echo "WT=$wt"; echo "BRANCH=$b"
         // SB_AGENT: Codex, Grok or Antigravity instead of Claude.
         let named = name.map { "SB_NAME=\(shq($0)) " } ?? ""
         let kind = agent == "claude" ? "" : "SB_AGENT=\(shq(agent)) "
-        var remote = envPrefix(m) + named + kind + ".local/bin/switchboard-remote attach \(sid) \(shq(login)) \(shq(folder)) \(mode)"
+        // This Mac: the helper runs in this terminal (no ssh), by its full path.
+        let helperPath = m.isLocal ? "\"$HOME/.local/bin/switchboard-remote\"" : ".local/bin/switchboard-remote"
+        var remote = envPrefix(m) + named + kind + helperPath + " attach \(sid) \(shq(login)) \(shq(folder)) \(mode)"
         if let first { remote += " " + shq(first) }
+        if m.isLocal {
+            // The session gets this terminal's SWITCHBOARD_SESSION, BROWSER and PATH (the tmux
+            // server keeps the ones it started with). 75: detached while the agent runs (a new
+            // config): attach again. The agent ended: the loop ends, the shell stays.
+            // Homebrew's folders go on the PATH, in case the shell does not have them (tmux is there).
+            return "while :; do PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\" SB_PASSENV='SWITCHBOARD_SESSION BROWSER PATH' \(remote); r=$?; [ $r -eq 75 ] && continue; break; done"
+        }
         // /usr/bin/ssh, not "ssh": Ghostty's shell integration wraps that name (terminfo setup),
         // which hid the session. The helper there picks a terminal type it knows.
         let ssh = "/usr/bin/ssh -tt -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ControlPath=none \(shq(m.host)) -- \(shq(remote))"
@@ -409,7 +431,7 @@ echo "WT=$wt"; echo "BRANCH=$b"
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 18
+    static let helperVersion = 20
 
     static let helper = #"""
 #!/usr/bin/env bash
@@ -451,7 +473,8 @@ set -g history-limit 100000
 set -s escape-time 25
 set -g default-terminal "tmux-256color"
 # hyperlinks: Claude's links (OSC 8) reach Ghostty, so Cmd-click opens them, also when wrapped.
-set -as terminal-features ",xterm-ghostty:RGB:extkeys:clipboard:title:hyperlinks,xterm-256color:RGB:hyperlinks"
+# extkeys: Shift+Enter and the like reach Claude, also when Ghostty says it is xterm-256color.
+set -as terminal-features ",xterm-ghostty:RGB:extkeys:clipboard:title:hyperlinks,xterm-256color:RGB:hyperlinks:extkeys"
 set -s extended-keys on
 set -s extended-keys-format csi-u
 set -g allow-passthrough on
@@ -475,6 +498,14 @@ else
   rm -f "$conf_new"
 fi
 expand() { case "$1" in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
+# SB_PASSENV: names of variables a new session gets from this shell (on a Mac: the terminal's
+# SWITCHBOARD_SESSION, BROWSER and PATH). Else it has the ones the tmux server started with.
+pass=()
+for v in ${SB_PASSENV:-}; do
+  case "$v" in ""|*[!A-Za-z0-9_]*) continue ;; esac
+  eval "val=\${$v-}"
+  [ -n "$val" ] && pass+=(-e "$v=$val")
+done
 alive() { t has-session -t "=sb-$1" 2>/dev/null; }
 gone() { for _ in $(seq 1 40); do pgrep -f -- "(--resume|--session-id|--conversation|resume) $1" >/dev/null || return 0; sleep 0.25; done; }
 # The agent's own id for an id Switchboard made, once known; else the id itself.
@@ -487,11 +518,22 @@ find_id() {
 import json, os, re
 kind = os.environ["SB_KIND"]; root = int(os.environ["SB_PANE"]); home = os.environ["SB_AHOME"]; name = os.environ["SB_NAMEQ"]
 kids = {}
-for p in os.listdir("/proc"):
-    if p.isdigit():
+proc = os.path.isdir("/proc/self")
+if proc:
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                ppid = int(open("/proc/%s/stat" % p).read().rsplit(")", 1)[1].split()[1])
+                kids.setdefault(ppid, []).append(int(p))
+            except Exception:
+                pass
+else:
+    # A Mac has no /proc: ps lists the processes.
+    import subprocess
+    for line in subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True).stdout.splitlines():
         try:
-            ppid = int(open("/proc/%s/stat" % p).read().rsplit(")", 1)[1].split()[1])
-            kids.setdefault(ppid, []).append(int(p))
+            p, ppid = (int(x) for x in line.split())
+            kids.setdefault(ppid, []).append(p)
         except Exception:
             pass
 procs = [root]; i = 0
@@ -519,6 +561,14 @@ elif kind == "codex":
         pass
     if found:
         print(found)
+elif kind == "agy" and not proc:
+    # A Mac: lsof lists the files the processes have open.
+    import subprocess
+    out = subprocess.run(["lsof", "-n", "-P", "-Fn", "-p", ",".join(str(p) for p in procs)], capture_output=True, text=True).stdout
+    for l in out.splitlines():
+        m = re.search(r"/antigravity-cli/presence/([^/]+)\.lock$", l)
+        if m:
+            print(m.group(1)); break
 elif kind == "agy":
     for p in procs:
         try:
@@ -543,7 +593,7 @@ list)
     [ -f "$STATE/alias-$s" ] && continue
     # Its start still runs (it renames it and sends the first message): that one learns it.
     pgrep -f -- "switchboard-remote after $s" >/dev/null 2>&1 && continue
-    kind=$(sed -n 's/^exec [^ ]*\/\(agy\|grok\) .*/\1/p; s/^exec \(agy\|grok\) .*/\1/p' "$STATE/run-$s.sh" 2>/dev/null | head -1)
+    kind=$(sed -n -E 's/^exec ([^ ]*\/)?(agy|grok) .*/\2/p' "$STATE/run-$s.sh" 2>/dev/null | head -1)
     [ -n "$kind" ] || continue
     grep -q -- '--conversation\|--resume' "$STATE/run-$s.sh" 2>/dev/null && continue
     pane="$(t display -p -t "=sb-$s:" '#{pane_pid}' 2>/dev/null)"
@@ -676,6 +726,10 @@ attach|start)
     else
     if [ "$login" = "~/.claude" ]; then echo 'unset CLAUDE_CONFIG_DIR'; else printf 'export CLAUDE_CONFIG_DIR=%q\n' "$(expand "$login")"; fi
     echo 'unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT'
+    # A login folder can hold a long-lived token (claude setup-token) in subscription-token. It works on
+    # every machine at once, unlike a sign-in, whose refresh token one machine would take from the other.
+    tok="$(expand "$login")/subscription-token"
+    [ -s "$tok" ] && printf 'export CLAUDE_CODE_OAUTH_TOKEN="$(cat %q)"\n' "$tok"
     # Inside tmux (TERM_PROGRAM=tmux) Claude writes no links (OSC 8), and it breaks a long
     # URL into rows itself, so only its first row opened. With links, every row opens all of it.
     echo 'export FORCE_HYPERLINK=1'
@@ -701,11 +755,11 @@ attach|start)
     fi
   fi
   if [ "$cmd" = start ]; then
-    t new-session -d -x 120 -y 40 -s "$name" -e "SB_LOGIN=$login" "bash -l $(printf %q "$run")"
+    t new-session -d -x 120 -y 40 -s "$name" -e "SB_LOGIN=$login" ${pass[@]+"${pass[@]}"} "bash -l $(printf %q "$run")"
     sleep 1; alive "$id" || { echo "Claude did not start on $(hostname)."; exit 4; }
     exit 0
   fi
-  tmux -u -L "$SOCK" -f "$CONF" new-session -s "$name" -e "SB_LOGIN=$login" "bash -l $(printf %q "$run")"
+  tmux -u -L "$SOCK" -f "$CONF" new-session -s "$name" -e "SB_LOGIN=$login" ${pass[@]+"${pass[@]}"} "bash -l $(printf %q "$run")"
   alive "$id" && exit 75
   exit 0 ;;
 *) echo "usage: switchboard-remote attach|start|stop|list|after|receive|pack|gitinfo|version"; exit 2 ;;

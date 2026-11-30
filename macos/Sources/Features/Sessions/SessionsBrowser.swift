@@ -33,7 +33,9 @@ final class SessionBrowser: ObservableObject {
     @Published private(set) var tabs: [DocPage] = [] {
         didSet { if tabs.isEmpty != oldValue.isEmpty { SessionsDocPanes.shared.layoutChanged() } }
     }
-    @Published private(set) var front: DocPage?
+    @Published private(set) var front: DocPage? {
+        didSet { if !noteShown { noteView.removeFromSuperview() } }   // a tab without a note shows none
+    }
     /// Bigger: the terminal folds into a thin rail.
     @Published private(set) var big = false { didSet { if big != oldValue { SessionsDocPanes.shared.layoutChanged() } } }
 
@@ -59,6 +61,9 @@ final class SessionBrowser: ObservableObject {
             if popped { popIn() }
             big = false
             hidden = true
+            // The note goes with the browser (it comes back with it, at its place). It stayed in
+            // the window before, where nothing placed it any more: ✕ and dragging did nothing.
+            noteView.removeFromSuperview()
             if had { focusTerminal() }
         } else {
             hidden = false
@@ -77,8 +82,10 @@ final class SessionBrowser: ObservableObject {
     /// A tab started or stopped loading: the line at the page's bottom left shows it.
     func loadChanged() { objectWillChange.send() }
 
-    /// A tab's note changed: the note view and the page's place show it, and it is saved.
+    /// A tab's note changed: the note view and the page's place show it, and it is saved. A note
+    /// turned off (its ✕) leaves the window at once, also when no page place is there to do it.
     func noteChanged() {
+        if !noteShown { noteView.removeFromSuperview() }
         objectWillChange.send()
         changed()
     }
@@ -89,6 +96,16 @@ final class SessionBrowser: ObservableObject {
     /// The tallest the note gets: 40% of the window it is in. Its text scrolls past that.
     @Published var noteMaxHeight: CGFloat = 400
     static let noteWidth: CGFloat = 260
+    /// Bigger: the slim strip at its left edge, and the widest the page gets (a desktop width).
+    static let railWidth: CGFloat = 44
+    static let bigWidth: CGFloat = 1440
+
+    /// The right edge of the sidebar (and its divider) in a session window, as the layout makes it.
+    static var sidebarEdge: CGFloat {
+        let d = UserDefaults.standard
+        let shown = d.object(forKey: "sessions.sidebar.visible") as? Bool ?? true
+        return shown ? CGFloat(d.object(forKey: "sessions.sidebar.width") as? Double ?? 460) + 7 : 22
+    }
 
     /// Tabs you closed, last one last (⌘⇧T opens it again).
     private var closedTabs: [(url: URL, doc: Bool)] = []
@@ -729,18 +746,18 @@ extension SessionsDocPanes {
         }
     }
 
-    /// A link opens as a tab here: a dev page (.test, .internal, this Mac's localhost) or a Doc
+    /// A link opens as a tab here: a dev page (.test, .internal, .om01…, this Mac's localhost) or a Doc
     /// (Calvin, 2026-11-29: "it's only .test and .internal links and then doc links that should
     /// open in the switchboard browser; everything else loads in the system browser").
     nonisolated static func belongsInBrowser(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "") && !isSignInPage(url) && (isDevHost(url) || isDoc(url))
     }
 
-    /// A dev server's page: a host that ends in .test or .internal (any part before it, any port),
-    /// or a server on this Mac (localhost).
+    /// A dev server's page: a host on a dev TLD (.test, .internal, a machine's own such as .om01:
+    /// SBDevHosts; any part before it, any port), or a server on this Mac (localhost).
     nonisolated static func isDevHost(_ url: URL?) -> Bool {
         guard let host = url?.host?.lowercased() else { return false }
-        return host.hasSuffix(".test") || host.hasSuffix(".internal") || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+        return SBDevHosts.isDevHost(host) || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
     }
 
     /// A sign-in page (Claude, Codex, Google, GitHub, Grok…, any OAuth page, a sign-in answer to
@@ -879,6 +896,9 @@ extension SessionsAPI {
                      "text": b.noteText],
             "keyboard": keyWindow.map { b.hasKeyboard(in: $0) ? (b.noteHasKeyboard ? "note" : (($0.firstResponder as? NSTextView)?.delegate is AddressTextField ? "address" : "browser")) : SessionsAPI.responderName($0.firstResponder) } ?? "nothing",
             "saved": BrowserStore.shared.saved[b.key] != nil,
+            // The note's window, and the right edge of the sidebar in the session's window (the note never goes over it).
+            "note_window": b.noteView.window == nil ? "none" : b.noteView.window === b.popWindow ? "popout" : b.noteView.window === window ? "session" : "other",
+            "sidebar_maxx": Double(SessionBrowser.sidebarEdge),
         ]
     }
 
@@ -917,21 +937,35 @@ extension SessionsAPI {
             stack += v.subviews
         }
         let rect = { (v: NSView) in v.convert(v.bounds, to: root) }
-        // Only what shows: a view under another one (the terminal under Bigger) stays out.
-        let shows = { (v: NSView) -> Bool in
+        // Only what shows: each view is drawn only where nothing covers it (a grid of test points;
+        // the terminal under Bigger, the sidebar under Bigger on a laptop).
+        let visible = { (v: NSView) -> NSBezierPath? in
             let r = rect(v)
-            return [NSPoint(x: r.midX, y: r.midY), NSPoint(x: r.minX + 4, y: r.maxY - 4), NSPoint(x: r.maxX - 4, y: r.minY + 4)]
-                .contains { p in root.hitTest(p).map { $0 === v || $0.isDescendant(of: v) } ?? false }
+            let step = max(8, min(r.width, r.height) / 40)
+            let clip = NSBezierPath()
+            var any = false
+            var y = r.minY
+            while y < r.maxY {
+                var x = r.minX
+                while x < r.maxX {
+                    let cell = NSRect(x: x, y: y, width: min(step, r.maxX - x), height: min(step, r.maxY - y))
+                    if let h = root.hitTest(NSPoint(x: cell.midX, y: cell.midY)), h === v || h.isDescendant(of: v) { clip.appendRect(cell); any = true }
+                    x += step
+                }
+                y += step
+            }
+            return any ? clip : nil
         }
-        webs = webs.filter(shows)
-        terms = terms.filter(shows)
-        var shots: [(NSRect, NSImage)] = []
+        var clips: [ObjectIdentifier: NSBezierPath] = [:]
+        webs = webs.filter { v in visible(v).map { clips[ObjectIdentifier(v)] = $0; return true } ?? false }
+        terms = terms.filter { v in visible(v).map { clips[ObjectIdentifier(v)] = $0; return true } ?? false }
+        var shots: [(NSRect, NSImage, NSBezierPath?)] = []
         let group = DispatchGroup()
         for web in webs {
             group.enter()
-            let r = rect(web)
+            let r = rect(web), clip = clips[ObjectIdentifier(web)]
             web.takeSnapshot(with: nil) { img, _ in
-                if let img { shots.append((r, img)) }
+                if let img { shots.append((r, img, clip)) }
                 group.leave()
             }
         }
@@ -940,9 +974,15 @@ extension SessionsAPI {
                 guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { done(nil); return }
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = ctx
-                for (r, img) in shots { img.draw(in: r) }
+                let drawClipped = { (img: NSImage, r: NSRect, clip: NSBezierPath?) in
+                    NSGraphicsContext.saveGraphicsState()
+                    clip?.addClip()
+                    img.draw(in: r)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                for (r, img, clip) in shots { drawClipped(img, r, clip) }
                 for t in terms {
-                    if let png = drawnPicture(t), let img = NSImage(data: png) { img.draw(in: rect(t)) }
+                    if let png = drawnPicture(t), let img = NSImage(data: png) { drawClipped(img, rect(t), clips[ObjectIdentifier(t)]) }
                 }
                 for n in notes {
                     guard let nr = n.bitmapImageRepForCachingDisplay(in: n.bounds) else { continue }
@@ -1487,6 +1527,13 @@ final class BrowserPageHolder: NSView {
         }
     }
 
+    /// This place leaves its window: the note it placed there leaves too (the place that shows
+    /// the browser now puts it back). Else it stayed where nothing placed it any more.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, let w = window, browser.noteView.window === w { browser.noteView.removeFromSuperview() }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
@@ -1600,7 +1647,18 @@ final class BrowserPageHolder: NSView {
         guard let window, let top = note.superview, note.window === window, let content = window.contentView else { return }
         let maxH = max(120, (content.bounds.height * 0.4).rounded())
         if abs(browser.noteMaxHeight - maxH) > 1 { browser.noteMaxHeight = maxH }
-        let page = convert(bounds, to: top), area = content.convert(content.bounds, to: top)
+        let page = convert(bounds, to: top)
+        var area = content.convert(content.bounds, to: top)
+        // Bigger: inside the rail and the page (what is to their left is covered or not this session's).
+        if browser.big, !browser.popped {
+            let edge = page.minX - SessionBrowser.railWidth - 1
+            if edge > area.minX { area.size.width -= edge - area.minX; area.origin.x = edge }
+        }
+        // The session's own part of the window: never over the sidebar (in the session's window).
+        if window !== browser.popWindow {
+            let edge = content.convert(NSPoint(x: SessionBrowser.sidebarEdge, y: 0), to: top).x
+            if edge > area.minX, edge < area.maxX - SessionBrowser.noteWidth { area.size.width -= edge - area.minX; area.origin.x = edge }
+        }
         let w = SessionBrowser.noteWidth, h = min(note.fittingSize.height, maxH)
         let off = browser.notePos ?? (browser.popped ? CGPoint(x: 12, y: 12) : CGPoint(x: -(w + 10), y: 16))
         // Kept inside the window, 4 points from its edges.
@@ -1913,7 +1971,7 @@ private struct BrowserRail: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 14)
-        .frame(width: 64)
+        .frame(width: SessionBrowser.railWidth)
         .frame(maxHeight: .infinity, alignment: .top)
         .clipped()
         .background(BP.rail)

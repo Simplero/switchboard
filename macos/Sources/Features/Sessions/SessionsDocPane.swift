@@ -309,6 +309,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         switch code {
         case NSURLErrorCannotConnectToHost:
             if host.hasSuffix(".internal") { return "\(host) does not answer: om01's server for this page does not run." }
+            if let m = SBDevHosts.machine(ofHost: host) { return "\(host) does not answer: \(m)'s server for this page does not run." }
             return "\(host) does not answer. Its server is not running, or it is starting."
         case NSURLErrorTimedOut: return "\(host) did not answer in time."
         case NSURLErrorNetworkConnectionLost: return "\(host) closed the connection."

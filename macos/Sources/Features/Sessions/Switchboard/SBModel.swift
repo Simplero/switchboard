@@ -221,6 +221,9 @@ struct SBEntry: Codable {
     /// Its own id for simplero-slot (SWITCHBOARD_SESSION in its terminal): the same for every
     /// run of the conversation, so a resumed session keeps its slot.
     var owner: String?
+    /// Runs in tmux on this Mac (SBLocalTmux): the id its tmux session started with (sb-<id>).
+    /// It keeps running when Switchboard quits. Nil: it runs in its terminal.
+    var tmux: String?
 
     /// The end of the terminal, for the summary. Not saved.
     var tail: String? = nil
@@ -230,7 +233,7 @@ struct SBEntry: Codable {
              closed_at, closed_reason, opening_at, workspace_id, surface_id, pid, last_seen, resume_cmd, backend,
              screen, working_line, last_message, last_message_at, last_activity, artifacts, summary, summary_key,
              split, state, parked, archived, archived_at, ack_key, was, closing, tab_title, shared_ws,
-             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen, wt_folder, owner
+             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen, wt_folder, owner, tmux
     }
 
     init(key: String, agent: String?) {
@@ -255,6 +258,7 @@ struct SBEntry: Codable {
         pinned = v(.pinned); pin_cmd = v(.pin_cmd); app_only = v(.app_only); park_branch = v(.park_branch)
         move_to = v(.move_to); machine = v(.machine); move_stage = v(.move_stage)
         rename_seen = v(.rename_seen)
+        tmux = v(.tmux)
     }
 
     var isOpen: Bool { open == true }

@@ -47,6 +47,23 @@ final class SessionBrowser: ObservableObject {
     }
     /// The browser is in a window of its own.
     @Published private(set) var popped = false { didSet { SessionsDocPanes.shared.layoutChanged() } }
+    /// Hidden (⌘⇧B): out of the way, the terminal takes the full width. Its tabs, notes, phone
+    /// modes and places stay; ⌘⇧B, ⌘L or a new link shows it again.
+    @Published private(set) var hidden = false { didSet { if hidden != oldValue { SessionsDocPanes.shared.layoutChanged(); changed() } } }
+
+    /// Hide the browser or show it again (⌘⇧B, the toolbar's Hide button, the panel's Browser button).
+    func setHidden(_ on: Bool) {
+        guard on != hidden else { return }
+        if on {
+            let had = hasKeyboardInSession || popWindow?.isKeyWindow == true
+            if popped { popIn() }
+            big = false
+            hidden = true
+            if had { focusTerminal() }
+        } else {
+            hidden = false
+        }
+    }
 
     // The sticky note belongs to a tab (DocPage): its text, the session's part and yours ("You").
     // These are the note of the tab in front. The browser keeps how the note shows: folded or
@@ -57,6 +74,9 @@ final class SessionBrowser: ObservableObject {
     var noteAt: Double { front?.noteAt ?? 0 }
     /// The note of the tab in front shows (a tab with no note shows none).
     var noteShown: Bool { get { front?.noteShown ?? false } set { front?.noteShown = newValue } }
+    /// A tab started or stopped loading: the line at the page's bottom left shows it.
+    func loadChanged() { objectWillChange.send() }
+
     /// A tab's note changed: the note view and the page's place show it, and it is saved.
     func noteChanged() {
         objectWillChange.send()
@@ -123,6 +143,7 @@ final class SessionBrowser: ObservableObject {
     /// Open a link as a tab. A tab that shows the same page already comes to the front and loads
     /// it again (the session opens it again after a change).
     func open(_ url: URL, show: Bool = true) {
+        if show { hidden = false }   // a new link shows the browser again
         if let same = tab(for: url) {
             if show { front = same }
             same.openedURL = url
@@ -177,6 +198,14 @@ final class SessionBrowser: ObservableObject {
         front = page
         page.loadIfPending()
         changed()
+    }
+
+    /// The next (+1) or previous (-1) tab in the tab row, round (⌃⇥ ⌘⇧→, ⌃⇧⇥ ⌘⇧←).
+    func step(_ d: Int) {
+        let order = shownTabs
+        guard let f = front, let i = order.firstIndex(where: { $0 === f }), order.count > 1 else { return }
+        select(order[(i + d + order.count) % order.count])
+        focusPage()
     }
 
     /// A new empty tab, with the keyboard in the address field (⌘T, +).
@@ -386,10 +415,15 @@ final class SessionBrowser: ObservableObject {
         }
     }
 
-    /// The page in front takes the keyboard.
-    func focusPage() {
+    /// The page in front takes the keyboard. After a tab switch the page joins its window a
+    /// moment later: try again for half a second (else the keyboard landed nowhere).
+    func focusPage(tries: Int = 15) {
         DispatchQueue.main.async { [weak self] in
-            guard let web = self?.front?.webView, let w = web.window else { return }
+            guard let self, let web = self.front?.webView else { return }
+            guard let w = web.window else {
+                if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.focusPage(tries: tries - 1) } }
+                return
+            }
             w.makeFirstResponder(web)
         }
     }
@@ -483,10 +517,12 @@ final class SessionBrowser: ObservableObject {
                 }
                 if let o = p.openedURL { t["o"] = o.absoluteString }
                 if p.phone { t["ph"] = true }
+                if abs(p.zoom - 1) > 0.001 { t["z"] = Double(p.zoom) }
                 return t
             },
             "at": Date().timeIntervalSince1970,
             "note": ["fold": noteFolded] as [String: Any],
+            "hidden": hidden,
         ]
         if let p = notePos, var n = d["note"] as? [String: Any] { n["nx"] = Double(p.x); n["ny"] = Double(p.y); d["note"] = n }
         if let f = front, let i = kept.firstIndex(where: { $0 === f }) { d["f"] = i }
@@ -504,6 +540,7 @@ final class SessionBrowser: ObservableObject {
             page.setPending(u, title: r["t"] as? String ?? "")
             page.openedURL = (r["o"] as? String).flatMap(URL.init(string:))
             if r["ph"] as? Bool == true { page.setPhone(true, reload: false) }
+            if let z = (r["z"] as? NSNumber)?.doubleValue { page.setZoom(CGFloat(z)) }
             if let n = r["n"] as? [String: Any] {
                 page.noteAgent = n["a"] as? String ?? ""
                 page.noteYou = n["you"] as? String ?? ""
@@ -516,6 +553,7 @@ final class SessionBrowser: ObservableObject {
         }
         let order = shownTabs
         if !order.isEmpty { front = order[min(max(0, st["f"] as? Int ?? 0), order.count - 1)] }
+        hidden = st["hidden"] as? Bool ?? false
         front?.loadIfPending()
         if let n = st["note"] as? [String: Any] {
             noteFolded = n["fold"] as? Bool ?? false
@@ -523,6 +561,72 @@ final class SessionBrowser: ObservableObject {
         }
     }
 }
+
+/// The keys of a real browser (Chrome, Safari), while the browser has the keyboard. Letters and
+/// signs by the character the layout types, never the key code.
+///   ⌘R reload · ⌘⇧R reload past the cache · ⌘. stop (and esc in the page while it loads)
+///   ⌘← ⌘→ back, forward (while no text field in the page has the keyboard: there they move the caret)
+///   ⌘+ ⌘− ⌘0 zoom the page (a web tab; a Doc zooms itself)
+///   ⌘⇧← ⌘⇧→ and ⌃⇧⇥ ⌃⇥ the tab before, after (⌘⇧← ⌘⇧→ select text in a text field instead)
+/// ⌘[ ⌘] stay the sessions' back and forward, ⌘⇧[ ⌘⇧] stay Ghostty's, ⌘1…⌘9 stay Switchboard's
+/// (the session's terminal tabs) (Calvin, 2026-11-29: "keep cmd-[] for the sessions"). ⌘F ⌘G
+/// ⇧⌘G find (SessionsSidebar).
+@MainActor
+enum BrowserKeys {
+    static let zooms: [CGFloat] = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    /// The last key passed on to a text field in the page (see handle).
+    private static weak var passedOn: NSEvent?
+
+    static func handle(_ event: NSEvent, mods: NSEvent.ModifierFlags, ch: String, browser b: SessionsBrowserRef, window w: NSWindow) -> Bool {
+        guard let page = b.front else { return false }
+        let web = page.webView
+        let r = w.firstResponder as? NSView
+        // The page itself has the keyboard (not the address field, the find field or the note).
+        let inPage = r.map { $0 === web || $0.isDescendant(of: web) } ?? false
+        let repeatOK = !event.isARepeat
+        // An event this code passed on to a text field in the page, back again (WebKit sends a key
+        // the page did not take through the app once more): it is not ours.
+        if event === passedOn { return false }
+        switch (mods, ch) {
+        case ([], "\u{1b}") where inPage && page.loading:
+            web.stopLoading(); return true
+        case (.command, "r"):
+            if repeatOK { if web.url == nil { page.loadIfPending() } else { web.reload() } }; return true
+        case ([.command, .shift], "r"):
+            if repeatOK { web.reloadFromOrigin() }; return true
+        case (.command, "."):
+            web.stopLoading(); return true
+        case (.command, "\u{f702}") where inPage, (.command, "\u{f703}") where inPage,
+             ([.command, .shift], "\u{f702}") where inPage, ([.command, .shift], "\u{f703}") where inPage:
+            // ⌘← ⌘→ back, forward; ⌘⇧← ⌘⇧→ the tab before, after. Unless a text field in the page
+            // has the keyboard: then the key is the field's (the caret moves, text is selected).
+            let left = ch == "\u{f702}", tabs = mods.contains(.shift)
+            web.evaluateJavaScript("(function(){var e=document.activeElement;return !!e&&(e.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName))})()") { v, _ in
+                MainActor.assumeIsolated {
+                    if v as? Bool == true { passedOn = event; web.keyDown(with: event); return }
+                    if tabs { b.step(left ? -1 : 1) } else if left { web.goBack() } else { web.goForward() }
+                }
+            }
+            return true
+        case (.command, "="), (.command, "+"), ([.command, .shift], "="), ([.command, .shift], "+"):
+            guard !page.isDoc else { return false }
+            page.setZoom(zooms.first { $0 > page.zoom + 0.001 } ?? zooms.last!); return true
+        case (.command, "-"):
+            guard !page.isDoc else { return false }
+            page.setZoom(zooms.last { $0 < page.zoom - 0.001 } ?? zooms.first!); return true
+        case (.command, "0"):
+            guard !page.isDoc else { return false }
+            page.setZoom(1); return true
+        case (.control, "\t"):
+            if repeatOK { b.step(1) }; return true
+        case ([.control, .shift], "\t"), ([.control, .shift], "\u{19}"):
+            if repeatOK { b.step(-1) }; return true
+        default:
+            return false
+        }
+    }
+}
+typealias SessionsBrowserRef = SessionBrowser
 
 /// The pop-out window closed: the browser goes back into the session (nothing is lost).
 private final class PopOutDelegate: NSObject, NSWindowDelegate {
@@ -609,7 +713,10 @@ extension SessionsDocPanes {
     }
 
     /// A browser opened, closed, got bigger or popped out: the windows lay out again.
-    func layoutChanged() { objectWillChange.send() }
+    func layoutChanged() {
+        objectWillChange.send()
+        DispatchQueue.main.async { SessionsWeb.banner.pushBannerContext() }   // the panel's Browser button
+    }
 
     /// Once a second: the session in front gets its saved tabs back, and the browsers of
     /// sessions that are gone let go of their pages.
@@ -622,9 +729,18 @@ extension SessionsDocPanes {
         }
     }
 
-    /// A link opens as a tab here: a web page that is not a sign-in page.
+    /// A link opens as a tab here: a dev page (.test, .internal, this Mac's localhost) or a Doc
+    /// (Calvin, 2026-11-29: "it's only .test and .internal links and then doc links that should
+    /// open in the switchboard browser; everything else loads in the system browser").
     nonisolated static func belongsInBrowser(_ url: URL) -> Bool {
-        ["http", "https"].contains(url.scheme?.lowercased() ?? "") && !isSignInPage(url)
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "") && !isSignInPage(url) && (isDevHost(url) || isDoc(url))
+    }
+
+    /// A dev server's page: a host that ends in .test or .internal (any part before it, any port),
+    /// or a server on this Mac (localhost).
+    nonisolated static func isDevHost(_ url: URL?) -> Bool {
+        guard let host = url?.host?.lowercased() else { return false }
+        return host.hasSuffix(".test") || host.hasSuffix(".internal") || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
     }
 
     /// A sign-in page (Claude, Codex, Google, GitHub, Grok…, any OAuth page, a sign-in answer to
@@ -656,12 +772,12 @@ extension SessionsDocPanes {
     ///   ⌘J   show the note with the keyboard in it; again, hide it
     ///   ⌘⇧O  open the page in front in your own browser (its tab stays)
     ///   ⌘⇧M  the tab in front as on a phone (iPhone 16), or full width again
+    ///   ⌘⇧B  hide the browser, or show it again (its tabs and all stay)
     ///   ⌘T ⌘W ⌘⇧T   new tab, close the tab, open the last closed tab again: only while the
     ///        browser has the keyboard (else they stay Ghostty's: new tab, close)
     func handleKey(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        guard mods == .command || mods == [.command, .shift] else { return false }
         guard let w = event.window ?? NSApp.keyWindow else { return false }
         // The Board covers the window and has its own keys.
         if tool == SBToolPage.Kind.board.rawValue { return false }
@@ -670,10 +786,18 @@ extension SessionsDocPanes {
         let b = popB ?? browsers[ws]
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let inBrowser = b?.hasKeyboard(in: w) ?? false
+        // A real browser's keys, while the browser has the keyboard (BrowserKeys).
+        if inBrowser, let b, BrowserKeys.handle(event, mods: mods, ch: ch, browser: b, window: w) { return true }
+        guard mods == .command || mods == [.command, .shift] else { return false }
         if mods == [.command, .shift] {
             // ⌘⇧O: the page in front opens in your own browser (while the browser shows).
             if ch == "o", let b, b.isOpen {
                 if !event.isARepeat { b.openFrontInSystemBrowser() }
+                return true
+            }
+            // ⌘⇧B: hide the browser, or show it again (when the session has tabs).
+            if ch == "b", let b, b.isOpen {
+                if !event.isARepeat { b.setHidden(!b.hidden) }
                 return true
             }
             // ⌘⇧M: the tab in front as on a phone, or full width again.
@@ -691,6 +815,7 @@ extension SessionsDocPanes {
             guard let b = b ?? browser(ws, create: true) else { return false }
             // In this session (⌘I) or Changes is over the browser: the browser comes back.
             if tool != nil { tool = nil }
+            b.setHidden(false)
             if b.isOpen {
                 if b.popped { b.popWindow?.makeKeyAndOrderFront(nil) }
                 b.focusAddress()
@@ -736,13 +861,14 @@ extension SessionsAPI {
         let tabs: [[String: Any]] = b.shownTabs.map { p in
             ["title": p.name, "url": p.url?.absoluteString ?? "", "doc": p.isDoc, "front": p === b.front,
              "note": p.noteAgent, "you": p.noteYou, "note_shown": p.noteShown, "note_own": p.noteFromHelper,
-             "phone": p.phone,
+             "phone": p.phone, "progress": p.progress, "status": p.statusText, "zoom": Double(p.zoom), "page_url": p.webView.url?.absoluteString ?? "",
+             "trouble": p.trouble.map { ["what": $0.what, "cause": $0.cause, "attempt": $0.attempt, "stopped": $0.stopped, "server": $0.server] as [String: Any] } as Any? ?? NSNull(),
              "loading": p.loading, "loaded": p.webView.url != nil, "favicon": p.favicon != nil]
         }
         let web = b.front?.webView
         let keyWindow = b.popWindow?.isKeyWindow == true ? b.popWindow : window
         return [
-            "open": b.isOpen, "key": b.key, "tabs": tabs, "big": b.big, "popped": b.popped,
+            "open": b.isOpen, "key": b.key, "tabs": tabs, "big": b.big, "popped": b.popped, "hidden": b.hidden,
             "pop_frame": b.popWindow.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [],
             "page_window": web?.window === b.popWindow && b.popped ? "popout" : web?.window === window ? "session" : web?.window == nil ? "none" : "other",
             "page_frame": web.map { w in let f = w.convert(w.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] } ?? [],
@@ -786,6 +912,8 @@ extension SessionsAPI {
             if let w = v as? WKWebView { webs.append(w); continue }
             if let t = v as? Ghostty.SurfaceView { terms.append(t); continue }
             if SessionsDocPanes.shared.browsers.values.contains(where: { $0.noteView === v }) { notes.append(v); continue }
+            // The line over the page while it loads: drawn after the page, as it shows.
+            if v is LoadStatusView { notes.append(v); continue }
             stack += v.subviews
         }
         let rect = { (v: NSView) in v.convert(v.bounds, to: root) }
@@ -900,6 +1028,7 @@ struct BrowserPaneView: View {
             BrowserTabRow(browser: browser)
             if let page = browser.front {
                 BrowserToolbar(browser: browser, page: page, popped: popped)
+                    .overlay(alignment: .bottomLeading) { LoadBar(page: page) }
                 PageStrips(page: page)
             }
             BrowserPageHolderView(browser: browser)
@@ -963,7 +1092,7 @@ private struct BrowserTab: View {
         .contentShape(Rectangle())
         .onTapGesture { browser.select(page) }
         .onHover { hover = $0 }
-        .help(page.url?.absoluteString ?? page.name)
+        .help((page.url?.absoluteString ?? page.name) + "\n⌘⇧← ⌘⇧→ or ⌃⇧⇥ ⌃⇥: the tab before or after")
         .accessibilityElement(children: .contain)
         .accessibilityLabel((page.isDoc ? "Doc: " : "Tab: ") + page.name + (on ? ", in front" : ""))
         .contextMenu {
@@ -973,6 +1102,7 @@ private struct BrowserTab: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(u.absoluteString, forType: .string)
             }
+            Button("Copy page report") { page.copyReport() }
             Divider()
             Button("Close other tabs") { browser.closeOthers(page) }.disabled(browser.tabs.count < 2)
             Button("Close tab") { browser.close(page) }
@@ -982,13 +1112,14 @@ private struct BrowserTab: View {
     /// A Doc: the page sign (▤), so a Doc tab differs by shape as well as by color. A web page:
     /// its site icon, else the first letter of its site.
     @ViewBuilder private var icon: some View {
-        if page.isDoc {
+        if page.loading {
+            // Loading: a spinner in place of the icon (Chrome does the same).
+            ProgressView().controlSize(.mini).frame(width: 14, height: 14).accessibilityLabel("Loading")
+        } else if page.isDoc {
             Text("▤").font(.system(size: 13, weight: .bold)).frame(width: 14, height: 14)
         } else if let img = page.favicon {
             Image(nsImage: img).resizable().interpolation(.high).frame(width: 14, height: 14)
                 .clipShape(RoundedRectangle(cornerRadius: 3))
-        } else if page.loading {
-            ProgressView().controlSize(.mini).frame(width: 14, height: 14)
         } else {
             Text(letter).font(.system(size: 9, weight: .heavy)).foregroundColor(.white)
                 .frame(width: 14, height: 14)
@@ -1039,6 +1170,8 @@ private struct BrowserToolbar: View {
                             help: "Open in browser: open this page in your own browser (⌘⇧O)", primary: false) { browser.openFrontInSystemBrowser() })
             out.append(Pill(symbol: "macwindow.on.rectangle", word: "Pop out", key: nil,
                             help: "Pop out: move the browser into a window of its own", primary: false) { browser.popOut() })
+            out.append(Pill(symbol: "sidebar.right", word: "Hide browser", key: "⌘⇧B",
+                            help: "Hide browser: the terminal takes the full width; its tabs stay (⌘⇧B shows it again)", primary: false) { browser.setHidden(true) })
         }
         return out
     }
@@ -1280,6 +1413,25 @@ final class AddressTextField: NSTextField {
     }
 }
 
+/// While the page loads: a thin bar along the bottom of the toolbar, as long as the part loaded.
+private struct LoadBar: View {
+    @ObservedObject var page: DocPage
+
+    var body: some View {
+        GeometryReader { g in
+            if page.loading {
+                Rectangle()
+                    .fill(BP.accent)
+                    .frame(width: max(12, g.size.width * min(1, max(0.08, page.progress))), height: 2.5)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .animation(.easeOut(duration: 0.2), value: page.progress)
+                    .accessibilityLabel("Loading, \(Int(page.progress * 100)) percent")
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// Under the toolbar: the find bar (⌘F), and a strip when Simplero needs a sign-in.
 private struct PageStrips: View {
     @ObservedObject var page: DocPage
@@ -1369,7 +1521,9 @@ final class BrowserPageHolder: NSView {
             return
         }
         // Another tab's page leaves.
-        for v in subviews where v !== web && v !== bezel { v.removeFromSuperview() }
+        for v in subviews where v !== web && v !== bezel && v !== status && v !== panel { v.removeFromSuperview() }
+        if panel.superview !== self { addSubview(panel, positioned: .above, relativeTo: nil) }
+        if status.superview !== self { addSubview(status, positioned: .above, relativeTo: nil) }
         if bezel.superview !== self { addSubview(bezel, positioned: .below, relativeTo: nil) }
         if web.superview !== self {
             web.removeFromSuperview()
@@ -1392,6 +1546,10 @@ final class BrowserPageHolder: NSView {
 
     /// Phone: the frame around the page, on a plain background.
     private let bezel = PhoneBezel()
+    /// While the page loads: "Waiting for us.simplero.12.test…" at its bottom left.
+    private let status = LoadStatusView()
+    /// A page that does not come, or crashed: what happened, in words, over the page.
+    private lazy var panel = NSHostingView(rootView: TroublePanel(browser: browser))
 
     override func layout() {
         super.layout()
@@ -1414,6 +1572,22 @@ final class BrowserPageHolder: NSView {
                 web.frame = bounds
                 web.autoresizingMask = [.width, .height]
                 bezel.isHidden = true
+            }
+            // A page that does not come: the panel over it, never a white page.
+            panel.isHidden = page.trouble == nil
+            if page.trouble != nil {
+                if panel.superview === self { addSubview(panel, positioned: .above, relativeTo: nil) }
+                panel.frame = web.frame
+            }
+            // Over the page, at its bottom left, while it loads.
+            let text = page.statusText
+            status.isHidden = text.isEmpty
+            if !text.isEmpty {
+                if status.superview === self { addSubview(status, positioned: .above, relativeTo: nil) }
+                status.text = text
+                let size = status.fittingSize
+                let w = min(size.width, max(80, web.frame.width - 8))
+                status.frame = NSRect(x: web.frame.minX, y: web.frame.maxY - size.height, width: w, height: size.height)
             }
         }
         placeNote()
@@ -1441,6 +1615,95 @@ final class BrowserPageHolder: NSView {
     deinit {
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
     }
+}
+
+/// A page that does not come, or crashed: what happened, since when, what Switchboard does
+/// about it, and Reload now.
+struct TroublePanel: View {
+    @ObservedObject var browser: SessionBrowser
+
+    var body: some View {
+        if let page = browser.front, let t = page.trouble {
+            VStack(spacing: 14) {
+                Image(systemName: t.cause == "crash" ? "bolt.trianglebadge.exclamationmark" : t.stopped ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(t.what)
+                    .font(.system(size: 16, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !t.server.isEmpty {
+                    Text(t.server).font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(line(t, now: ctx.date)).font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
+                        .multilineTextAlignment(.center)
+                }
+                Button { page.reloadNow() } label: {
+                    Label("Reload now", systemImage: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                Text(t.url.absoluteString).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(2).truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            .padding(28)
+            .frame(maxWidth: 460)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    /// "Since 14:02:11 · Trying again… (attempt 4, 12 s)", or that it stopped.
+    private func line(_ t: DocPage.Trouble, now: Date) -> String {
+        let f = DateFormatter()
+        f.timeStyle = .medium
+        f.dateStyle = .none
+        let since = "Since " + f.string(from: t.since)
+        if t.stopped { return since + (t.cause == "crash" ? "" : " · Stopped trying after \(Int(DocPage.tryFor / 60)) minutes.") }
+        if t.cause == "crash" { return since }
+        return since + " · Trying again… (attempt \(max(1, t.attempt)), \(Int(now.timeIntervalSince(t.since))) s)"
+    }
+}
+
+/// The line at the page's bottom left while it loads, as in Chrome: a small box with a round
+/// top right corner.
+final class LoadStatusView: NSView {
+    private let label = NSTextField(labelWithString: "")
+    var text: String {
+        get { label.stringValue }
+        set { label.stringValue = newValue; setAccessibilityLabel(newValue) }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.maskedCorners = [.layerMaxXMaxYCorner]
+        layer?.borderWidth = 1
+        label.font = .systemFont(ofSize: 11.5)
+        label.lineBreakMode = .byTruncatingMiddle
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+        ])
+        setAccessibilityRole(.staticText)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func updateLayer() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.backgroundColor = (dark ? NSColor(white: 0.16, alpha: 0.96) : NSColor(white: 0.97, alpha: 0.96)).cgColor
+        layer?.borderColor = (dark ? NSColor(white: 0.32, alpha: 1) : NSColor(white: 0.75, alpha: 1)).cgColor
+        label.textColor = dark ? NSColor(white: 0.85, alpha: 1) : NSColor(white: 0.25, alpha: 1)
+    }
+    override var wantsUpdateLayer: Bool { true }
 }
 
 /// Phone: a plain background over the whole page place, and a thin rounded frame around the

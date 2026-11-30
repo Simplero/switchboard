@@ -88,6 +88,7 @@ button.chip.srv:hover{border-color:var(--accent);color:var(--ink)}
 .right .updbtn{margin-left:0}
 .donebtn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);background:var(--surface);border-radius:6px;padding:2px 9px;font-size:11.5px;font-weight:600;color:var(--ink2);white-space:nowrap}
 .donebtn:hover{border-color:var(--accent);color:var(--ink)}
+.donebtn kbd.k{font:600 10px ui-monospace,SFMono-Regular,monospace;color:var(--muted)}
 /* Just after the session above changed: the buttons wait, so a second click meant for the
    session that was here does not close or archive the one that took its place. */
 .donebtn[disabled]{opacity:.45;cursor:default}
@@ -311,12 +312,14 @@ function render(){
   // From b24 the restart button is in the title bar; older builds only have this one.
   const u = ctx.update && ctx.update.running < 24 ? ctx.update : null;
   // A pin stays (Chief of staff, lazygit): no Done. Unpin it first (right-click it in the sidebar).
+  // The session's browser while it is hidden (⌘⇧B): a button shows it again.
+  const br = ctx.browser ? `<button class="donebtn" data-act="showbrowser" title="Show this session's browser again (⌘⇧B)">${ic('globe',11,2.4)} Browser (${ctx.browser.tabs} ${ctx.browser.tabs === 1 ? 'tab' : 'tabs'}) <kbd class="k">⌘⇧B</kbd></button>` : '';
   const done = s && s.pn != null ? `<span class="pinned" title="Pinned: it stays in the Pinned row at the top of the sidebar. Right-click it there to unpin it.">${ic('pin',11,2.4)} Pinned</span>`
     : s ? stageHTML(s) + (s.a === 'shell' ? '' : `<button class="donebtn" data-act="close" data-k="${esc(s.k)}"${wait} title="Close it: Claude stops, and the session waits under Not running in the sidebar until you archive it. Click it there to resume it.">${ic('moon',11,2.6)} Close</button>`)
       + `<button class="donebtn" data-act="done" data-k="${esc(s.k)}"${wait} title="${s.a === 'shell' ? 'Close this window and its tabs.' : 'We are done with it: close this session (Claude and every tab in this window) and move it to the Archive. It is under Archive in the sidebar; click it there to resume it.'}">${ic('check',11,2.6)} ${s.a === 'shell' ? 'Close' : 'Archive'}</button>` : '';
   $('#tabs').innerHTML = tabs.map(x => `<button class="tab" data-tab="${x.id}" aria-selected="${!!x.selected}"><span>${esc(tabTitle(x.title))}</span>${tabs.length > 1 ? `<span class="x" data-close="${x.id}" title="Close tab">✕</span>` : ''}</button>`).join('')
     + `<button class="addtab" data-act="newtab" title="New tab in this window (⌘T)">+</button>`
-    + `<span class="right">${u ? `<button class="updbtn" data-act="restart" title="Switchboard b${u.installed} is installed. You run b${u.running}.">${ic('down',11,2.6)} Restart to update to b${u.installed}</button>` : ''}${done}</span>`;
+    + `<span class="right">${u ? `<button class="updbtn" data-act="restart" title="Switchboard b${u.installed} is installed. You run b${u.running}.">${ic('down',11,2.6)} Restart to update to b${u.installed}</button>` : ''}${br}${done}</span>`;
 
   reportHeight();
 }
@@ -333,6 +336,7 @@ document.addEventListener('click', async e => {
   const lnk = t.closest('[data-url]'); if (lnk){ bridge('openLink', {url: lnk.dataset.url}); return; }
   if (act === 'newtab'){ bridge('newTab'); return; }
   if (act === 'changes'){ bridge('changes', {k: t.closest('[data-act]').dataset.k}); return; }
+  if (act === 'showbrowser'){ bridge('showBrowser'); return; }
   const go = t.closest('[data-open]'); if (go){ bridge('open', {k: go.dataset.open, via: 'the panel (Also here)'}); return; }
   if ((act === 'done' || act === 'close') && !armed(t.closest('[data-act]').dataset.k)) return;
   if (act === 'done'){ bridge('op', {o: {op: 'done', k: t.closest('[data-act]').dataset.k}}); return; }

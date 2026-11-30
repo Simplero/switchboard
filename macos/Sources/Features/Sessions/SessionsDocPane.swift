@@ -88,7 +88,19 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     @Published var favicon: NSImage?
     @Published var canGoBack = false
     @Published var canGoForward = false
-    @Published var loading = false
+    @Published var loading = false { didSet { if loading != oldValue { browser?.loadChanged() } } }
+    /// How far the page has loaded (0…1), for the bar under the toolbar.
+    @Published var progress: Double = 0
+    /// While the page loads: "Waiting for us.simplero.12.test…" (the line at the page's bottom left).
+    var statusText: String {
+        guard loading else { return "" }
+        let host = (webView.url ?? url ?? pendingURL)?.host ?? ""
+        return host.isEmpty ? "Loading…" : "Waiting for \(host)…"
+    }
+    /// A test copy: the lines it wrote to browser.log.
+    static var logged: [String] = []
+    /// The last "Copy page report" (for checks).
+    private(set) var lastReport = ""
     /// The page is Simplero's login and the Mac is not signed in to Phone Link (so the pane
     /// cannot sign itself in): the bar offers Phone Link.
     @Published var needsPhoneLink = false
@@ -107,6 +119,14 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     var openedURL: URL?
     /// Counts the looks for a Review line, so an older look stops when the link opens again.
     var reviewGen = 0
+
+    /// The page's zoom (⌘+ ⌘− ⌘0), its own for each tab.
+    @Published private(set) var zoom: CGFloat = 1
+    func setZoom(_ z: CGFloat) {
+        zoom = z
+        webView.pageZoom = z
+        browser?.changed()
+    }
 
     // MARK: Phone (⌘⇧M)
 
@@ -144,6 +164,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if given == nil {
             config.websiteDataStore = .default()   // stays signed in between runs
             SBFrameZoom.prepare(config.userContentController)   // a zoomed Doc zooms its HTML pages too
+            StyleWatch.prepare(config.userContentController)    // stylesheets that go wrong: logged, repaired once
         }
         let web = DocWebView(frame: .zero, configuration: config)
         webView = web
@@ -159,6 +180,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             webView.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoBack = w.canGoBack } },
             webView.observe(\.canGoForward) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoForward = w.canGoForward } },
             webView.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
+            webView.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
         ]
     }
 
@@ -168,6 +190,12 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private(set) var waitingFor: URL?
 
     func load(_ url: URL) {
+        // Another page than the one that did not come: the panel goes (and the log says you left it).
+        if let t = trouble, t.url != url {
+            retry?.cancel()
+            trouble = nil
+            logTrouble(t, "you went to another page")
+        }
         generation += 1
         pendingURL = nil
         self.url = url
@@ -224,37 +252,211 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        checkLoaded()
         if let y = scrollAfterLoad, y > 0 { webView.evaluateJavaScript("window.scrollTo(0, \(y))") }
         scrollAfterLoad = nil
         fetchFavicon()
         browser?.changed()
-        noteMissingStyles()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        Self.log("\(webView.url?.absoluteString ?? "a page") did not load: \(error.localizedDescription)")
+        logFailure(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        Self.log("\(webView.url?.absoluteString ?? "a page") did not load: \(error.localizedDescription)")
+        logFailure(error)
     }
 
-    /// A page that loaded with stylesheets that did not apply (a dev server page without its
-    /// CSS was seen once, and could not be made again): which ones, and how their loads ended,
-    /// in browser.log in Switchboard's data folder.
-    private func noteMissingStyles() {
-        let js = "(function(){var l=[].slice.call(document.querySelectorAll('link[rel~=\"stylesheet\"]')).filter(function(x){return !x.sheet&&!x.disabled});"
-            + "if(!l.length)return '';var r=performance.getEntriesByType('resource');"
-            + "return l.map(function(x){var e=r.filter(function(y){return y.name===x.href})[0];"
-            + "return x.href+(e?' (status '+e.responseStatus+', '+e.transferSize+' bytes, '+Math.round(e.duration)+' ms)':' (no request)')}).join('; ')})()"
-        let page = webView.url?.absoluteString ?? ""
-        webView.evaluateJavaScript(js) { v, _ in
-            guard let s = v as? String, !s.isEmpty else { return }
-            MainActor.assumeIsolated { Self.log("\(page) loaded without these stylesheets: \(s)") }
+    /// A load that failed, in browser.log. Not a load that was stopped (you clicked on, -999)
+    /// nor one a plug-in or a download took over: they are not failures.
+    private func logFailure(_ error: Error) {
+        let e = error as NSError
+        // A dev page whose server does not answer: the panel, not a white page.
+        let failing = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? lastRequested
+        if e.domain == NSURLErrorDomain, let u = failing, SessionsDocPanes.isDevHost(u), let what = Self.failureWords(e.code, u) {
+            trouble(u, what, cause: "error \(e.code)")
+            return
+        }
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+        if e.domain == "WebKitErrorDomain" && (e.code == 102 || e.code == 204) { return }   // frame load interrupted; plug-in handled load
+        Self.log("\(webView.url?.absoluteString ?? "a page") did not load: \(e.localizedDescription) (\(e.domain) \(e.code))")
+    }
+
+    // MARK: A page that does not come (dev pages), and a page that crashed
+
+    /// What went wrong, shown in a panel over the page (never a bare white page). nil: all is well.
+    struct Trouble: Equatable {
+        var what: String
+        var since: Date
+        var url: URL
+        var cause: String
+        var attempt = 0
+        var stopped = false
+        /// A slot's server: what Switchboard does about it ("Starting slot 12's server…").
+        var server = ""
+    }
+    @Published var trouble: Trouble? { didSet { browser?.loadChanged() } }
+    /// The last page this tab asked for (a failed load may not say which one).
+    private var lastRequested: URL?
+    private var crashes: [Date] = []
+    private var retry: Task<Void, Never>?
+    /// How long it tries again by itself.
+    static let tryFor: TimeInterval = 120
+
+    /// The words for a failed load of a dev page.
+    static func failureWords(_ code: Int, _ u: URL) -> String? {
+        let host = u.host ?? "The server"
+        switch code {
+        case NSURLErrorCannotConnectToHost:
+            if host.hasSuffix(".internal") { return "\(host) does not answer: om01's server for this page does not run." }
+            return "\(host) does not answer. Its server is not running, or it is starting."
+        case NSURLErrorTimedOut: return "\(host) did not answer in time."
+        case NSURLErrorNetworkConnectionLost: return "\(host) closed the connection."
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "\(host) is not found."
+        case NSURLErrorNotConnectedToInternet: return "This Mac is not connected."
+        case NSURLErrorBadServerResponse, NSURLErrorZeroByteResource: return "The server sent an empty page."
+        default: return nil
+        }
+    }
+
+    /// Something went wrong with this page: show it, and try again every 3 seconds for 2 minutes.
+    func trouble(_ u: URL, _ what: String, cause: String) {
+        if var t = trouble, t.url == u, !t.stopped {
+            t.what = what
+            t.cause = cause
+            trouble = t
+        } else {
+            trouble = Trouble(what: what, since: Date(), url: u, cause: cause)
+            startSlotServer(u)
+        }
+        tryAgain()
+    }
+
+    /// Every 3 seconds: does the server answer with a page? Then the page loads.
+    private func tryAgain() {
+        retry?.cancel()
+        retry = Task { @MainActor [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, !Task.isCancelled, var t = self.trouble, !t.stopped else { return }
+                if Date().timeIntervalSince(t.since) > Self.tryFor {
+                    t.stopped = true
+                    self.trouble = t
+                    self.logTrouble(t, "stopped trying after \(Int(Self.tryFor / 60)) minutes")
+                    return
+                }
+                t.attempt += 1
+                self.trouble = t
+                if await Self.answers(t.url) {
+                    self.webView.load(URLRequest(url: t.url))   // its end comes in didFinish or another failure
+                    return
+                }
+            }
+        }
+    }
+
+    /// Reload now (the panel's button): load it, and try for 2 more minutes.
+    func reloadNow() {
+        guard var t = trouble else { webView.reload(); return }
+        if t.stopped { t.since = Date(); t.attempt = 0; t.stopped = false; trouble = t }
+        crashes = []
+        webView.load(URLRequest(url: t.url))
+        if t.cause != "crash" { tryAgain() }
+    }
+
+    /// The page loaded: the trouble is over, unless the server sent an empty page.
+    private func checkLoaded() {
+        guard let u = webView.url, SessionsDocPanes.isDevHost(u) || trouble != nil else { return }
+        let js = "(function(){var b=document.body;return !!b && !b.innerText.trim() && b.children.length===0 && (!document.head||document.head.children.length===0)})()"
+        webView.evaluateJavaScript(js) { [weak self] v, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if v as? Bool == true, SessionsDocPanes.isDevHost(u) {
+                    self.trouble(u, "The server sent an empty page.", cause: "empty page")
+                    return
+                }
+                if let t = self.trouble {
+                    self.retry?.cancel()
+                    self.trouble = nil
+                    self.logTrouble(t, t.cause == "crash" ? "loaded again" : "the page came back")
+                }
+            }
+        }
+    }
+
+    /// One line in browser.log for each case: what, the host, how long, how it ended.
+    private func logTrouble(_ t: Trouble, _ end: String) {
+        let secs = Int(Date().timeIntervalSince(t.since))
+        Self.log("\(t.url.host ?? "a page") (\(t.cause)): \(t.what) \(t.server.isEmpty ? "" : t.server + " ")"
+                 + "Ended after \(secs) s, \(t.attempt) \(t.attempt == 1 ? "try" : "tries"): \(end). \(t.url.absoluteString)")
+    }
+
+    /// Does the server answer this page with something (a status below 500 and a body)?
+    static func answers(_ u: URL) async -> Bool {
+        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+        req.httpMethod = "GET"
+        guard let (data, resp) = try? await URLSession(configuration: .ephemeral).data(for: req),
+              let http = resp as? HTTPURLResponse else { return false }
+        return http.statusCode < 500 && !data.isEmpty
+    }
+
+    /// The page's process crashed: load it again once; a second crash within a minute stops.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let now = Date()
+        crashes = crashes.filter { now.timeIntervalSince($0) < 60 } + [now]
+        guard let u = webView.url ?? url ?? lastRequested else { return }
+        retry?.cancel()
+        if crashes.count >= 2 {
+            let t = Trouble(what: "This page crashed twice in a minute. It stays closed until you reload it.", since: now, url: u, cause: "crash", stopped: true)
+            trouble = t
+            logTrouble(t, "stopped")
+            return
+        }
+        trouble = Trouble(what: "This page crashed. Loading it again.", since: now, url: u, cause: "crash")
+        webView.load(URLRequest(url: u))
+    }
+
+    /// A slot's page (us.simplero.12.test): when that slot's Puma does not run, start it as
+    /// `bin/agent-cli url` does (`simplero-slot serve 12` in ~/Simplero-12). A test copy only notes
+    /// what it would run.
+    private func startSlotServer(_ u: URL) {
+        guard let plan = SlotServer.plan(for: u) else { return }
+        let n = plan.slot
+        Task.detached(priority: .utility) {
+            if SlotServer.running(n) { return }
+            await MainActor.run { [weak self] in self?.setServer("Starting slot \(n)'s server…") }
+            let result = SBPaths.quiet ? "would run: \(plan.command) in \(plan.folder)" : SlotServer.start(plan)
+            await MainActor.run { [weak self] in
+                self?.setServer(result == nil ? "Slot \(n)'s server is starting." : "Slot \(n)'s server: \(result!)")
+            }
+        }
+    }
+
+    private func setServer(_ s: String) {
+        guard var t = trouble else { return }
+        t.server = s
+        trouble = t
+    }
+
+    /// Copy page report (the tab's menu): the page, its user agent, each stylesheet and how it
+    /// stands, the loads that failed, the last console errors and [vite] lines. On the clipboard
+    /// (a test copy: its own pasteboard).
+    func copyReport() {
+        let page = webView.url?.absoluteString ?? url?.absoluteString ?? ""
+        webView.evaluateJavaScript("window.__sbReport ? window.__sbReport() : ''") { [weak self] v, err in
+            MainActor.assumeIsolated {
+                var text = v as? String ?? ""
+                if text.isEmpty { text = "Page: \(page)\n(No report from the page" + (err.map { ": \($0.localizedDescription)" } ?? ".") + ")" }
+                self?.lastReport = text
+                let pb = SBPaths.quiet ? NSPasteboard(name: NSPasteboard.Name("switchboard-check")) : .general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+            }
         }
     }
 
     static func log(_ line: String) {
+        if SBPaths.quiet { logged.append(line) }
         let text = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
         SBFiles.queue.async {
             let path = SBPaths.data + "/browser.log"
@@ -356,6 +558,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// the page you wanted.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        if action.targetFrame?.isMainFrame == true, let u = action.request.url, ["http", "https"].contains(u.scheme ?? "") { lastRequested = u }
         if action.targetFrame?.isMainFrame != false, let url = action.request.url, SessionsDocPanes.isLoginPage(url) {
             let wanted = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
                 .first { $0.name == "return_to" }?.value.flatMap(URL.init(string:))
@@ -376,8 +579,10 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         } else if action.targetFrame?.isMainFrame != false {
             needsPhoneLink = false
         }
-        // ⌘⇧-click on a link: your own browser. (⌘-click: a new tab here.)
-        if let url = action.request.url, Self.toSystemBrowser(action) {
+        // ⌘⇧-click on a link, or a click on a link to a page that is not a dev page or a Doc: your
+        // own browser. What the page does by itself (redirects, forms, frames) stays here, and so
+        // does an address you typed.
+        if let url = action.request.url, Self.toSystemBrowser(action) || Self.clickedOut(action) {
             SessionsLinkOpener.openInSystemBrowser(url)
             decisionHandler(.cancel)
             return
@@ -394,6 +599,13 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        // A dev server that is not ready (502, 503, 504): the panel says so and tries again.
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse, [502, 503, 504].contains(http.statusCode),
+           let u = http.url, SessionsDocPanes.isDevHost(u) {
+            decisionHandler(.cancel)
+            trouble(u, "\(u.host ?? "The server") answered \(http.statusCode): its server is not ready.", cause: "status \(http.statusCode)")
+            return
+        }
         decisionHandler(response.canShowMIMEType || !response.isForMainFrame ? .allow : .download)
     }
 
@@ -424,7 +636,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// A link with target=_blank or window.open: a new tab next to this one.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url, Self.toSystemBrowser(action) {
+        if let url = action.request.url, Self.toSystemBrowser(action) || Self.clickedOut(action) {
             SessionsLinkOpener.openInSystemBrowser(url)
             return nil
         }
@@ -438,6 +650,14 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         page.url = action.request.url
         browser.add(page, after: self)
         return page.webView
+    }
+
+    /// A link you clicked (in the page, or one that opens a new tab) to a web page that is not a
+    /// dev page or a Doc. A window the page's script opens (an OAuth popup) stays here.
+    private static func clickedOut(_ action: WKNavigationAction) -> Bool {
+        guard action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false,
+              let url = action.request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        return !SessionsDocPanes.belongsInBrowser(url)
     }
 
     /// A link you ⌘⇧-clicked (a web link): it goes to your own browser.
@@ -655,11 +875,11 @@ final class DocWebView: WKWebView {
         case ([.command, .shift], "g"): if owner?.findText.isEmpty == false { owner?.find(backwards: true); return true }
         default: break
         }
-        // ⌘ arrows (⇧ to select) move in the page's text or scroll it.
-        if event.modifierFlags.contains(.command), (123...126).contains(event.keyCode) {
-            keyDown(with: event)
-            return true
-        }
+        // ⌘ arrows (⇧ to select) go to the page through WebKit's own key equivalent handling
+        // (super), which gives key combos to the page and knows an event WebKit sends again. A
+        // keyDown from here sent that event up to the window, which handed it back here as a key
+        // equivalent: a loop that ended the app (AppKit's _enumeratingSubviewsCount assertion,
+        // Calvin's ⌘← in a page, 2026-11-29).
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
         let action: Selector?
@@ -683,5 +903,205 @@ extension NSView {
         var v: NSView? = superview
         while let x = v { if let d = x as? DocWebView { return d }; v = x.superview }
         return nil
+    }
+}
+
+/// Stylesheets that go wrong in a page (a dev server page without its CSS, also after it had
+/// loaded). A script in each page checks every stylesheet after the page loads, when its
+/// stylesheets change, and when the tab comes back into view: a stylesheet that did not load, a
+/// link without a stylesheet, a stylesheet that had rules and has none now. Each problem goes
+/// to browser.log with the last console errors and [vite] lines, and the stylesheet is loaded
+/// again once, past the cache; whether that fixed it goes to the log too.
+@MainActor
+final class StyleWatch: NSObject, WKScriptMessageHandler {
+    static let shared = StyleWatch()
+
+    static func prepare(_ controller: WKUserContentController) {
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        controller.add(shared, name: "sbStyles")
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let m = message.body as? [String: Any] else { return }
+        let page = m["url"] as? String ?? "a page"
+        switch m["type"] as? String {
+        case "problem":
+            let recent = (m["recent"] as? [String] ?? []).joined(separator: " | ")
+            for st in m["styles"] as? [[String: Any]] ?? [] {
+                DocPage.log("\(page) stylesheet \(st["href"] as? String ?? "?"): \(st["what"] as? String ?? "?") (seen when \(m["why"] as? String ?? "?"))"
+                            + (recent.isEmpty ? "" : ". Last lines: \(recent)"))
+            }
+        case "repair":
+            let ok = m["ok"] as? Bool == true
+            DocPage.log("\(page) stylesheet \(m["href"] as? String ?? "?"): loaded again past the cache: \(ok ? "fixed" : "not fixed") (\(m["what"] as? String ?? ""))")
+        default:
+            break
+        }
+    }
+
+    static let script = #"""
+    (function () {
+      if (window.__sbStyles) return;
+      window.__sbStyles = true;
+      var post = function (m) { try { window.webkit.messageHandlers.sbStyles.postMessage(m); } catch (e) {} };
+      // The last 2 minutes of console errors and warnings, page errors and [vite] lines.
+      var recent = [];
+      var keep = function (s) {
+        var now = Date.now();
+        recent.push([now, String(s).slice(0, 300)]);
+        while (recent.length && (recent[0][0] < now - 120000 || recent.length > 60)) recent.shift();
+      };
+      var stamp = function (r) { return new Date(r[0]).toISOString().slice(11, 19) + ' ' + r[1]; };
+      var wrap = function (name, all) {
+        var orig = console[name];
+        if (!orig) return;
+        console[name] = function () {
+          try {
+            var text = [].slice.call(arguments).map(function (a) { return typeof a === 'string' ? a : (a && a.message) || String(a); }).join(' ');
+            if (all || /^\[vite\]/.test(text)) keep(name + ': ' + text);
+          } catch (e) {}
+          return orig.apply(this, arguments);
+        };
+      };
+      wrap('error', true); wrap('warn', true); wrap('log', false); wrap('info', false); wrap('debug', false);
+      var failed = {};
+      var soon;
+      addEventListener('error', function (e) {
+        var t = e.target;
+        if (t && t.tagName === 'LINK') { failed[t.href] = true; keep('stylesheet did not load: ' + t.href); soon('a stylesheet did not load'); }
+        else if (e.message) keep('error: ' + e.message + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : ''));
+      }, true);
+      addEventListener('load', function (e) { var t = e.target; if (t && t.tagName === 'LINK') { delete failed[t.href]; t.__sbLoaded = true; } }, true);
+      addEventListener('unhandledrejection', function (e) { var r = e.reason; keep('unhandled: ' + ((r && r.message) || r)); });
+      var count = function (s) { try { return s.cssRules.length; } catch (e) { return -1; } };
+      // A stylesheet by its address without the query (Vite adds ?t= when it updates one).
+      var keyOf = function (href) { return String(href).split('?')[0]; };
+      var had = {}, repaired = {};
+      var links = function () {
+        return [].slice.call(document.querySelectorAll('link[rel~="stylesheet"]')).filter(function (l) { return !l.disabled && l.href; });
+      };
+      var check = function (why) {
+        var probs = [];
+        links().forEach(function (l) {
+          var key = keyOf(l.href);
+          if (!l.__sbAt) l.__sbAt = Date.now();
+          if (failed[l.href]) { probs.push([l, 'its load failed']); return; }
+          if (!l.sheet) {
+            var s = Math.round((Date.now() - l.__sbAt) / 1000);
+            if (l.__sbLoaded || s > 10) probs.push([l, l.__sbLoaded ? 'it loaded but has no stylesheet' : 'no stylesheet after ' + s + ' s']);
+            return;
+          }
+          var n = count(l.sheet);
+          if (n === 0 && (had[key] || 0) > 0) probs.push([l, '0 rules (it had ' + had[key] + ')']);
+          if (n > (had[key] || 0)) had[key] = n;
+        });
+        [].slice.call(document.querySelectorAll('style')).forEach(function (st, i) {
+          var key = 'style ' + (st.getAttribute('data-vite-dev-id') || i);
+          var n = st.sheet ? count(st.sheet) : 0;
+          if (n === 0 && (had[key] || 0) > 0) probs.push([st, '0 rules (it had ' + had[key] + ')', key]);
+          if (n > (had[key] || 0)) had[key] = n;
+        });
+        if (!probs.length) return;
+        post({ type: 'problem', why: why, url: location.href, recent: recent.slice(-6).map(stamp),
+               styles: probs.map(function (p) { return { href: p[2] || p[0].href, what: p[1] }; }) });
+        probs.forEach(function (p) { if (p[0].tagName === 'LINK') repair(p[0]); });
+      };
+      // One repair for each stylesheet address: load it again past the cache (a new link).
+      var repair = function (l) {
+        var key = l.href.replace(/[?&]sb_refetch=\d+/, '');
+        if (repaired[key]) return;
+        repaired[key] = true;
+        var c = l.cloneNode(true);
+        var href = l.href.replace(/[?&]sb_refetch=\d+/, '');
+        c.href = href + (href.indexOf('?') < 0 ? '?' : '&') + 'sb_refetch=' + Date.now();
+        var done = function (ok, what) {
+          post({ type: 'repair', url: location.href, href: href, ok: ok, what: what });
+          if (ok && l.parentNode) l.parentNode.removeChild(l);
+        };
+        c.addEventListener('load', function () {
+          var n = c.sheet ? count(c.sheet) : 0;
+          done(!!c.sheet && n !== 0, !c.sheet ? 'loaded again, still no stylesheet' : n < 0 ? 'loaded again' : 'loaded again with ' + n + ' rules');
+        }, { once: true });
+        c.addEventListener('error', function () { done(false, 'the new load failed too'); }, { once: true });
+        if (l.parentNode) l.parentNode.insertBefore(c, l.nextSibling); else document.head.appendChild(c);
+      };
+      var timer = null;
+      soon = function (why) { clearTimeout(timer); timer = setTimeout(function () { check(why); }, 1500); };
+      var watch = function () {
+        links().forEach(function (l) { if (!l.__sbAt) l.__sbAt = Date.now(); });
+        new MutationObserver(function () { soon('the stylesheets changed'); })
+          .observe(document.head || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'disabled', 'media'] });
+      };
+      if (document.readyState === 'complete') { watch(); soon('the page loaded'); }
+      else addEventListener('load', function () { watch(); soon('the page loaded'); });
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') soon('the tab came back into view'); });
+      addEventListener('pageshow', function (e) { if (e.persisted) soon('the page came back (back or forward)'); });
+      // Copy page report (the tab's menu).
+      window.__sbReport = function () {
+        var out = ['Page: ' + location.href, 'User agent: ' + navigator.userAgent, 'Time: ' + new Date().toISOString(), '', 'Stylesheets:'];
+        links().forEach(function (l) {
+          var n = l.sheet ? count(l.sheet) : null;
+          out.push('- ' + l.href + ': ' + (failed[l.href] ? 'load failed' : n === null ? 'no stylesheet' : n < 0 ? 'loaded (another site: its rules cannot be read)' : n + ' rules'));
+        });
+        [].slice.call(document.querySelectorAll('style')).forEach(function (st, i) {
+          out.push('- <style> ' + (st.getAttribute('data-vite-dev-id') || i) + ': ' + (st.sheet ? count(st.sheet) : 0) + ' rules');
+        });
+        var bad = performance.getEntriesByType('resource').filter(function (r) {
+          return r.responseStatus >= 400 || (r.responseStatus === 0 && r.name.indexOf(location.origin) === 0 && r.transferSize === 0 && r.decodedBodySize === 0);
+        });
+        out.push('', 'Resources that failed (' + bad.length + '):');
+        bad.slice(0, 40).forEach(function (r) { out.push('- ' + r.name + ' (status ' + r.responseStatus + ', ' + r.transferSize + ' bytes, ' + Math.round(r.duration) + ' ms)'); });
+        out.push('', 'Console errors and [vite] lines, last 2 minutes:');
+        recent.forEach(function (r) { out.push(stamp(r)); });
+        return out.join('\n');
+      };
+    })();
+    """#
+}
+
+/// The dev server of a Simplero slot (~/Simplero-N, pages at *.simplero.N.test, *.simplerosites.N.test).
+enum SlotServer {
+    struct Plan { let slot: Int; let folder: String; let command: String }
+
+    /// The slot of a page, and how its server starts.
+    static func plan(for u: URL) -> Plan? {
+        guard let host = u.host?.lowercased(), host.hasSuffix(".test") else { return nil }
+        let parts = host.split(separator: ".")
+        guard parts.count >= 3, let n = Int(parts[parts.count - 2]), n > 0 else { return nil }
+        return Plan(slot: n, folder: "~/Simplero-\(n)", command: "simplero-slot serve \(n)")
+    }
+
+    /// The slot's Puma runs: puma-dev starts it with ~/.puma-dev/N/tmp/puma-dev-… in its command
+    /// (as `simplero-slot list` looks for it).
+    static func running(_ n: Int) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/ps")
+        p.arguments = ["-axo", "command="]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).contains("/.puma-dev/\(n)/tmp/puma-dev-")
+    }
+
+    /// Start it. nil when it started; else what went wrong.
+    static func start(_ plan: Plan) -> String? {
+        let folder = SBPaths.expand(plan.folder)
+        guard FileManager.default.fileExists(atPath: folder) else { return "\(plan.folder) is not there" }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-lc", plan.command]
+        p.currentDirectoryURL = URL(fileURLWithPath: folder)
+        let err = Pipe()
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = err
+        guard (try? p.run()) != nil else { return "\(plan.command) did not run" }
+        let data = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        if p.terminationStatus == 0 { return nil }
+        let msg = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return msg.isEmpty ? "\(plan.command) failed" : String(msg.suffix(200))
     }
 }

@@ -696,6 +696,22 @@ final class SessionsAPI {
                 case "noteplace": b.notePos = nil; b.noteShown = true   // its first place
                 case "system": b.openFrontInSystemBrowser()                 // "Open in browser"
                 case "phone": b.front.map { $0.setPhone(!$0.phone) }        // Phone (⌘⇧M), on or off
+                case "report": b.front?.copyReport()                        // Copy page report (the tab's menu)
+                case "crash":                                               // the page's process dies, as in a crash
+                    // WebKit's own way to end the page's process; without it, what a crash calls.
+                    if let page = b.front {
+                        let web = page.webView
+                        if let sel = ["_killWebContentProcessAndResetState", "_killWebContentProcess"].map({ Selector($0) }).first(where: { web.responds(to: $0) }) {
+                            web.perform(sel)
+                            handled = "killed with \(NSStringFromSelector(sel))"
+                        } else {
+                            page.webViewWebContentProcessDidTerminate(web)
+                            handled = "no way to end the process here: told the page it crashed"
+                        }
+                    }
+                case "reloadnow": b.front?.reloadNow()                      // the panel's Reload now
+                case "hide": b.setHidden(true)                              // Hide browser (⌘⇧B)
+                case "show": b.setHidden(false)
                 default: break
                 }
                 if let k = req.json["key"] as? String {
@@ -707,8 +723,18 @@ final class SessionsAPI {
                     default: break
                     }
                     RunLoop.current.run(until: Date().addingTimeInterval(0.15))
-                    let mods: NSEvent.ModifierFlags = req.json["shift"] as? Bool == true ? [.command, .shift] : [.command]
-                    let chars = req.json["shift"] as? Bool == true ? k.uppercased() : k
+                    // "mods": "none" | "ctrl" | "ctrl+shift" | "cmd+shift" (default ⌘; "shift": true for ⌘⇧).
+                    // Keys by name: "esc", "tab", "left", "right".
+                    var mods: NSEvent.ModifierFlags = req.json["shift"] as? Bool == true ? [.command, .shift] : [.command]
+                    switch req.json["mods"] as? String {
+                    case "none": mods = []
+                    case "ctrl": mods = [.control]
+                    case "ctrl+shift": mods = [.control, .shift]
+                    case "cmd+shift": mods = [.command, .shift]
+                    default: break
+                    }
+                    let named: [String: String] = ["esc": "\u{1b}", "tab": "\t", "left": "\u{f702}", "right": "\u{f703}"]
+                    let chars = named[k] ?? (req.json["shift"] as? Bool == true ? k.uppercased() : k)
                     if let w, let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
                                                         windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
                                                         isARepeat: false, keyCode: 0) {
@@ -720,6 +746,12 @@ final class SessionsAPI {
             var out = SessionsAPI.browserState(ws, window: controller.window)
             out["key_handled"] = handled
             out["opened"] = SessionsLinkOpener.lastOpened   // a test copy: "system …" went to your own browser
+            out["report"] = SessionsDocPanes.shared.browsers[ws]?.front?.lastReport ?? ""
+            // {"slotplan": url}: the slot, folder and command a slot page's server would start with.
+            if let s = req.json["slotplan"] as? String, let u = URL(string: s) {
+                out["slotplan"] = SlotServer.plan(for: u).map { ["slot": $0.slot, "folder": $0.folder, "command": $0.command, "running": SlotServer.running($0.slot)] as [String: Any] } ?? NSNull()
+            }
+            out["log"] = DocPage.logged   // a test copy: the lines it wrote to browser.log
             return (200, out)
         case ("POST", "/sb/docpane"):
             // For checks: open a page next to the session of a terminal (?id), as a Doc link does.
@@ -859,16 +891,55 @@ final class SessionsAPI {
         case ("GET", "/sb/history"), ("POST", "/sb/history"):
             // For checks: back and forward between sessions. POST {visit: key} | {go: "back"|"forward"} |
             // {jump_back: i} | {jump_forward: i}; the answer is the state and the History menu's lines.
+            // {min_stay: s}: how long a stay counts as a visit (1 s; checks set more, so slow calls
+            // do not count as a stay). {reset: true}: an empty history (the session in front is current). {type_in: terminal id,
+            // key: "y"}: that terminal gets the keyboard and a key goes through the app's key path.
+            // {titlebar: "back"|"forward", do: "click"|"pick", i: n}: the title bar button's click,
+            // or item n of its menu. The answer also has the title bar buttons: on, tooltip, menu.
             let h = SessionHistory.shared
+            var buttons = SessionsAPI.mainWindow().map { ($0.tabGroup?.selectedWindow ?? $0).sessionsHistoryButtons } ?? []
             if req.method == "POST" {
+                if let m = req.json["min_stay"] as? Double { SessionHistory.minStay = m }
+                if req.json["reset"] as? Bool == true {
+                    let f = SessionsStore.shared.focusedSurfaceID
+                    h.resetForCheck(current: SessionsStore.shared.payload?.s.first { $0.sf == f && $0.isOpen }?.k)
+                }
                 if let k = req.json["visit"] as? String { h.visited(k) }
                 switch req.json["go"] as? String { case "back": h.goBack("check: back"); case "forward": h.goForward("check: forward"); default: break }
                 if let i = req.json["jump_back"] as? Int { h.jump(toBack: i, via: "check: History") }
                 if let i = req.json["jump_forward"] as? Int { h.jump(toForward: i, via: "check: History") }
+                if let tid = req.json["type_in"] as? String, let tv = surface(tid), let w = tv.window {
+                    w.makeFirstResponder(tv)
+                    let ch = req.json["key"] as? String ?? "y"
+                    if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: w.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch,
+                                                 isARepeat: false, keyCode: 16) {
+                        // Into the event queue, as a key press comes: the app's key monitors see it.
+                        NSApp.postEvent(ev, atStart: false)
+                    }
+                }
+                if let which = req.json["titlebar"] as? String, let b = buttons.first(where: { $0.isBack == (which == "back") }) {
+                    if req.json["do"] as? String == "pick" {
+                        let m = b.buildMenu()
+                        if let i = req.json["i"] as? Int, m.items.indices.contains(i), m.items[i].isEnabled { m.performActionForItem(at: i) }
+                    } else if b.isEnabled {
+                        b.step()
+                    }
+                }
+                buttons = SessionsAPI.mainWindow().map { ($0.tabGroup?.selectedWindow ?? $0).sessionsHistoryButtons } ?? []
             }
+            func info(_ b: SessionsHistoryButton) -> [String: Any] {
+                b.refresh()
+                return ["enabled": b.isEnabled, "tooltip": b.toolTip ?? "", "menu": b.buildMenu().items.map { ($0.isEnabled ? "" : "(off) ") + $0.title },
+                        "frame": [Int(b.frame.minX), Int(b.frame.minY), Int(b.frame.width), Int(b.frame.height)], "in_window": b.window != nil]
+            }
+            var bar: [String: Any] = [:]
+            for b in buttons { bar[b.isBack ? "back" : "forward"] = info(b) }
             let menu = h.menu { title, checked, _ in let m = NSMenuItem(title: title, action: nil, keyEquivalent: ""); m.state = checked ? .on : .off; return m }
             return (200, ["back": h.back, "forward": h.forward, "current": (h.current as Any?) ?? NSNull(),
-                          "can_back": h.canGoBack, "can_forward": h.canGoForward,
+                          "can_back": h.canGoBack, "can_forward": h.canGoForward, "used": h.currentIsUsed, "titlebar": bar,
+                          "visited_at": h.visitedAt, "min_stay": SessionHistory.minStay,
+                          "focused": (SessionsStore.shared.focusedSurfaceID as Any?) ?? NSNull(),
                           "menu": menu.items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓ " : "") + $0.title }])
         case ("POST", "/sb/framecheck"):
             // For checks: the Switchboard window's frame (the tab in front and every tab), and a
@@ -880,12 +951,18 @@ final class SessionsAPI {
                 front.setFrame(NSRect(x: f[0], y: f[1], width: f[2], height: f[3]), display: true)
             }
             if let l = req.json["want"] as? String { SBSpares.shared.want(l.isEmpty ? nil : l) }
+            // {"activate": true}: the app comes to the front and this window becomes key, as for a
+            // person at the Mac (only for checks on a QA machine: a key event then reaches it).
+            if req.json["activate"] as? Bool == true {
+                NSApp.activate(ignoringOtherApps: true)
+                front.makeKeyAndOrderFront(nil)
+            }
             if let a = req.json["appearance"] as? String {   // "dark", "light", "" (the system's)
                 NSApp.appearance = a == "dark" ? NSAppearance(named: .darkAqua) : a == "light" ? NSAppearance(named: .aqua) : nil
                 front.appearance = NSApp.appearance   // Ghostty gives the window its theme's look
             }
             func r(_ w: NSWindow) -> [Int] { [Int(w.frame.minX), Int(w.frame.minY), Int(w.frame.width), Int(w.frame.height)] }
-            return (200, ["front": r(front), "tabs": (front.tabGroup?.windows ?? [front]).map(r),
+            return (200, ["front": r(front), "key": front.isKeyWindow, "active": NSApp.isActive, "tabs": (front.tabGroup?.windows ?? [front]).map(r),
                           "spares": SBSpares.shared.spares.values.compactMap { $0.controller.window }.map(r)])
         case ("GET", "/sb/spares"):
             // For checks: the spares (Claude started ahead of time, one per login).

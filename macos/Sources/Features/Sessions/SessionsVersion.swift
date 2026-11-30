@@ -104,6 +104,12 @@ struct SessionsTitlebarBadge: View {
     var body: some View {
         HStack(spacing: 6) {
             Spacer(minLength: 0)
+            // Back and forward between sessions (⌘[ ⌘]); hold, right-click or ▾ for the list.
+            HStack(spacing: 2) {
+                SessionsHistoryButtonView(back: true)
+                SessionsHistoryButtonView(back: false)
+            }
+            .padding(.trailing, 4)
             Text(version.label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -127,7 +133,29 @@ struct SessionsTitlebarBadge: View {
     }
 }
 
+/// The title bar's ‹ or › (SessionsHistoryButton).
+struct SessionsHistoryButtonView: NSViewRepresentable {
+    let back: Bool
+    func makeNSView(context: Context) -> SessionsHistoryButton { SessionsHistoryButton(back: back) }
+    func updateNSView(_ view: SessionsHistoryButton, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SessionsHistoryButton, context: Context) -> CGSize? {
+        CGSize(width: SessionsHistoryButton.width, height: SessionsHistoryButton.height)
+    }
+}
+
 extension NSWindow {
+    /// The title bar's ‹ and › buttons (for checks).
+    @MainActor
+    var sessionsHistoryButtons: [SessionsHistoryButton] {
+        guard let vc = titlebarAccessoryViewControllers.first(where: { $0.identifier == NSUserInterfaceItemIdentifier("sessions.badge") }) else { return [] }
+        var out: [SessionsHistoryButton] = []
+        var stack: [NSView] = [vc.view]
+        while let v = stack.popLast() {
+            if let b = v as? SessionsHistoryButton { out.append(b) } else { stack += v.subviews }
+        }
+        return out.sorted { $0.isBack && !$1.isBack }
+    }
+
     /// Add the name/version badge to the title bar once.
     @MainActor
     func addSessionsBadge() {

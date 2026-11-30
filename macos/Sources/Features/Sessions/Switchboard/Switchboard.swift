@@ -185,6 +185,9 @@ final class Switchboard {
             SessionsStore.shared.showFailure("Another program keeps the session list (\(SBPaths.registry)): another Switchboard, or the old session helper. This window shows your sessions but does not save changes to the list.")
         }
         Task { @MainActor in
+            // Back and forward do not count the tabs that come and go while the sessions come back.
+            SessionHistory.shared.beginRestore()
+            defer { SessionHistory.shared.endRestore() }
             // The app opens one plain shell at launch. After a restart the sessions come
             // back as tabs of the one window, so that untouched one closes.
             let initial = NSApp.windows.filter { $0.windowController is BaseTerminalController }
@@ -790,6 +793,8 @@ final class Switchboard {
                     reg.sessions[key]?.custom_name = true
                     if let t = a.transcriptTitle { reg.sessions[key]?.rename_seen = t }
                 }
+                // Back and forward knew it by the terminal's key: they follow it to this row.
+                reg.sessions[key]?.was = old
             }
             var e = reg.sessions[key] ?? {
                 var n = SBEntry(key: key, agent: a.kind)

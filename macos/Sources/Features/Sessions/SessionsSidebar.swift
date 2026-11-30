@@ -252,6 +252,9 @@ final class SessionsStore: ObservableObject {
                 default: break
                 }
             }
+            // A key you type in the session in front (its terminal, its page or the panel): the
+            // session counts as a visit for back and forward, also when you leave within a second.
+            if !mods.contains(.command) { self.noteTyped(in: event.window) }
             return event
         }
         // Where you click: in the pane's page or not (see pageHasYou).
@@ -355,6 +358,24 @@ final class SessionsStore: ObservableObject {
     /// not a switch.
     static var quietUntil = Date.distantPast
 
+    /// The session back and forward last saw in front, and since when its terminal is in front.
+    private var historyFront: String?
+    private var frontSince = Date()
+    var historyFrontKey: String? { historyFront }
+    /// Look at the session in front again on the next refresh (after a restart's tabs settled).
+    func forgetHistoryFront() { historyFront = nil; frontSince = Date() }
+
+    /// You typed a key in a window: when it went to the session in front (its terminal, its
+    /// page or the panel, not the sidebar), that session counts as a visit.
+    func noteTyped(in window: NSWindow?) {
+        let h = SessionHistory.shared
+        guard !h.currentIsUsed, let k = historyFront, k == h.current,
+              let w = window ?? NSApp.keyWindow, w.windowController is BaseTerminalController else { return }
+        let side = SessionsWeb.shared.webView
+        if let r = w.firstResponder as? NSView, r === side || r.isDescendant(of: side) { return }
+        h.used()
+    }
+
     func refreshFocus() {
         guard Date() >= Self.quietUntil else { return }
         // In another app no window is key: the session in front is still the one the window
@@ -375,13 +396,19 @@ final class SessionsStore: ObservableObject {
             let was = payload?.s.first { $0.isOpen && $0.sf != nil && $0.sf == focusedSurfaceID }
             if let was, !was.isPinned, let id, payload?.s.first(where: { $0.sf == id && $0.isOpen })?.isPinned == true { pinReturn = was.k }
             focusedSurfaceID = id
+            frontSince = Date()
             SessionsWeb.shared.setFocus(id)
             SessionsWeb.banner.pushBannerContext()
-            // Back and forward, like a browser.
             if let id, let s = payload?.s.first(where: { $0.sf == id && $0.isOpen }) {
-                SessionHistory.shared.visited(s.k)
                 SessionSwitchLog.front(s)
             }
+        }
+        // Back and forward, like a browser: the session in front. Also when its row comes some
+        // seconds after its terminal (a new session, a reopened one, a pin's new terminal): the
+        // terminal is in front first, and only then do we know which session it is.
+        if let id, let s = payload?.s.first(where: { $0.sf == id && $0.isOpen }), s.k != historyFront {
+            historyFront = s.k
+            SessionHistory.shared.visited(s.k, at: frontSince)
         }
         recordVisit()
         if let p = picked, let s = payload?.s.first(where: { $0.k == p }), s.sf == id { picked = nil }
@@ -537,7 +564,7 @@ struct SessionsSidebarContainer<Content: View>: View {
 
     /// The browser of this window's session, while it has tabs and is not in a window of its own.
     private var shownBrowser: SessionBrowser? {
-        guard let ws = sessionID, let b = panes.browsers[ws], b.isOpen, !b.popped else { return nil }
+        guard let ws = sessionID, let b = panes.browsers[ws], b.isOpen, !b.popped, !b.hidden else { return nil }
         return b
     }
 

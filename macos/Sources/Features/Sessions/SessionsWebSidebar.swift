@@ -72,7 +72,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     /// Whether the ‹ and › buttons can go anywhere.
     func setHistory(back: Bool, forward: Bool) {
         guard path == "sidebar" else { return }
-        webView.evaluateJavaScript("window.Sessions && Sessions.setHistory && Sessions.setHistory(\(back), \(forward))")
+        // With when you last visited each session: the Visited sort and its times.
+        webView.evaluateJavaScript("window.Sessions && Sessions.setHistory && Sessions.setHistory(\(back), \(forward), \(SessionHistory.shared.visitTimesJSON))")
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -118,6 +119,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             }
         }
         var ctx: [String: Any] = ["surfaces": surfaces, "tabs": tabs, "board": SBBoard.shared.summary]
+        // The session's browser while it is hidden (⌘⇧B): the panel offers it again, with its tab count.
+        if let ws = (shown?.windowController as? TerminalController)?.sessionsWorkspace,
+           let b = SessionsDocPanes.shared.browsers[ws], b.isOpen, b.hidden {
+            ctx["browser"] = ["tabs": b.tabs.count]
+        }
         let v = SessionsVersion.shared
         if v.updateAvailable { ctx["update"] = ["running": v.runningBuild, "installed": v.installedBuild] }
         guard let data = try? JSONSerialization.data(withJSONObject: ctx, options: [.sortedKeys]),
@@ -390,6 +396,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             SessionsLinkOpener.open(url)
         case "seen":
             if let k = body["k"] as? String, let t = (body["t"] as? NSNumber)?.doubleValue { Switchboard.shared.noteSeen(k, at: t) }
+        case "showBrowser":
+            // The panel's Browser button: the hidden browser of this session shows again.
+            if let ws = (webView.window?.windowController as? TerminalController)?.sessionsWorkspace {
+                SessionsDocPanes.shared.browsers[ws]?.setHidden(false)
+            }
         case "changes":
             // The files chip in the panel: what this session changed.
             guard let k = body["k"] as? String else { return }
@@ -996,7 +1007,12 @@ enum SessionsLinkHelper {
     case "$1" in -h|--help) sed -n '5,6p' "$0" | sed 's/^# //'; exit 0 ;; esac
     """# + "\n" + prelude + "\n" + #"""
     json() { printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,""); if (NR>1) printf "\\n"; print}'; }
-    send() { [ -n "$port" ] && curl -sf -m 3 -o /dev/null -H "x-token: $token" -H "Content-Type: application/json" -d "$1" "http://127.0.0.1:$port/sb/openlink"; }
+    # Says so when the link goes to your own browser: the session's browser takes .test, .internal and Doc links.
+    send() {
+      [ -n "$port" ] || return 1
+      out=$(curl -sf -m 3 -H "x-token: $token" -H "Content-Type: application/json" -d "$1" "http://127.0.0.1:$port/sb/openlink") || return 1
+      case "$out" in *'"route":"browser"'*) echo "switchboard-open: $2 opens in your own browser (the session's browser takes only .test, .internal and Doc links)" ;; esac
+    }
     note=""; hasnote=0; take=0
     for a in "$@"; do
       if [ $take = 1 ]; then note="$a"; hasnote=1; take=0; continue; fi
@@ -1009,7 +1025,7 @@ enum SessionsLinkHelper {
       body="{\"url\":\"$(json "$a")\",\"tty\":\"$tty\""
       [ $hasnote = 1 ] && [ $sent = 0 ] && body="$body,\"note\":\"$(json "$note")\""
       sent=1
-      send "$body}" && continue
+      send "$body}" "$a" && continue
       open "$a"
     done
     if [ $sent = 0 ] && [ $hasnote = 1 ]; then
@@ -1101,6 +1117,11 @@ enum SessionsLinkOpener {
                 if SBPaths.quiet { lastOpened.append("tab " + url.absoluteString) }
                 return
             }
+        }
+        // Not a dev page or a Doc: your own browser.
+        if nextToSession, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), !SessionsDocPanes.belongsInBrowser(url) {
+            openInSystemBrowser(url)
+            return
         }
         if SBPaths.quiet { lastOpened.append((background ? "background " : "") + url.absoluteString); return }
         let web = ["http", "https"].contains(url.scheme?.lowercased() ?? "")

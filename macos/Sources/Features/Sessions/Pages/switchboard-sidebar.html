@@ -465,6 +465,10 @@ let deep = false, deepBusy = false, deepGen = 0, convHits = [], convTotal = 0, i
 const HOME_FOLDER = '~/Simplero';
 let newCwd = HOME_FOLDER;
 let visits = store.get('visits', {});
+// When you last visited each session: the same times back and forward (⌘[ ⌘]) go by
+// (SessionsHistory.swift). The Visited sort and its times use them. The session in front: now.
+let histVisits = {};
+const visitedAt = s => (s.o && s.sf && s.sf === focusSf) ? Date.now()/1000 : (histVisits[s.k] || 0);
 // When you last had each session in front (also while you stay in it). Answers from before the
 // first run of this do not count as new.
 const seen = store.get('seen', {});
@@ -563,7 +567,7 @@ window.Sessions = {
   // Switchboard went to the background (true) or came back (false).
   away(on){ awaySig = on ? rowSig() : null; },
   // Back and forward: whether the ‹ and › buttons can go anywhere.
-  setHistory(b, f){ $('#navBack').disabled = !b; $('#navFwd').disabled = !f; },
+  setHistory(b, f, v){ $('#navBack').disabled = !b; $('#navFwd').disabled = !f; if (v){ histVisits = v; render(); } },
   // ⌘P: start at the session in front.
   focusSearch(){ cur = null; q.focus(); q.select(); if (!cur) cur = initialCursor(); applyCursor(true); },
   // ⌘N: the New session form.
@@ -796,7 +800,7 @@ function cmp(c){
   const since = s => needsMemo[s.k]?.since || s.nsn || s.fa || s.la || 0;
   // Priority sessions (marked, or in a priority column of the Board) come first in every sort.
   const first = f => (a,b) => (b.pri ? 1 : 0) - (a.pri ? 1 : 0) || f(a,b);
-  if (c.sort === 'visited') return first((a,b) => (visits[b.k]||0) - (visits[a.k]||0) || (b.la||0) - (a.la||0));
+  if (c.sort === 'visited') return first((a,b) => visitedAt(b) - visitedAt(a) || (b.la||0) - (a.la||0));
   if (c.sort === 'active') return first((a,b) => (b.la||0) - (a.la||0));
   if (c.sort === 'name') return first((a,b) => a.n.localeCompare(b.n));
   if (c.sort === 'manual') return first((a,b) => manualIndex(a) - manualIndex(b));
@@ -886,6 +890,16 @@ function bkHTML(s){
   return b ? `<span class="bk" style="--col:var(--c-${esc(b.c)})" title="On the Board (⌘B) in ${esc(b.n)}. Right-click › Move to column to move it."><i></i>${esc(b.n)}</span>` : '';
 }
 
+// The time on a row: when you last visited it in the Visited sort, else its last activity.
+function ageHTML(s, ci){
+  if (ci != null && colState[ci]?.sort === 'visited'){
+    const t = visitedAt(s), front = s.o && s.sf && s.sf === focusSf;
+    const tip = front ? 'You are in it now' : t ? `You last visited it ${ago(t) === 'now' ? 'just now' : ago(t) + ' ago'}` : 'Not visited yet';
+    return `<span class="age" title="${tip}">${t ? ago(t) : '–'}</span>`;
+  }
+  return `<span class="age" title="Last activity${s.la ? ' ' + ago(s.la) + (ago(s.la) === 'now' ? '' : ' ago') : ''}">${ago(s.la)}</span>`;
+}
+
 function itemHTML(s, ci){
   if ((s.o && s.be !== 'ghostty') || s.el){
     // Running in another terminal (cmux) or the Claude app: one line. A click asks, then moves it here.
@@ -916,7 +930,7 @@ function itemHTML(s, ci){
     <span class="ico" title="${esc(tip)}" style="color:${sel ? 'var(--sel-ink)' : `var(${L[3]})`}">${ic(L[0], 14, 2.2, st==='working'?'spin':'')}</span>
     <span class="body">
       <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${bkHTML(s)}
-        <span class="age">${ago(s.la)}</span>
+        ${ageHTML(s, ci)}
       </span>
       <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>
       <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>

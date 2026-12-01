@@ -70,7 +70,7 @@ def check(name,ok,extra=""):
     if not ok: fails.append(name)
 
 # Test pages, served from this script.
-PORT=8766
+PORT=8769
 WEB=f"{D}/browserqa-web"; os.makedirs(WEB,exist_ok=True)
 open(f"{WEB}/p1.html","w").write("""<!doctype html><meta charset="utf-8"><title>Edit price · simplero</title>
 <body style="font:15px -apple-system;padding:30px;background:#eef0f4"><h1>Edit price</h1>
@@ -396,10 +396,10 @@ def system():
     P5=f"http://127.0.0.1:{PORT}/p2.html?from=terminal"
     sh=call("POST","/new",{"tab_of":sess()["sf"],"focus":False,"cwd":"/tmp","input":f"clear; echo 'Look: {P5}'\n"})["id"]; time.sleep(2.5)
     n=len(state()["tabs"])
-    r=call("POST","/sb/clickcheck",{"id":sh,"find":"127.0.0.1:8766/p2","mods":"command+shift"}); time.sleep(1)
+    r=call("POST","/sb/clickcheck",{"id":sh,"find":"127.0.0.1:8769/p2","mods":"command+shift"}); time.sleep(1)
     check("terminal ⌘⇧-click: your own browser",any(x=="system "+P5 for x in r.get("opened",[])),r.get("opened"))
     check("terminal ⌘⇧-click: no tab in the session's browser",len(state()["tabs"])==n,len(state()["tabs"]))
-    r=call("POST","/sb/clickcheck",{"id":sh,"find":"127.0.0.1:8766/p2","mods":"command"}); time.sleep(1)
+    r=call("POST","/sb/clickcheck",{"id":sh,"find":"127.0.0.1:8769/p2","mods":"command"}); time.sleep(1)
     check("terminal ⌘-click: still a tab in the session's browser",any(x.startswith("tab ") and "from=terminal" in x for x in r.get("opened",[]))
           and any("from=terminal" in x["url"] for x in state()["tabs"]),r.get("opened"))
     call("POST","/close",{"id":sh})
@@ -684,7 +684,7 @@ def spa():
             return json.load(open(f"{C}/api.json"))["pid"]==pid0
         except Exception: return False
     for k in range(4): pagejs(f"history.pushState({{}},'','/spa/{k+1}'); return 1")
-    path=lambda: (state()["tabs"][0]["page_url"] or "").split("8766")[-1]
+    path=lambda: (state()["tabs"][0]["page_url"] or "").split("8769")[-1]
     check("the page moved with pushState",path()=="/spa/4",path())
     subprocess.run(["open","-a",f"{D}/GSQA.app"]); time.sleep(2)
     B(key="x",give="page")   # the page has the keyboard

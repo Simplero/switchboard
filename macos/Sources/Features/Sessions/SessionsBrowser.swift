@@ -1293,6 +1293,9 @@ private struct BrowserTab: View {
             Button(page.engine == .chrome ? "Load in Safari" : "Load in Chrome") { page.setEngine(page.engine == .chrome ? .safari : .chrome) }
                 .disabled(page.engine == .safari && !SessionsCEF.available)
             Button("New tab in Safari") { browser.newTab(engine: .safari) }
+            if page.engine == .chrome, SessionsCEF.onePasswordPath != nil {
+                Button("1Password") { OnePasswordPopover.show() }
+            }
             Divider()
             Button("Close other tabs") { browser.closeOthers(page) }.disabled(browser.tabs.count < 2)
             Button("Close tab") { browser.close(page) }
@@ -1394,6 +1397,16 @@ private struct BrowserToolbar: View {
         return .signs
     }
 
+    /// The buttons that fit: at the narrowest, the 1Password button goes first (it is also on the
+    /// tab's menu), so the address keeps its room and no button is cut off at the edge.
+    private func fitting(_ width: CGFloat, _ f: Fit) -> [Pill] {
+        let fixed: CGFloat = 20 + 3 * 30 + 4 * 6
+        var out = pills
+        let room = { (ps: [Pill]) in width - fixed - ps.reduce(CGFloat(0)) { $0 + Self.width($1, f) + 6 } }
+        if f == .signs, room(out) < 160 { out.removeAll { $0.word == "1Password" } }
+        return out
+    }
+
     private static let wordFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
     private static let keyFont = NSFont.systemFont(ofSize: 11, weight: .medium)
 
@@ -1414,9 +1427,13 @@ private struct BrowserToolbar: View {
                 icon(page.loading ? "xmark" : "arrow.clockwise", page.loading ? "Stop loading" : "Reload this page") {
                     if page.loading { page.stopLoading() } else { page.reloadPage() }
                 }
+                let shown = fitting(g.size.width, f)
+                // The address keeps 45% when it can; when the buttons need more, it gets narrower
+                // (never under 120 points) so no button is cut off at the edge.
+                let buttons = shown.reduce(CGFloat(0)) { $0 + Self.width($1, f) + 6 }
                 AddressBox(browser: browser, page: page)
-                    .frame(minWidth: g.size.width * 0.45)
-                ForEach(pills.indices, id: \.self) { i in pill(pills[i], f) }
+                    .frame(minWidth: min(g.size.width * 0.45, max(120, g.size.width - (20 + 3 * 30 + 4 * 6) - buttons)))
+                ForEach(shown.indices, id: \.self) { i in pill(shown[i], f) }
             }
             .padding(.horizontal, 10)
             .frame(width: g.size.width, height: 42)

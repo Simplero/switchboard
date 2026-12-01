@@ -32,6 +32,8 @@ mkdir -p "$HOME/.local/bin" && install -m 755 "$(dirname "$0")/scripts/switchboa
 # Sign with the Apple Development certificate, not ad hoc. An ad-hoc signature is a new
 # identity on every build, so macOS forgot every privacy grant (Documents, Desktop, Full
 # Disk Access…) after each install and asked again. A certificate keeps one identity.
+# The Chrome engine (CEF framework, helpers, 1Password extension). Without it every tab uses Safari.
+"$(dirname "$0")/macos/cef/build.sh" "$DST.new"
 IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')
 codesign --force --deep -s "${IDENTITY:--}" --entitlements "$(dirname "$0")/macos/GhosttyReleaseLocal.entitlements" "$DST.new"
 rm -rf "$DST"

@@ -1,4 +1,4 @@
-# The CEF spike's checks, on the M4 (launch-cef.sh webkit|chrome first; it prints the PID).
+# The Chrome engine's own checks on the M4 (launch-cef.sh first; it prints the PID).
 #   cefqa.py call GET|POST path [json]   one API call to the GSQC copy
 #   cefqa.py state                        /sb/cef state of the tab in front
 #   cefqa.py mem PID ENGINE               memory: no tab, then the 3 test pages one by one
@@ -371,6 +371,44 @@ def run_ext():
         shot("webstore-after-add")
     print(open(os.path.expanduser("~/switchboard-qa/cefqa/data/cef/cef.log")).read()[-2500:])
 
+def run_final(pid):
+    """Step 2 checks the browserqa run does not cover: our own context menu (CEF keeps working),
+    real window input on a visible window, DevTools, quit."""
+    setup()
+    open(f"{WEB}/links.html", "w").write("<!doctype html><meta charset=utf-8><title>Links</title><body style='font:16px system-ui;padding:30px'>"
+        "<p><a id=a href='/admin.html'>A link to the admin page</a></p><p><input id=q placeholder='Type here'></p><div style='height:3000px'></div>")
+    B(open=[f"http://127.0.0.1:{PORT}/links.html"]); time.sleep(1); front_loaded("Links")
+    rect = json.loads(js("JSON.stringify(document.getElementById('a').getBoundingClientRect())")[0])
+    n = len(bstate()["tabs"])
+    cef(act="rightclick", at=[rect["x"] + 20, rect["y"] + rect["height"] / 2], via="view"); time.sleep(1.2)
+    t0 = time.time(); v, _ = js("6*7", t=10); dt = time.time() - t0
+    st = cef(act="menu_pick", title="Open Link in New Tab"); time.sleep(2)
+    check("our context menu: Chrome keeps working while it is open", v == 42 and dt < 2, f"a page call during the menu answered in {dt*1000:.0f} ms")
+    check("our context menu: its items, and Open Link in New Tab opens a tab", "Open Link in New Tab" in st.get("items", []) and len(bstate()["tabs"]) == n + 1,
+          f"items {st.get('items')}; tabs {n} → {len(bstate()['tabs'])}")
+    B(act="closetab"); B(act="front", tab=0); time.sleep(0.5)
+    # A visible window: the app comes to the front on the M4 (unattended), events go through the window.
+    call("POST", "/sb/framecheck", {"activate": True, "set": [0, 0, 1600, 1000]}); time.sleep(2)
+    f = cef(act="focus")
+    check("visible window: the window is key and on screen", f.get("key_window") and f.get("window_visible"), {k: f.get(k) for k in ("key_window", "app_active", "window_visible", "occlusion_visible")})
+    js("window.scrollTo(0,0); 1")
+    r = cef(act="scroll", at=[200, 300], dy=-500); time.sleep(1)
+    y, _ = js("scrollY")
+    check("visible window: a scroll wheel event through the window scrolls the Chrome page", (y or 0) > 0, f"scrollY {y}, hit {r.get('hit')}")
+    js("window.scrollTo(0,0); 1"); time.sleep(0.3)
+    q = json.loads(js("JSON.stringify(document.getElementById('q').getBoundingClientRect())")[0])
+    cef(act="click", at=[q["x"] + 10, q["y"] + q["height"] / 2]); time.sleep(0.8)
+    r = cef(act="type", text="hello"); time.sleep(0.8)
+    v, _ = js("document.getElementById('q').value + ' | ' + (document.activeElement && document.activeElement.id)")
+    check("visible window: a click and typing through the window reach the Chrome page", v and v.startswith("hello"), v)
+    windowshot("window-visible")
+    # DevTools.
+    cef(act="showdevtools"); time.sleep(3)
+    st = cef(act="state")
+    check("DevTools window opens", st.get("bits", 0) & 2 != 0, [w for w in st.get("windows", []) if "DevTools" in w])
+    cef(act="closedevtools"); time.sleep(1)
+    print("\n".join(results))
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "closetab":
@@ -396,3 +434,4 @@ if __name__ == "__main__":
     elif a[0] == "loop": run_loop(int(a[1]), a[2])
     elif a[0] == "checks": run_checks(int(a[1]))
     elif a[0] == "ext": run_ext()
+    elif a[0] == "final": run_final(int(a[1]))

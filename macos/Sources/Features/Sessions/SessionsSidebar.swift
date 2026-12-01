@@ -108,10 +108,10 @@ final class SessionsStore: ObservableObject {
     /// meanwhile (when its window came forward). A click elsewhere or another session ends it.
     var pageHasYou = false
 
-    /// The pane's page in this window, if there is one.
-    static func docWebView(in w: NSWindow?) -> DocWebView? {
+    /// The pane's page in this window (Chrome or Safari), if there is one.
+    static func docPage(in w: NSWindow?) -> DocPage? {
         guard let w else { return nil }
-        return SessionsDocPanes.shared.pages.values.first { $0.webView.window === w }?.webView as? DocWebView
+        return SessionsDocPanes.shared.pages.values.first { $0.currentView?.window === w }
     }
     /// The left column's session order, for ⌘↑ / ⌘↓.
     var navOrder: [String] = []
@@ -161,9 +161,9 @@ final class SessionsStore: ObservableObject {
             let findMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             let findKey = event.charactersIgnoringModifiers?.lowercased()
             if (findMods == .command && (findKey == "f" || findKey == "g")) || (findMods == [.command, .shift] && findKey == "g"),
-               let w = event.window ?? NSApp.keyWindow, let doc = Self.docWebView(in: w), let page = doc.owner {
+               let w = event.window ?? NSApp.keyWindow, let page = Self.docPage(in: w) {
                 let r = w.firstResponder
-                let inPage = (r as? NSView).map { $0 === doc || $0.enclosingDocWebView === doc } ?? false
+                let inPage = page.hasPage(r)
                 if inPage || page.hasFindField(r) || self.pageHasYou {
                     if findKey == "f" { page.openFind(); return nil }
                     if !page.findText.isEmpty { page.find(backwards: findMods.contains(.shift)); return nil }
@@ -175,11 +175,11 @@ final class SessionsStore: ObservableObject {
             let pageKey = (123...126).contains(event.keyCode) || (cmdOnly && [24, 27, 29, 69, 78, 82].contains(event.keyCode))
             if pageKey, let w = event.window ?? NSApp.keyWindow {
                 let r = w.firstResponder as? NSView
-                if r is DocWebView || r?.enclosingDocWebView != nil { return event }
+                if SessionsDocPanes.shared.pages.values.contains(where: { $0.hasPage(r) }) { return event }
                 // The Board or In this session has the keyboard: its arrows are its own.
                 if let r, sequence(first: r, next: { $0.superview }).contains(where: { $0 is ToolWebHolder }) { return event }
-                if self.pageHasYou, let doc = Self.docWebView(in: w) {
-                    w.makeFirstResponder(doc)
+                if self.pageHasYou, let page = Self.docPage(in: w) {
+                    page.focusPageView()
                     return event
                 }
             }
@@ -261,8 +261,8 @@ final class SessionsStore: ObservableObject {
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             if let w = event.window, let content = w.contentView {
                 let hit = content.hitTest(content.convert(event.locationInWindow, from: nil))
-                let page = Self.docWebView(in: w)?.owner
-                self?.pageHasYou = hit is DocWebView || hit?.enclosingDocWebView != nil
+                let page = Self.docPage(in: w)
+                self?.pageHasYou = page?.hasPage(hit) ?? false
                     || (page?.findFields.allObjects.contains { f in hit.map { $0 === f || $0.isDescendant(of: f) } ?? false } ?? false)
             }
             return event

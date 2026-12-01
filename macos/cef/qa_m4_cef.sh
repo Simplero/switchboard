@@ -1,5 +1,5 @@
 #!/bin/sh
-# The CEF spike's QA copy (GSQC.app) on the garage M4, from this worktree's build. Never on Calvin's Mac.
+# The Chrome engine's QA copy (GSQC.app) on the garage M4, from this worktree's build. Never on Calvin's Mac.
 #   qa_m4_cef.sh push          build → CEF parts → signed GSQC.app → M4 (with launch-cef.sh, cefqa.py, memtool)
 #   qa_m4_cef.sh sh 'command'  run a command there
 # On the M4: switchboard-qa/launch-cef.sh webkit|chrome  (prints "PID n"; stop it by that PID).
@@ -17,9 +17,6 @@ case "$1" in
     clang -O2 -o "$A/Contents/MacOS/switchboard-holder" "$HERE/../switchboard-holder.c"
     echo "size before CEF: $(du -sk "$A" | cut -f1) KB"
     "$HERE/build.sh" "$A"
-    # CEF's allocator (PartitionAlloc) and macOS's nano malloc zone do not mix: without this the app
-    # crashes at random in Swift and SwiftUI after a renderer crash (cefsimple's Info.plist has it too).
-    /usr/libexec/PlistBuddy -c "Add :LSEnvironment:MallocNanoZone string 0" "$A/Contents/Info.plist"
     IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')
     codesign --force --deep -s "$IDENTITY" --entitlements "$HERE/../GhosttyReleaseLocal.entitlements" "$A" >/dev/null 2>&1
     codesign --verify --deep --strict "$A" && echo "signature ok"
@@ -29,3 +26,16 @@ case "$1" in
     $S 'chmod +x switchboard-qa/launch-cef.sh; xattr -cr switchboard-qa/GSQC.app; echo pushed' ;;
   sh) $S "$2" ;;
 esac
+# restartqa.py plain on this build: GSQR.app (the restart check's own copy), bundle id .qa as before.
+#   qa_m4_cef.sh push-gsqr   (keeps the old one as GSQR-prev.app on the M4)
+if [ "$1" = push-gsqr ]; then
+  set -e
+  A=$OUT/GSQR.app
+  rm -rf "$A"; ditto "$OUT/GSQC.app" "$A"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.simplero.ghostty-sessions.qa" "$A/Contents/Info.plist"
+  IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')
+  codesign --force --deep -s "$IDENTITY" --entitlements "$HERE/../GhosttyReleaseLocal.entitlements" "$A" >/dev/null 2>&1
+  $S 'cd switchboard-qa && [ -d GSQR-prev.app ] || mv GSQR.app GSQR-prev.app; rm -rf GSQR.app'
+  rsync -a -e "ssh -o BatchMode=yes" "$A" $H:switchboard-qa/
+  $S 'xattr -cr switchboard-qa/GSQR.app; echo pushed GSQR'
+fi

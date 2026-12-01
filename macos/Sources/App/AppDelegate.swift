@@ -414,6 +414,16 @@ class AppDelegate: NSObject,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // The Chrome pages close before the app quits (CEF shuts down cleanly only with none open):
+        // after Switchboard's own questions, when the answer is to quit.
+        let reply = shouldTerminate(sender)
+        guard reply == .terminateNow, SessionsCEF.started, SessionsCEF.browserCount > 0 else { return reply }
+        SessionsCEF.closeAllForQuit { NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    /// The quit's answer from Switchboard's own questions (running processes, an update).
+    @MainActor private func shouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let windows = NSApplication.shared.windows
         if windows.isEmpty { return .terminateNow }
         if SessionsVersion.quittingForUpdate { return .terminateNow }
@@ -453,7 +463,7 @@ class AppDelegate: NSObject,
         // so remove them all now. In the future we may want to be
         // more selective and only remove surface-targeted notifications.
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-        // CEF spike: close the Chrome pages and shut CEF down before the process ends.
+        // The Chrome engine shuts down (its pages closed in applicationShouldTerminate).
         SessionsCEF.shutdown()
     }
 
@@ -1443,7 +1453,7 @@ extension AppDelegate {
                 )
 
                 if [.OK, .alertFirstButtonReturn].contains(response) {
-                    await NSApp.reply(toApplicationShouldTerminate: true)
+                    await MainActor.run { SessionsCEF.closeAllForQuit { NSApp.reply(toApplicationShouldTerminate: true) } }
                 } else {
                     await NSApp.reply(toApplicationShouldTerminate: false)
                 }
@@ -1486,7 +1496,7 @@ extension AppDelegate {
                     return
                 }
             }
-            await NSApp.reply(toApplicationShouldTerminate: true)
+            await MainActor.run { SessionsCEF.closeAllForQuit { NSApp.reply(toApplicationShouldTerminate: true) } }
         }
     }
 }

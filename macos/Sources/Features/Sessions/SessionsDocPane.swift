@@ -74,10 +74,25 @@ final class SessionsDocPanes: ObservableObject {
     }
 }
 
-/// One tab of a session's browser, with its own history.
+/// One tab of a session's browser, with its own history. Each tab is Chrome (the default) or
+/// Safari; the toolbar's engine button switches it (SessionsCEF).
 @MainActor
 final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    /// The tab's engine.
+    enum Engine: String { case chrome, safari }
+
+    /// The engine a new tab gets: Chrome, when this copy has it and it can start.
+    static var defaultEngine: Engine {
+        // A test copy can run all its checks on Safari tabs.
+        if SBPaths.quiet, ProcessInfo.processInfo.environment["SWITCHBOARD_QA_DEFAULT_ENGINE"] == "safari" { return .safari }
+        return SessionsCEF.available && SessionsCEF.problem == nil ? .chrome : .safari
+    }
+
+    @Published private(set) var engine: Engine
+    /// The Safari page (also kept for a Chrome tab; it loads nothing then).
     let webView: WKWebView
+    /// The Chrome page, made when the tab first loads (the engine starts then).
+    private(set) var cefPage: SessionsCEF.Page?
     /// The browser this tab is in.
     weak var browser: SessionBrowser?
     /// A Simplero Doc: the tab sits on the right of the tab row, with a page sign (▤).
@@ -94,7 +109,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// While the page loads: "Waiting for us.simplero.12.test…" (the line at the page's bottom left).
     var statusText: String {
         guard loading else { return "" }
-        let host = (webView.url ?? url ?? pendingURL)?.host ?? ""
+        let host = (liveURL ?? url ?? pendingURL)?.host ?? ""
         return host.isEmpty ? "Loading…" : "Waiting for \(host)…"
     }
     /// A test copy: the lines it wrote to browser.log.
@@ -128,7 +143,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     @Published private(set) var zoom: CGFloat = 1
     func setZoom(_ z: CGFloat) {
         zoom = z
-        webView.pageZoom = z
+        if engine == .chrome { cefPage?.setZoom(z) } else { webView.pageZoom = z }
         browser?.changed()
     }
 
@@ -136,7 +151,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     /// The tab shows its page as an iPhone does: 393 × 852 points (iPhone 16), with the iPhone
     /// Safari user agent, so a server that checks it sends its mobile page. The page works as if
-    /// a finger uses it (TouchMode).
+    /// a finger uses it: in Chrome by Chrome's own device emulation, in Safari by TouchMode.
     @Published private(set) var phone = false
     static let phoneSize = CGSize(width: 393, height: 852)
     static let phoneAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -149,22 +164,21 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard on != phone else { return }
         phone = on
         webView.customUserAgent = on ? Self.phoneAgent : nil
+        cefPage?.setPhone(on)
         browser?.noteChanged()   // the page's place changes, and the tab's choice is saved
-        guard reload, webView.url != nil else { return }
-        webView.evaluateJavaScript("window.scrollY") { [weak self] v, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.scrollAfterLoad = (v as? NSNumber)?.doubleValue
-                self.webView.reload()
-            }
+        guard reload, liveURL != nil else { return }
+        evaluate("window.scrollY") { [weak self] v in
+            guard let self else { return }
+            self.scrollAfterLoad = (v as? NSNumber)?.doubleValue
+            self.reloadPage()
         }
     }
     private var observers: [NSKeyValueObservation] = []
     private var lastSignIn: Date = .distantPast
 
     /// `configuration`: the one WebKit gives for a page that opens a new window (it is already
-    /// set up, with the same sign-ins as the page that opened it).
-    init(configuration given: WKWebViewConfiguration? = nil) {
+    /// set up, with the same sign-ins as the page that opened it). `engine`: nil for the default.
+    init(configuration given: WKWebViewConfiguration? = nil, engine: Engine? = nil) {
         let config = given ?? WKWebViewConfiguration()
         if given == nil {
             config.websiteDataStore = .default()   // stays signed in between runs
@@ -172,27 +186,30 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             StyleWatch.prepare(config.userContentController)    // stylesheets that go wrong: logged, repaired once
             TouchMode.prepare(config.userContentController)     // Phone: the page works as if a finger uses it
         }
+        self.engine = given != nil ? .safari : (engine ?? Self.defaultEngine)
         let web = DocWebView(frame: .zero, configuration: config)
         webView = web
         super.init()
-        // CEF spike: a Chrome page instead of the WKWebView (SWITCHBOARD_BROWSER_ENGINE=chrome).
-        if given == nil, SessionsCEF.enabled, let c = SessionsCEF.Page(url: nil) {
-            cef = c
-            c.owner = self
-        }
         web.owner = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         if #available(macOS 13.3, *) { webView.isInspectable = true }   // Develop › Web Inspector, right-click › Inspect Element
         observers = [
-            webView.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? "" } },
-            webView.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { self?.urlChanged(w.url) } },
-            webView.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoBack = w.canGoBack } },
-            webView.observe(\.canGoForward) { [weak self] w, _ in MainActor.assumeIsolated { self?.canGoForward = w.canGoForward } },
-            webView.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { self?.loading = w.isLoading } },
-            webView.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { self?.progress = w.estimatedProgress } },
+            webView.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { if self?.engine == .safari { self?.title = w.title ?? "" } } },
+            webView.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { if self?.engine == .safari { self?.urlChanged(w.url) } } },
+            webView.observe(\.canGoBack) { [weak self] w, _ in MainActor.assumeIsolated { if self?.engine == .safari { self?.canGoBack = w.canGoBack } } },
+            webView.observe(\.canGoForward) { [weak self] w, _ in MainActor.assumeIsolated { if self?.engine == .safari { self?.canGoForward = w.canGoForward } } },
+            webView.observe(\.isLoading) { [weak self] w, _ in MainActor.assumeIsolated { if self?.engine == .safari { self?.loading = w.isLoading } } },
+            webView.observe(\.estimatedProgress) { [weak self] w, _ in MainActor.assumeIsolated { if self?.engine == .safari { self?.progress = w.estimatedProgress } } },
         ]
+    }
+
+    /// A Chrome popup (target=_blank, window.open): its browser comes from the page that opened it.
+    private convenience init?(chromePopupOf opener: DocPage) {
+        self.init(engine: .chrome)
+        guard let c = SessionsCEF.Page(popup: true) else { return nil }
+        attach(c)
     }
 
     /// Counts loads, so a sign-in answer that comes back after you opened another page is dropped.
@@ -200,44 +217,157 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// The page that waits for a sign-in (shown again when Phone Link signs in).
     private(set) var waitingFor: URL?
 
-    // MARK: CEF spike
+    // MARK: The engine
 
-    /// The tab's Chrome page (SWITCHBOARD_BROWSER_ENGINE=chrome), else nil: the WKWebView shows.
-    private(set) var cef: SessionsCEF.Page?
-    /// The view the browser shows for this tab.
-    var pageView: NSView { cef?.view ?? webView }
-    /// The page's address now (the Chrome page's, else WebKit's).
-    var liveURL: URL? { cef != nil ? cef?.url : webView.url }
+    /// The view the browser shows for this tab (a Chrome tab makes its page here, the first time).
+    var pageView: NSView {
+        // A new empty Chrome tab shows a blank page until it loads one (Chrome starts then).
+        if engine == .chrome, cefPage == nil, url == nil, pendingURL == nil { return blankView }
+        if engine == .chrome, let c = ensureChrome() { return c.view }
+        return webView
+    }
+    private lazy var blankView: NSView = {
+        let v = NSView()
+        v.wantsLayer = true
+        v.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        return v
+    }()
+    /// The view that shows now, without making a Chrome page (nil: a Chrome tab not loaded yet).
+    var currentView: NSView? { engine == .chrome ? (cefPage?.view ?? (blankView.superview != nil ? blankView : nil)) : webView }
+    /// The view that takes the keyboard for the page.
+    var keyView: NSView? { engine == .chrome ? (cefPage?.responder ?? cefPage?.view) : webView }
+    /// The page's address now.
+    var liveURL: URL? { engine == .chrome ? cefPage?.url : webView.url }
+    /// The page has the keyboard (the responder is the page or a view in it).
+    func hasPage(_ r: NSResponder?) -> Bool {
+        if engine == .chrome { return cefPage?.contains(r) ?? false }
+        guard let v = r as? NSView else { return false }
+        return v === webView || v.isDescendant(of: webView)
+    }
+    /// A text field in the page has the keyboard (Chrome knows it at once; Safari asks the page).
+    var chromeEditableFocused: Bool { cefPage?.editableFocused ?? false }
 
-    func cefChanged(_ p: SessionsCEF.Page) {
-        if title != p.title { title = p.title }
-        if let u = p.url, u != url { urlChanged(u) }
-        canGoBack = p.canGoBack
-        canGoForward = p.canGoForward
-        loading = p.loading
-        progress = p.loading ? 0.5 : 1
+    /// The Chrome page, made now if it is not yet (nil: the engine cannot start; the tab is Safari then).
+    @discardableResult
+    private func ensureChrome() -> SessionsCEF.Page? {
+        if let cefPage { return cefPage }
+        defer { if cefPage != nil { blankView.removeFromSuperview(); browser?.objectWillChange.send() } }
+        guard engine == .chrome else { return nil }
+        guard let c = SessionsCEF.Page() else {
+            engine = .safari
+            Self.log("Chrome could not start (\(SessionsCEF.problem ?? "?")): this tab uses Safari")
+            return nil
+        }
+        attach(c)
+        return c
+    }
+
+    private func attach(_ c: SessionsCEF.Page) {
+        cefPage = c
+        c.owner = self
+        if phone { c.setPhone(true) }
+        if abs(zoom - 1) > 0.001 { c.setZoom(zoom) }
+    }
+
+    /// Chrome or Safari for this tab: the page loads again in the other engine (same address,
+    /// zoom and Phone); the tab keeps its engine (browser.json).
+    func setEngine(_ e: Engine) {
+        guard e != engine else { return }
+        let u = liveURL ?? url ?? pendingURL
+        let hadKeyboard = currentView?.window.map { browser?.hasKeyboard(in: $0) ?? false } ?? false
+        if engine == .chrome {
+            cefPage?.close()
+            cefPage = nil
+        } else {
+            webView.stopLoading()
+            webView.removeFromSuperview()
+            webView.load(URLRequest(url: URL(string: "about:blank")!))
+        }
+        retry?.cancel()
+        trouble = nil
+        engine = e
+        if e == .safari {
+            webView.pageZoom = zoom
+            webView.customUserAgent = phone ? Self.phoneAgent : nil
+        }
+        title = ""
+        canGoBack = false
+        canGoForward = false
+        Self.log("\(u?.host ?? "a tab") switched to \(e == .chrome ? "Chrome" : "Safari")")
+        if let u, u.absoluteString != "about:blank" { load(u) } else if e == .chrome { ensureChrome() }
         browser?.changed()
+        browser?.objectWillChange.send()
+        if hadKeyboard { browser?.focusPage() }
     }
 
-    func goBack() { if let cef { cef.back() } else { webView.goBack() } }
-    func goForward() { if let cef { cef.forward() } else { webView.goForward() } }
-    func stopLoading() { if let cef { cef.stop() } else { webView.stopLoading() } }
-    func reloadPage() {
-        if let cef { if cef.url == nil { loadIfPending() } else { cef.reload() }; return }
-        if webView.url == nil { loadIfPending() } else { webView.reload() }
+    /// The tab closes: its Chrome page closes too.
+    func closeEngine() {
+        cefPage?.close()
+        cefPage = nil
     }
-    /// The tab closes: its Chrome browser closes too.
-    func closeEngine() { cef?.close() }
+
+    func goBack() { if engine == .chrome { cefPage?.back() } else { webView.goBack() } }
+    func goForward() { if engine == .chrome { cefPage?.forward() } else { webView.goForward() } }
+    func stopLoading() { if engine == .chrome { cefPage?.stop() } else { webView.stopLoading() } }
+    func reloadPage() {
+        if liveURL == nil || liveURL?.absoluteString == "about:blank" { if pendingURL != nil { loadIfPending() } else if let u = url { load(u) }; return }
+        if engine == .chrome { cefPage?.reload() } else { webView.reload() }
+    }
+    func reloadPastCache() {
+        guard liveURL != nil else { loadIfPending(); return }
+        if engine == .chrome { cefPage?.reloadPastCache() } else { webView.reloadFromOrigin() }
+    }
+    /// The page takes the keyboard.
+    func focusPageView() {
+        if engine == .chrome { cefPage?.focus() } else { webView.window?.makeFirstResponder(webView) }
+    }
+
+    /// Load a page in the tab's engine (the address stays as it is).
+    private func engineLoad(_ u: URL) {
+        if engine == .chrome, let c = ensureChrome() { c.load(u) } else { webView.load(URLRequest(url: u)) }
+    }
+
+    /// JavaScript in the page: an expression and its value (nil when it failed).
+    func evaluate(_ js: String, done: @escaping @MainActor (Any?) -> Void) {
+        if engine == .chrome {
+            guard let c = cefPage else { done(nil); return }
+            c.evaluate(js) { v, _ in done(v) }
+        } else {
+            webView.evaluateJavaScript(js) { v, _ in MainActor.assumeIsolated { done(v) } }
+        }
+    }
+
+    /// JavaScript as a function body (it may `return` and await), as WebKit's callAsyncJavaScript.
+    func callAsync(_ body: String, done: @escaping @MainActor (Result<Any?, Error>) -> Void) {
+        if engine == .chrome {
+            guard let c = cefPage else { done(.failure(NSError(domain: "Switchboard", code: 1, userInfo: [NSLocalizedDescriptionKey: "no Chrome page"]))); return }
+            // As a person's action (a click() in it may open a tab, as in Safari).
+            c.evaluate("(async () => {\n\(body)\n})()", userGesture: true) { v, err in
+                if let err { done(.failure(NSError(domain: "Switchboard", code: 2, userInfo: [NSLocalizedDescriptionKey: err]))) } else { done(.success(v)) }
+            }
+        } else {
+            webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { r in
+                MainActor.assumeIsolated {
+                    switch r {
+                    case .success(let v): done(.success(v))
+                    case .failure(let e): done(.failure(e))
+                    }
+                }
+            }
+        }
+    }
+
+    /// A picture of the page as it shows.
+    func snapshot(done: @escaping @MainActor (NSImage?) -> Void) {
+        if engine == .chrome {
+            guard let c = cefPage else { done(nil); return }
+            c.snapshot(done: done)
+        } else {
+            webView.takeSnapshot(with: nil) { img, _ in MainActor.assumeIsolated { done(img) } }
+        }
+    }
 
     func load(_ url: URL) {
-        if let cef {
-            generation += 1
-            pendingURL = nil
-            self.url = url
-            openedURL = openedURL ?? url
-            cef.load(url)
-            return
-        }
         // Another page than the one that did not come: the panel goes (and the log says you left it).
         if let t = trouble, t.url != url {
             retry?.cancel()
@@ -247,7 +377,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         generation += 1
         pendingURL = nil
         self.url = url
-        webView.load(URLRequest(url: url))
+        engineLoad(url)
     }
 
     /// A tab that came back after a restart: its address and title, without loading it yet.
@@ -282,36 +412,46 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// Site icons, by host, while the app runs.
     private static var icons: [String: NSImage] = [:]
 
-    /// The icon of the page: its <link rel=icon>, else /favicon.ico.
-    private func fetchFavicon() {
-        let host = webView.url?.host ?? ""
+    /// The icon of the page: its <link rel=icon>, else /favicon.ico (Chrome tells it; Safari asks the page).
+    private func fetchFavicon(_ given: URL? = nil) {
+        let host = liveURL?.host ?? ""
         guard !host.isEmpty, Self.icons[host] == nil else { return }
-        let js = "(function(){var l=document.querySelector('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]');return l?l.href:location.origin+'/favicon.ico';})()"
-        webView.evaluateJavaScript(js) { [weak self] v, _ in
-            MainActor.assumeIsolated {
-                guard let s = v as? String, let u = URL(string: s), ["http", "https", "data"].contains(u.scheme ?? "") else { return }
-                Task { @MainActor in
-                    guard let (data, _) = try? await URLSession.shared.data(from: u), let img = NSImage(data: data), img.isValid else { return }
-                    Self.icons[host] = img
-                    if self?.webView.url?.host == host { self?.favicon = img }
-                }
+        let fetch = { [weak self] (u: URL) in
+            Task { @MainActor in
+                guard let (data, _) = try? await URLSession.shared.data(from: u), let img = NSImage(data: data), img.isValid else { return }
+                Self.icons[host] = img
+                if self?.liveURL?.host == host { self?.favicon = img }
             }
+        }
+        if let given { fetch(given); return }
+        let js = "(function(){var l=document.querySelector('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]');return l?l.href:location.origin+'/favicon.ico';})()"
+        evaluate(js) { v in
+            guard let s = v as? String, let u = URL(string: s), ["http", "https", "data"].contains(u.scheme ?? "") else { return }
+            fetch(u)
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    /// A page finished loading (either engine).
+    private func didFinish() {
         checkLoaded()
-        if let y = scrollAfterLoad, y > 0 { webView.evaluateJavaScript("window.scrollTo(0, \(y))") }
+        if let y = scrollAfterLoad, y > 0 { evaluate("window.scrollTo(0, \(y))") { _ in } }
         scrollAfterLoad = nil
         fetchFavicon()
         browser?.changed()
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard engine == .safari else { return }
+        didFinish()
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard engine == .safari else { return }
         logFailure(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard engine == .safari else { return }
         logFailure(error)
     }
 
@@ -328,6 +468,199 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
         if e.domain == "WebKitErrorDomain" && (e.code == 102 || e.code == 204) { return }   // frame load interrupted; plug-in handled load
         Self.log("\(webView.url?.absoluteString ?? "a page") did not load: \(e.localizedDescription) (\(e.domain) \(e.code))")
+    }
+
+    // MARK: Chrome's events
+
+    /// What the Chrome page tells (SessionsCEF.Page passes on what this tab needs).
+    func cefEvent(_ p: SessionsCEF.Page, _ ev: SessionsCEF.Ev, _ text: String, _ a: Int32, _ b: Int32) {
+        guard p === cefPage, engine == .chrome else { return }
+        switch ev {
+        case .address:
+            if let u = p.url, u.absoluteString != "about:blank" || url == nil { urlChanged(u) }
+            if let u = p.url, ["http", "https"].contains(u.scheme ?? "") { lastRequested = u }
+        case .title:
+            if title != p.title, p.title != "about:blank", !p.title.isEmpty || p.url?.absoluteString != "about:blank" { title = p.title }
+        case .loading:
+            canGoBack = p.canGoBack
+            canGoForward = p.canGoForward
+            if p.loading && !loading { chromeLoadFailed = false }
+            loading = p.loading
+            if !p.loading { progress = 1 }
+        case .progress:
+            progress = p.progress
+        case .loadEnd:
+            // A dev server that is not ready (502, 503, 504): the panel says so and tries again.
+            if let u = URL(string: text), [502, 503, 504].contains(Int(a)), SessionsDocPanes.isDevHost(u) {
+                trouble(u, "\(u.host ?? "The server") answered \(a): its server is not ready.", cause: "status \(a)")
+                return
+            }
+            // Chrome's own error page after a failed load is not the page: the panel stays.
+            if chromeLoadFailed { chromeLoadFailed = false; return }
+            if text != "about:blank" { didFinish() }
+        case .error:
+            guard b == 1 else { return }   // a frame's failure is not the page's
+            if a != -3 { chromeLoadFailed = true }
+            let parts = text.split(separator: "\n", maxSplits: 1).map(String.init)
+            let failing = URL(string: parts.first ?? "") ?? lastRequested
+            let code = Self.urlErrorCode(chrome: Int(a))
+            if let u = failing, SessionsDocPanes.isDevHost(u), let code, let what = Self.failureWords(code, u) {
+                trouble(u, what, cause: "error \(code)")
+                return
+            }
+            if a == -3 { return }   // ERR_ABORTED: you clicked on, or a download took over
+            Self.log("\(failing?.absoluteString ?? "a page") did not load: \(parts.count > 1 ? parts[1] : "") (Chrome \(a))")
+        case .crash:
+            pageCrashed(status: Int(a))
+        case .closed:
+            // The page closed itself (window.close()), not the tab: its tab closes.
+            if !p.closed { cefPage = nil; browser?.close(self) }
+        case .favicon:
+            if let u = URL(string: text), ["http", "https", "data"].contains(u.scheme ?? "") { fetchFavicon(u) }
+        case .find:
+            let count = Int(a)
+            if text == "final" || count > 0 { findResult = count == 0 ? "Not found" : count == 1 ? "1 found" : "\(count) found" }
+        case .menu:
+            menuAction(Int(a), link: URL(string: text))
+        case .jsDialog:
+            jsDialog(p, id: a, type: Int(b), json: text)
+        case .beforeUnload:
+            let alert = NSAlert()
+            alert.messageText = "Leave this page?"
+            alert.informativeText = text.isEmpty ? "Changes you made may not be saved." : text
+            alert.addButton(withTitle: "Leave")
+            alert.addButton(withTitle: "Stay")
+            ask(alert) { p.reply(a, ok: $0 == .alertFirstButtonReturn) }
+        case .fileDialog:
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = b != 2
+            panel.canChooseDirectories = b == 2
+            panel.allowsMultipleSelection = b == 1
+            let done = { (r: NSApplication.ModalResponse) in p.reply(a, ok: r == .OK, text: panel.urls.map(\.path).joined(separator: "\n")) }
+            if let w = currentView?.window { panel.beginSheetModal(for: w) { r in MainActor.assumeIsolated { done(r) } } } else { done(panel.runModal()) }
+        case .download:
+            Self.log("download \(a == 1 ? "done" : "stopped"): \(text)")
+        case .created, .binding, .menuOpen:
+            break
+        }
+    }
+
+    /// A Chrome navigation, before it goes (true: it does not, Switchboard handled it).
+    func cefDecide(kind: Int32, url u: URL, _ a: Int32, _ b: Int32) -> Bool {
+        if kind == 2 {
+            // ⌘-click on a link: a new tab behind (WOD_NEW_BACKGROUND_TAB). ⌘⇧-click: a new tab in
+            // front (WOD_NEW_FOREGROUND_TAB): your own browser.
+            if a == 3, ["http", "https"].contains(u.scheme?.lowercased() ?? "") { SessionsLinkOpener.openInSystemBrowser(u); return true }
+            if !SessionsDocPanes.belongsInBrowser(u), ["http", "https"].contains(u.scheme?.lowercased() ?? "") { SessionsLinkOpener.openInSystemBrowser(u); return true }
+            browser?.openTab(u, after: self, engine: .chrome)
+            return true
+        }
+        let gesture = a & 1 != 0, redirect = a & 2 != 0, main = a & 4 != 0
+        let core = b & 0xFF   // TT_LINK 0, TT_EXPLICIT 1 (typed, LoadURL), TT_FORM_SUBMIT 7, TT_RELOAD 8 …
+        guard main else { return false }
+        let scheme = u.scheme?.lowercased() ?? ""
+        if ["http", "https"].contains(scheme), !redirect { lastRequested = u }
+        // Simplero's login page signs in by itself with the Mac's Phone Link sign-in.
+        if SessionsDocPanes.isLoginPage(u) {
+            let wanted = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "return_to" }?.value.flatMap(URL.init(string:))
+            needsPhoneLink = !SBAccount.shared.signedIn
+            waitingFor = wanted
+            if let wanted, SBAccount.shared.signedIn, Date().timeIntervalSince(lastSignIn) > 60 {
+                lastSignIn = Date()
+                let gen = generation
+                Task {
+                    let signed = await SessionsDocPanes.signInURL(for: wanted)
+                    guard gen == self.generation else { return }
+                    self.load(signed ?? u)
+                }
+                return true
+            }
+        } else {
+            needsPhoneLink = false
+        }
+        // A click on a link to a page that is not a dev page or a Doc: your own browser. What the
+        // page does by itself (redirects, forms, scripts) stays here, and so does a typed address.
+        if gesture, core == 0, !redirect, ["http", "https"].contains(scheme), !SessionsDocPanes.belongsInBrowser(u) {
+            SessionsLinkOpener.openInSystemBrowser(u)
+            return true
+        }
+        // A link to an app (mailto:, zoommtg:…) opens that app.
+        if !["http", "https", "about", "data", "blob", "file", "javascript", "chrome", "chrome-extension", "devtools"].contains(scheme) {
+            NSWorkspace.shared.open(u)
+            return true
+        }
+        return false
+    }
+
+    /// target=_blank or window.open from a Chrome page: a new Chrome tab next to this one, with its
+    /// opener kept. A link to a page that is not a dev page or a Doc goes to your own browser.
+    func cefPopup(url u: URL?, disposition: Int32, gesture: Bool) -> SessionsCEF.Page? {
+        if let u, ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
+            // ⌘⇧-click: your own browser. A link you clicked (target=_blank) to another site: your own
+            // browser. A window a script opens with its own size (an OAuth popup, WOD_NEW_POPUP) stays.
+            let cmdShift = NSEvent.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift]
+            if cmdShift || (gesture && disposition != 5 && !SessionsDocPanes.belongsInBrowser(u)) {
+                SessionsLinkOpener.openInSystemBrowser(u)
+                return nil
+            }
+        }
+        guard let browser, let page = DocPage(chromePopupOf: self) else { return nil }
+        page.setPhone(phone, reload: false)   // a tab opened from a phone tab is a phone tab too
+        page.isDoc = u.map(SessionsDocPanes.isDoc) ?? false
+        page.url = u
+        page.cefPage?.url = u
+        browser.add(page, after: self)
+        return page.cefPage
+    }
+
+    /// Our context menu's own items (Chrome).
+    private func menuAction(_ action: Int, link: URL?) {
+        guard let link else { return }
+        switch action {
+        case 1: browser?.openTab(link, after: self, engine: engine)
+        case 2: SessionsLinkOpener.openInSystemBrowser(link)
+        case 3:
+            let pb = SBPaths.quiet ? NSPasteboard(name: NSPasteboard.Name("switchboard-check")) : .general
+            pb.clearContents()
+            pb.setString(link.absoluteString, forType: .string)
+        default: break
+        }
+    }
+
+    /// A Chrome page's alert, confirm or prompt: a sheet on its window.
+    private func jsDialog(_ p: SessionsCEF.Page, id: Int32, type: Int, json: String) {
+        let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+        let a = NSAlert()
+        a.messageText = URL(string: o["origin"] as? String ?? "")?.host ?? (type == 0 ? "This page says" : "This page asks")
+        a.informativeText = o["message"] as? String ?? ""
+        a.addButton(withTitle: "OK")
+        var field: NSTextField?
+        if type != 0 { a.addButton(withTitle: "Cancel") }
+        if type == 2 {
+            let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+            f.stringValue = o["default"] as? String ?? ""
+            a.accessoryView = f
+            a.window.initialFirstResponder = f
+            field = f
+        }
+        ask(a) { r in p.reply(id, ok: r == .alertFirstButtonReturn, text: field?.stringValue ?? "") }
+    }
+
+    /// The page in front failed to load: the error page that follows is not a loaded page.
+    private var chromeLoadFailed = false
+
+    /// Chrome's error codes for a failed load, as the URL errors the panel's words know.
+    static func urlErrorCode(chrome c: Int) -> Int? {
+        switch c {
+        case -102, -109, -15: return NSURLErrorCannotConnectToHost     // CONNECTION_REFUSED, ADDRESS_UNREACHABLE, SOCKET_NOT_CONNECTED
+        case -7, -118: return NSURLErrorTimedOut                       // TIMED_OUT, CONNECTION_TIMED_OUT
+        case -100, -101: return NSURLErrorNetworkConnectionLost        // CONNECTION_CLOSED, CONNECTION_RESET
+        case -105, -137: return NSURLErrorCannotFindHost               // NAME_NOT_RESOLVED, NAME_RESOLUTION_FAILED
+        case -106: return NSURLErrorNotConnectedToInternet             // INTERNET_DISCONNECTED
+        case -324: return NSURLErrorZeroByteResource                   // EMPTY_RESPONSE
+        default: return nil
+        }
     }
 
     // MARK: A page that does not come (dev pages), and a page that crashed
@@ -397,7 +730,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
                 t.attempt += 1
                 self.trouble = t
                 if await Self.answers(t.url) {
-                    self.webView.load(URLRequest(url: t.url))   // its end comes in didFinish or another failure
+                    self.engineLoad(t.url)   // its end comes when it loads, or as another failure
                     return
                 }
             }
@@ -406,29 +739,27 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     /// Reload now (the panel's button): load it, and try for 2 more minutes.
     func reloadNow() {
-        guard var t = trouble else { webView.reload(); return }
+        guard var t = trouble else { reloadPage(); return }
         if t.stopped { t.since = Date(); t.attempt = 0; t.stopped = false; trouble = t }
         crashes = []
-        webView.load(URLRequest(url: t.url))
+        engineLoad(t.url)
         if t.cause != "crash" { tryAgain() }
     }
 
     /// The page loaded: the trouble is over, unless the server sent an empty page.
     private func checkLoaded() {
-        guard let u = webView.url, SessionsDocPanes.isDevHost(u) || trouble != nil else { return }
+        guard let u = liveURL, SessionsDocPanes.isDevHost(u) || trouble != nil else { return }
         let js = "(function(){var b=document.body;return !!b && !b.innerText.trim() && b.children.length===0 && (!document.head||document.head.children.length===0)})()"
-        webView.evaluateJavaScript(js) { [weak self] v, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if v as? Bool == true, SessionsDocPanes.isDevHost(u) {
-                    self.trouble(u, "The server sent an empty page.", cause: "empty page")
-                    return
-                }
-                if let t = self.trouble {
-                    self.retry?.cancel()
-                    self.trouble = nil
-                    self.logTrouble(t, t.cause == "crash" ? "loaded again" : "the page came back")
-                }
+        evaluate(js) { [weak self] v in
+            guard let self else { return }
+            if v as? Bool == true, SessionsDocPanes.isDevHost(u) {
+                self.trouble(u, "The server sent an empty page.", cause: "empty page")
+                return
+            }
+            if let t = self.trouble {
+                self.retry?.cancel()
+                self.trouble = nil
+                self.logTrouble(t, t.cause == "crash" ? "loaded again" : "the page came back")
             }
         }
     }
@@ -451,10 +782,16 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     /// The page's process crashed: load it again once; a second crash within a minute stops.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard engine == .safari else { return }
+        pageCrashed(status: -1)
+    }
+
+    private func pageCrashed(status: Int) {
         let now = Date()
         crashes = crashes.filter { now.timeIntervalSince($0) < 60 } + [now]
-        guard let u = webView.url ?? url ?? lastRequested else { return }
+        guard let u = liveURL ?? url ?? lastRequested else { return }
         retry?.cancel()
+        Self.log("\(u.host ?? "a page"): the page's process ended (\(engine == .chrome ? "Chrome status \(status)" : "Safari"))")
         if crashes.count >= 2 {
             let t = Trouble(what: "This page crashed twice in a minute. It stays closed until you reload it.", since: now, url: u, cause: "crash", stopped: true)
             trouble = t
@@ -462,7 +799,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return
         }
         trouble = Trouble(what: "This page crashed. Loading it again.", since: now, url: u, cause: "crash")
-        webView.load(URLRequest(url: u))
+        engineLoad(u)
     }
 
     /// A slot's page (us.simplero.12.test): when that slot's Puma does not run, start it as
@@ -491,16 +828,16 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// stands, the loads that failed, the last console errors and [vite] lines. On the clipboard
     /// (a test copy: its own pasteboard).
     func copyReport() {
-        let page = webView.url?.absoluteString ?? url?.absoluteString ?? ""
-        webView.evaluateJavaScript("window.__sbReport ? window.__sbReport() : ''") { [weak self] v, err in
-            MainActor.assumeIsolated {
-                var text = v as? String ?? ""
-                if text.isEmpty { text = "Page: \(page)\n(No report from the page" + (err.map { ": \($0.localizedDescription)" } ?? ".") + ")" }
-                self?.lastReport = text
-                let pb = SBPaths.quiet ? NSPasteboard(name: NSPasteboard.Name("switchboard-check")) : .general
-                pb.clearContents()
-                pb.setString(text, forType: .string)
-            }
+        let page = liveURL?.absoluteString ?? url?.absoluteString ?? ""
+        let eng = engine == .chrome ? "Chrome" : "Safari"
+        evaluate("window.__sbReport ? window.__sbReport() : ''") { [weak self] v in
+            var text = v as? String ?? ""
+            if text.isEmpty { text = "Page: \(page)\n(No report from the page.)" }
+            text = "Engine: \(eng)\n" + text
+            self?.lastReport = text
+            let pb = SBPaths.quiet ? NSPasteboard(name: NSPasteboard.Name("switchboard-check")) : .general
+            pb.clearContents()
+            pb.setString(text, forType: .string)
         }
     }
 
@@ -533,7 +870,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// The find fields (one in each of the session's tab windows; the page moves into the one in front).
     let findFields = NSHashTable<NSTextField>.weakObjects()
     /// The find field in the window the page is in.
-    var findField: NSTextField? { findFields.allObjects.first { $0.window != nil && $0.window === webView.window } }
+    var findField: NSTextField? { findFields.allObjects.first { $0.window != nil && $0.window === currentView?.window } }
 
     /// ⌘F: the find bar opens and its field takes the keyboard, with its text selected, so you type
     /// at once (the new text replaces the old).
@@ -567,15 +904,22 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func closeFind() {
         finding = false
         findResult = ""
-        webView.window?.makeFirstResponder(webView)
+        if engine == .chrome { cefPage?.stopFinding() }
+        focusPageView()
     }
 
-    /// The next (or previous) place the text is on the page: WebKit selects it and scrolls to it.
+    /// The next (or previous) place the text is on the page: the engine selects it and scrolls to it.
     func find(backwards: Bool = false) {
         let q = findText
-        guard !q.isEmpty else { findResult = ""; return }
+        guard !q.isEmpty else { findResult = ""; if engine == .chrome { cefPage?.stopFinding() }; return }
+        let next = q == lastFind
         if q != lastFind { findResult = "" }   // no count of the text before while this one is found
         lastFind = q
+        if engine == .chrome {
+            // Chrome counts the places itself (EV_FIND).
+            cefPage?.find(q, forward: !backwards, next: next)
+            return
+        }
         let c = WKFindConfiguration()
         c.backwards = backwards
         c.caseSensitive = false
@@ -593,12 +937,10 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         guard let data = try? JSONSerialization.data(withJSONObject: [q]), let arg = String(data: data, encoding: .utf8) else { return }
         let js = "(function(q){q=q.toLowerCase();var t=(document.body?document.body.innerText:'').toLowerCase(),n=0,i=0;"
             + "while((i=t.indexOf(q,i))!==-1){n++;i+=q.length;}return n;})(\(arg)[0])"
-        webView.evaluateJavaScript(js) { [weak self] v, _ in
-            MainActor.assumeIsolated {
-                guard let self, q == self.findText else { return }
-                let n = (v as? NSNumber)?.intValue ?? 0
-                self.findResult = n == 1 ? "1 found" : n > 1 ? "\(n) found" : "Found"
-            }
+        evaluate(js) { [weak self] v in
+            guard let self, q == self.findText else { return }
+            let n = (v as? NSNumber)?.intValue ?? 0
+            self.findResult = n == 1 ? "1 found" : n > 1 ? "\(n) found" : "Found"
         }
     }
 
@@ -663,19 +1005,25 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
 
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
-                  completionHandler: @escaping @MainActor (URL?) -> Void) {
+    /// Where a download goes: ~/Downloads, under its own name; a file with the same name stays and
+    /// the new one gets " 2", " 3"… (both engines).
+    static func downloadDestination(_ suggestedFilename: String) -> URL {
         let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Downloads")
-        // A file with the same name stays: the new one gets " 2", " 3"…
-        let base = (suggestedFilename as NSString).deletingPathExtension, ext = (suggestedFilename as NSString).pathExtension
-        var dest = dir.appendingPathComponent(suggestedFilename)
+        let name = suggestedFilename.isEmpty ? "download" : suggestedFilename
+        let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        var dest = dir.appendingPathComponent(name)
         var n = 2
         while FileManager.default.fileExists(atPath: dest.path) {
             dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
             n += 1
         }
-        completionHandler(dest)
+        return dest
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping @MainActor (URL?) -> Void) {
+        completionHandler(Self.downloadDestination(suggestedFilename))
     }
 
     func downloadDidFinish(_ download: WKDownload) {}
@@ -770,7 +1118,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     /// A question of the page: on its window when it has one.
     private func ask(_ a: NSAlert, _ done: @escaping @MainActor (NSApplication.ModalResponse) -> Void) {
-        if let w = webView.window {
+        if let w = currentView?.window {
             a.beginSheetModal(for: w) { r in MainActor.assumeIsolated { done(r) } }
         } else {
             done(a.runModal())
@@ -972,6 +1320,11 @@ final class StyleWatch: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let m = message.body as? [String: Any] else { return }
+        Self.handle(m)
+    }
+
+    /// A message from the page's script (Safari: its message handler; Chrome: its sbPost binding).
+    static func handle(_ m: [String: Any]) {
         let page = m["url"] as? String ?? "a page"
         switch m["type"] as? String {
         case "problem":

@@ -167,10 +167,19 @@ final class SessionsAPI {
                         // For checks: run JavaScript in the sidebar or the panel page (or, with "pane":
                         // <terminal id>, the page next to that terminal's session) and return its result.
                         let page = req.json["page"] as? String == "banner" ? SessionsWeb.banner : SessionsWeb.shared
-                        var web: WKWebView = page.webView
+                        let web: WKWebView = page.webView
                         if let pid = req.json["pane"] as? String, let view = SessionsAPI.surface(id: pid),
                            let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
-                           let doc = SessionsDocPanes.shared.pages[controller.sessionsWorkspace] { web = doc.webView }
+                           let doc = SessionsDocPanes.shared.pages[controller.sessionsWorkspace] {
+                            // The session's page, in its engine (Chrome or Safari).
+                            doc.callAsync(req.json["js"] as? String ?? "") { result in
+                                switch result {
+                                case .success(let v): self.respond(conn, status: 200, body: ["result": v ?? NSNull()])
+                                case .failure(let e): self.respond(conn, status: 500, body: ["error": "\(e)"])
+                                }
+                            }
+                            return
+                        }
                         web.callAsyncJavaScript(req.json["js"] as? String ?? "", arguments: [:], in: nil, in: .page) { result in
                             Task { @MainActor in
                                 switch result {
@@ -263,8 +272,8 @@ final class SessionsAPI {
                         // where the pointer is; a window picture has no pointer in it.
                         var mark: NSPoint?
                         if let xy = req.query["pointer"]?.split(separator: ",").compactMap({ Double($0) }), xy.count == 2,
-                           let web = SessionsDocPanes.shared.pages[ws]?.webView, web.window === w {
-                            let z = web.pageZoom, y = CGFloat(xy[1]) * z
+                           let doc = SessionsDocPanes.shared.pages[ws], let web = doc.currentView, web.window === w {
+                            let z = doc.zoom, y = CGFloat(xy[1]) * z
                             mark = web.convert(NSPoint(x: CGFloat(xy[0]) * z, y: web.isFlipped ? y : web.bounds.height - y), to: nil)
                         }
                         SessionsAPI.windowPicture(w) { png in
@@ -281,11 +290,16 @@ final class SessionsAPI {
                         let page = req.query["page"] == "banner" ? SessionsWeb.banner : SessionsWeb.shared
                         var web: WKWebView = page.webView
                         if let t = req.query["page"].flatMap(SBToolPage.Kind.init(rawValue:)) { web = SessionsDocPanes.shared.toolPage(t).webView }
-                        // ?pane=<terminal id>: the page next to that terminal's session.
+                        // ?pane=<terminal id>: the page next to that terminal's session (either engine).
+                        var doc: DocPage?
                         if let pid = req.query["pane"], let view = SessionsAPI.surface(id: pid),
-                           let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
-                           let doc = SessionsDocPanes.shared.pages[controller.sessionsWorkspace] { web = doc.webView }
-                        web.takeSnapshot(with: nil) { image, _ in
+                           let controller = BaseTerminalController.controller(owning: view) as? TerminalController {
+                            doc = SessionsDocPanes.shared.pages[controller.sessionsWorkspace]
+                        }
+                        let shoot: (@escaping @MainActor (NSImage?) -> Void) -> Void = { done in
+                            if let doc { doc.snapshot(done: done) } else { web.takeSnapshot(with: nil) { img, _ in MainActor.assumeIsolated { done(img) } } }
+                        }
+                        shoot { image in
                             Task { @MainActor in
                                 guard let tiff = image?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
                                       let png = rep.representation(using: .png, properties: [:]) else {
@@ -314,17 +328,18 @@ final class SessionsAPI {
         conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
     }
 
-    /// CEF spike: the /sb/cef checks (see SessionsCEF).
+    /// The Chrome engine's checks (/sb/cef, see SessionsCEF).
     private func cefCheck(_ conn: NWConnection, _ req: Request) {
-        // CEF spike, for checks: {"id": terminal, "act": "state" | "devtools" (+ "method",
+        // For checks of the Chrome engine: {"id": terminal, "act": "state" | "engine" | "devtools" (+ "method",
         // "params") | "eval" (+ "js") | "shot" | "showdevtools" | "closedevtools" | "alert"}.
         let browser = SessionsAPI.surface(id: req.json["id"] as? String)
             .flatMap { BaseTerminalController.controller(owning: $0) as? TerminalController }
             .flatMap { SessionsDocPanes.shared.browser($0.sessionsWorkspace, create: false) }
         let page = browser?.front
-        let cef = page?.cef
+        let cef = page?.cefPage
         func state() -> [String: Any] {
-            var out: [String: Any] = ["enabled": SessionsCEF.enabled, "started": SessionsCEF.started,
+            var out: [String: Any] = ["available": SessionsCEF.available, "engine": page?.engine.rawValue ?? "", "started": SessionsCEF.started,
+                                      "onepassword": OnePasswordPopover.state, "menu_open": SessionsCEF.trackingMenu != nil,
                                       "start_seconds": SessionsCEF.startSeconds, "problem": SessionsCEF.problem ?? "",
                                       "windows": NSApp.windows.filter { $0.isVisible }.map { $0.title },
                                       "all_windows": NSApp.windows.count, "browsers": SessionsCEF.browserCount,
@@ -346,6 +361,48 @@ final class SessionsAPI {
             return out
         }
         let act = req.json["act"] as? String ?? "state"
+        if act == "engine", let e = (req.json["engine"] as? String).flatMap(DocPage.Engine.init(rawValue:)) {
+            page?.setEngine(e)
+            self.respond(conn, status: 200, body: state())
+            return
+        }
+        if act == "onepassword" {
+            // The toolbar's 1Password button.
+            OnePasswordPopover.show()
+            self.respond(conn, status: 200, body: state())
+            return
+        }
+        if act == "onepassword_eval", let c = OnePasswordPopover.popupPage {
+            c.evaluate(req.json["js"] as? String ?? "document.title") { v, err in
+                var body = state(); body["result"] = v ?? NSNull(); body["error"] = err ?? ""
+                self.respond(conn, status: 200, body: body)
+            }
+            return
+        }
+        if act == "onepassword_shot", let c = OnePasswordPopover.popupPage {
+            c.snapshot { img in
+                var body = state()
+                if let tiff = img?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+                    body["png"] = png.base64EncodedString()
+                }
+                self.respond(conn, status: 200, body: body)
+            }
+            return
+        }
+        if act == "menu_pick" {
+            // The context menu that is open: pick its item by title (as a click on it).
+            var body = state()
+            if let m = SessionsCEF.trackingMenu {
+                body["items"] = m.items.map(\.title).filter { !$0.isEmpty }
+                if let t = req.json["title"] as? String, let i = m.items.firstIndex(where: { $0.title == t }) {
+                    m.performActionForItem(at: i)
+                    body["picked"] = t
+                }
+                m.cancelTracking()
+            }
+            self.respond(conn, status: 200, body: body)
+            return
+        }
         if act == "quit" {
             // Quit as an update does (no "Quit Switchboard?" question): applicationWillTerminate shuts CEF down.
             self.respond(conn, status: 200, body: state())
@@ -361,7 +418,7 @@ final class SessionsAPI {
             // this API) until it ends. The run loop runs it, as a click on a button does.
             RunLoop.main.perform(inModes: [.default]) {
                 let a = NSAlert()
-                a.messageText = "CEF spike modal"
+                a.messageText = "Chrome engine check"
                 a.addButton(withTitle: "OK")
                 a.runModal()
             }
@@ -388,7 +445,7 @@ final class SessionsAPI {
             self.respond(conn, status: 200, body: state())
         case "crash":
             // The page's renderer process crashes (Chromium's own debug address, as the address bar loads it).
-            cef.load(URL(string: "chrome://crash")!)
+            cef.devtools("Page.crash", [:]) { _, _ in }
             self.respond(conn, status: 200, body: state())
         case "reload", "back", "forward":
             // The toolbar's buttons (DocPage's own code).
@@ -781,10 +838,10 @@ final class SessionsAPI {
             // For checks: press a key with ⌘ (or ⌃) on the sidebar page the way AppKit dispatches it
             // (local monitors, the window's views, then the menu). {"key": "v"}
             // ?pane=<terminal id>: the page next to that terminal's session instead of the sidebar.
-            var web: WKWebView = SessionsWeb.shared.webView
+            var web: NSView = SessionsWeb.shared.webView
             if let pid = req.json["pane"] as? String, let view = surface(pid),
                let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
-               let page = SessionsDocPanes.shared.pages[controller.sessionsWorkspace] { web = page.webView }
+               let page = SessionsDocPanes.shared.pages[controller.sessionsWorkspace] { web = page.keyView ?? page.pageView }
             guard var w = web.window else { return (404, ["error": "no window for that page"]) }
             // With a terminal for the keyboard: that terminal's window.
             if let tid = req.json["responder_terminal"] as? String, let tw = surface(tid)?.window { w = tw }
@@ -833,7 +890,7 @@ final class SessionsAPI {
                 var hits: [String] = []
                 var stack: [NSView] = [w.contentView?.superview ?? w.contentView].compactMap { $0 }
                 while let v = stack.popLast() {
-                    if v is Ghostty.SurfaceView || v is WKWebView {
+                    if v is Ghostty.SurfaceView || v is WKWebView || v.className.contains("RenderWidgetHostView") {
                         let focused = (v as? Ghostty.SurfaceView)?.focused
                         let name = v === SessionsWeb.shared.webView ? "sidebar page" : v === SessionsWeb.banner.webView ? "panel page" : "\(type(of: v))"
                         hits.append("\(name) focused=\(String(describing: focused)) takes=\(v.performKeyEquivalent(with: ev))")
@@ -909,10 +966,13 @@ final class SessionsAPI {
                 if let f = req.json["fold"] as? Bool { b.noteFolded = f; b.noteShown = true }
                 // {"click": [x, y], "mods": "command" | "command+shift"}: a real mouse click on the page
                 // in front, at that point (CSS pixels from its top left corner), with those keys held.
-                if let xy = req.json["click"] as? [Double], xy.count == 2, let web = b.front?.webView, let w = web.window {
+                if let xy = req.json["click"] as? [Double], xy.count == 2, let front = b.front, let shown = front.currentView,
+                   let web = front.engine == .chrome ? front.keyView : shown, let w = web.window {
                     let m = req.json["mods"] as? String
                     let flags: NSEvent.ModifierFlags = m == "command+shift" ? [.command, .shift] : m == "command" ? [.command] : []
-                    let p = web.convert(NSPoint(x: xy[0], y: web.isFlipped ? xy[1] : web.bounds.height - xy[1]), to: nil)
+                    if front.engine == .chrome { front.focusPageView() }
+                    let z = front.engine == .chrome ? front.zoom : 1
+                    let p = shown.convert(NSPoint(x: xy[0] * z, y: shown.isFlipped ? xy[1] * z : shown.bounds.height - xy[1] * z), to: nil)
                     for type in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
                         guard let ev = NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                                           windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
@@ -934,6 +994,10 @@ final class SessionsAPI {
                 case "popout": b.popOut()
                 case "popin": b.popIn()
                 case "newtab": b.newTab()
+                case "newtab_safari": b.newTab(engine: .safari)            // the menu's "New tab in Safari"
+                case "engine": tab.map { $0.setEngine($0.engine == .chrome ? .safari : .chrome) }   // the toolbar's Chrome / Safari button
+                case "find":                                                // ⌘F and a text ({"text"}; "back": true for ⇧↩)
+                    if let t = tab { t.openFind(); t.findText = req.json["text"] as? String ?? ""; t.find(backwards: req.json["back"] as? Bool == true) }
                 case "closetab": if let tab { b.close(tab) }
                 case "reopen": b.reopenClosed()
                 case "front": if let tab { b.select(tab) }
@@ -945,7 +1009,11 @@ final class SessionsAPI {
                 case "report": b.front?.copyReport()                        // Copy page report (the tab's menu)
                 case "crash":                                               // the page's process dies, as in a crash
                     // WebKit's own way to end the page's process; without it, what a crash calls.
-                    if let page = b.front {
+                    if let page = b.front, page.engine == .chrome {
+                        // DevTools' Page.crash: the renderer ends as in a real crash.
+                        page.cefPage?.devtools("Page.crash", [:]) { _, _ in }
+                        handled = "Chrome: Page.crash"
+                    } else if let page = b.front {
                         let web = page.webView
                         if let sel = ["_killWebContentProcessAndResetState", "_killWebContentProcess"].map({ Selector($0) }).first(where: { web.responds(to: $0) }) {
                             web.perform(sel)
@@ -964,7 +1032,7 @@ final class SessionsAPI {
                 if let k = req.json["key"] as? String {
                     let w = b.popWindow ?? SessionsAPI.windows(ofWorkspace: ws).first { $0 === $0.tabGroup?.selectedWindow } ?? controller.window
                     switch req.json["give"] as? String {
-                    case "page": if let web = b.front?.webView { web.window?.makeFirstResponder(web) }
+                    case "page": b.front?.focusPageView()
                     case "address": b.focusAddress()
                     case "terminal": w?.makeFirstResponder(view)
                     case "note": b.noteShown = true; b.noteFolded = false; RunLoop.current.run(until: Date().addingTimeInterval(0.3))
@@ -1025,14 +1093,15 @@ final class SessionsAPI {
             // {"move": true} only moves the mouse along the path (no press).
             guard let view = surface(req.json["id"] as? String),
                   let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
-                  let web = SessionsDocPanes.shared.pages[controller.sessionsWorkspace]?.webView,
+                  let doc = SessionsDocPanes.shared.pages[controller.sessionsWorkspace], let shown = doc.currentView,
+                  let web = doc.engine == .chrome ? doc.keyView : shown,
                   let w = web.window else { return (404, ["error": "no page"]) }
             let path = (req.json["path"] as? [[Double]] ?? []).filter { $0.count == 2 }
             guard let first = path.first else { return (400, ["error": "no path"]) }
-            let zoom = web.pageZoom
+            let zoom = doc.zoom
             func point(_ xy: [Double]) -> NSPoint {
                 let x = CGFloat(xy[0]) * zoom, y = CGFloat(xy[1]) * zoom
-                return web.convert(NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), to: nil)
+                return shown.convert(NSPoint(x: x, y: shown.isFlipped ? y : shown.bounds.height - y), to: nil)
             }
             // Event times 16 ms apart (a 60 Hz mouse), whatever the test machine's load.
             let t0 = ProcessInfo.processInfo.systemUptime
@@ -1143,9 +1212,9 @@ final class SessionsAPI {
             guard let view = surface(req.json["id"] as? String),
                   let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
                   let page = SessionsDocPanes.shared.pages[controller.sessionsWorkspace],
-                  let w = page.webView.window else { return (404, ["error": "no pane"]) }
+                  let pv = page.currentView, let w = pv.window else { return (404, ["error": "no pane"]) }
             let dx = CGFloat(req.json["dx"] as? Double ?? -200)
-            let paneFrame = page.webView.convert(page.webView.bounds, to: nil)
+            let paneFrame = pv.convert(pv.bounds, to: nil)
             var start = NSPoint(x: paneFrame.minX - 3.5, y: paneFrame.midY)   // the middle of the 7-point handle
             if req.json["sidebar"] as? Bool == true {
                 let side = SessionsWeb.shared.webView
@@ -1170,12 +1239,12 @@ final class SessionsAPI {
             guard let view = surface(req.query["id"]),
                   let controller = BaseTerminalController.controller(owning: view) as? TerminalController else { return (404, ["error": "no such terminal"]) }
             let page = SessionsDocPanes.shared.pages[controller.sessionsWorkspace]
-            return (200, ["open": page != nil, "title": page?.title ?? "", "url": page?.webView.url?.absoluteString ?? "",
+            return (200, ["open": page != nil, "title": page?.title ?? "", "url": page?.liveURL?.absoluteString ?? "", "engine": page?.engine.rawValue ?? "",
                           "finding": page?.finding ?? false, "find_text": page?.findText ?? "", "find_result": page?.findResult ?? "",
                           "keyboard": SessionsAPI.keyboardOwner(controller.window),
                           "find_selection": SessionsAPI.selection(controller.window),
-                          "in_window": page?.webView.window === controller.window,
-                          "pane_width": page?.webView.frame.width ?? 0,
+                          "in_window": page?.currentView?.window === controller.window,
+                          "pane_width": page?.currentView?.frame.width ?? 0,
                           "grid": SessionsAPI.gridSize(view).map { [$0.cols, $0.rows] } ?? []])
         case ("POST", "/sb/keytrace"):
             // For checks: who has the keyboard in the front tab, every 50 ms for {"ms": 2000}.
@@ -1751,7 +1820,7 @@ final class SessionsAPI {
         if let v = r as? NSView {
             if v === SessionsWeb.shared.webView || v.isDescendant(of: SessionsWeb.shared.webView) { return "sidebar page" }
             if v === SessionsWeb.banner.webView || v.isDescendant(of: SessionsWeb.banner.webView) { return "panel page" }
-            if v is DocWebView || v.enclosingDocWebView != nil { return "doc page" }
+            if v is DocWebView || v.enclosingDocWebView != nil || SessionsDocPanes.shared.allPages.contains(where: { $0.hasPage(v) }) { return "doc page" }
         }
         if r is NSWindow { return "the window" }
         return String(describing: type(of: r))
@@ -1762,7 +1831,7 @@ final class SessionsAPI {
         if let editor = r as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSTextField {
             return field.placeholderString == "Find on this page" ? "find field" : "field \(field.placeholderString ?? "")"
         }
-        if let v = r as? NSView, v is DocWebView || v.enclosingDocWebView != nil { return "page" }
+        if let v = r as? NSView, v is DocWebView || v.enclosingDocWebView != nil || SessionsDocPanes.shared.allPages.contains(where: { $0.hasPage(v) }) { return "page" }
         if r is Ghostty.SurfaceView { return "terminal" }
         return String(describing: type(of: r))
     }

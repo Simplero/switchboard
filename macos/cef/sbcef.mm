@@ -201,8 +201,14 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
   // C, copy to clipboard, does not work in the built-in browser"). Keys by the character the
   // layout types (Dvorak too), never the key code. Each key down is also kept for checks, with
   // the DevTools events ("pre": before the page, "after": the page left it).
+  /// A key down or up from the keyboard. CEF also makes a key down of ⌘, ⇧, ⌥ or ⌃ alone; its
+  /// NSEvent is a FlagsChanged one, and asking that for its characters throws, which ended the
+  /// app (2026-12-01: ⌘ pressed in a Chrome tab).
+  static bool isKeyEvent(NSEvent* ev) {
+    return ev && (ev.type == NSEventTypeKeyDown || ev.type == NSEventTypeKeyUp);
+  }
   void noteKey(const char* when, const CefKeyEvent& e, NSEvent* ev, const char* did) {
-    if (e.type != KEYEVENT_RAWKEYDOWN) return;
+    if (e.type != KEYEVENT_RAWKEYDOWN || !isKeyEvent(ev)) return;
     CefRefPtr<CefDictionaryValue> d = CefDictionaryValue::Create();
     d->SetString("when", when);
     d->SetString("key", ev.charactersIgnoringModifiers.UTF8String ?: "");
@@ -220,7 +226,7 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
   }
   bool OnKeyEvent(CefRefPtr<CefBrowser> b, const CefKeyEvent& e, CefEventHandle os) override {
     NSEvent* ev = (__bridge NSEvent*)os;
-    if (e.type != KEYEVENT_RAWKEYDOWN || !ev) return false;
+    if (e.type != KEYEVENT_RAWKEYDOWN || !isKeyEvent(ev)) return false;
     const char* did = editKey(b, ev);
     // Any other ⌘ key the page left goes to the app's menu, as in Chrome (⌘Q, ⌘H, ⌘M, ⌘, …):
     // Chromium's view takes every ⌘ key before the menu sees it. From a run loop block, after

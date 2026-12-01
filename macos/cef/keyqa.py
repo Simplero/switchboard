@@ -207,6 +207,17 @@ def run_engine(engine, sf, only=None):
     js(sf, "location.reload(); return 1"); time.sleep(1.5)
     wait(lambda: js(sf, "return document.readyState") == 'complete' and js(sf, "return typeof klog") == 'object', 10)
 
+    # ⌘ ⇧ ⌥ ⌃ pressed alone, in the page and in a field: FlagsChanged events. Asking one for its
+    # characters threw, and the app ended (2026-12-01, b191). Then ⌘C still works.
+    if want('mods'):
+        mods = [[55, 0x100000], [56, 0x20000], [58, 0x80000], [59, 0x40000]]
+        for place in ('page body', 'input'):
+            to_body(sf) if place == 'page body' else to_field(sf, 'f', 'mods')
+            call('POST', '/sb/keypress', {'window': SF.get('sf'), 'keys': mods, 'gap': 0.12}); time.sleep(1)
+            check(E, '⌘ ⇧ ⌥ ⌃ alone', place, alive(mainpid()), 'the app ended')
+        pbcopy('before'); to_field(sf, 'f', 'still here'); js(sf, "document.getElementById('f').select(); return 1")
+        keys('cmd+c'); check(E, '⌘C after ⌘ alone', 'input', pbpaste() == 'still here', repr(pbpaste()))
+
     # ⌘C
     if want('cmd+c'):
         pbcopy('before')

@@ -1059,7 +1059,9 @@ final class SessionsAPI {
             for (i, k) in (req.json["keys"] as? [[Any]] ?? []).enumerated() {
                 guard k.count >= 2, let code = (k[0] as? NSNumber)?.uint16Value, let flags = (k[1] as? NSNumber)?.uint64Value else { continue }
                 let evs = SessionsKeys.events(code: code, mods: SessionsKeys.modifiers(cgFlags: flags), window: w)
-                made.append(["chars": evs.first?.characters ?? "", "unmod": evs.first?.charactersIgnoringModifiers ?? ""])
+                let down = evs.first { $0.type == .keyDown }
+                made.append(["chars": down?.characters ?? "", "unmod": down?.charactersIgnoringModifiers ?? "",
+                             "type": evs.first.map { $0.type == .flagsChanged ? "flags" : "key" } ?? ""])
                 // Timers in the common modes: each key goes in the queue after the one before was handled.
                 let t = Timer(timeInterval: 0.02 + Double(i) * gap, repeats: false) { _ in
                     MainActor.assumeIsolated { for e in evs { NSApp.postEvent(e, atStart: false) } }

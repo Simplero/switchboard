@@ -166,6 +166,15 @@ enum SessionsKeys {
 
     /// Key down and key up events for one key, for a window.
     static func events(code: UInt16, mods: NSEvent.ModifierFlags, window: NSWindow?) -> [NSEvent] {
+        // ⌘ ⇧ ⌥ ⌃ alone: FlagsChanged events (pressed, let go), as the keyboard sends them. Such an
+        // event has no characters: asking for them throws (Chrome tabs did, and the app ended).
+        if (54...63).contains(code) {
+            return [mods, []].compactMap { m in
+                NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: m, timestamp: ProcessInfo.processInfo.systemUptime,
+                                 windowNumber: window?.windowNumber ?? 0, context: nil, characters: "",
+                                 charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)
+            }
+        }
         let (chars, unmod) = characters(code, mods)
         return [NSEvent.EventType.keyDown, .keyUp].compactMap { type in
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,

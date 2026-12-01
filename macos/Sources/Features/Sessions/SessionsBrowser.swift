@@ -981,6 +981,24 @@ extension SessionsAPI {
             "pop_frame": b.popWindow.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [],
             "page_window": web?.window === b.popWindow && b.popped ? "popout" : web?.window === window ? "session" : web?.window == nil ? "none" : "other",
             "page_frame": web.map { w in let f = w.convert(w.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] } ?? [],
+            // A Chrome page: the frames of its own views (ours, CEF's, Chromium's), in the window, and
+            // the holder it should fill. They must all be the same.
+            "chrome_frames": { () -> [[CGFloat]] in
+                guard let c = b.front?.cefPage else { return [] }
+                var out: [[CGFloat]] = []
+                var v: NSView? = c.view
+                while let x = v {
+                    let f = x.convert(x.bounds, to: nil)
+                    out.append([f.minX, f.minY, f.width, f.height])
+                    v = x.subviews.first
+                    if out.count >= 5 { break }
+                }
+                return out
+            }(),
+            "holder_frame": { () -> [CGFloat] in
+                guard let h = b.front?.cefPage?.view.superview else { return [] }
+                let f = h.convert(h.bounds, to: nil); return [f.minX, f.minY, f.width, f.height]
+            }(),
             "note": ["agent": b.noteAgent, "you": b.noteYou, "at": b.noteAt, "shown": b.noteShown, "folded": b.noteFolded,
                      "pos": b.notePos.map { [$0.x, $0.y] } ?? [], "shown_at": [b.noteShownAt.x, b.noteShownAt.y],
                      "frame": { let v = b.noteView; guard v.window != nil else { return [] as [CGFloat] }

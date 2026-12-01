@@ -930,10 +930,13 @@ def manytabs():
             B(act="bigger"); time.sleep(1.5)
             h=handle("bigger"); w=state()["page_frame"][2]+12
             edge(name="bigger",drag=w-1440); time.sleep(0.6)
-        # A hidden test window gets no display pass: AppKit lays the page's holder out only when
-        # something asks (a window picture does), while SwiftUI's frames already moved.
-        call("GET",f"/sb/browsershot?id={sess()['sf']}"); time.sleep(0.3)
+        time.sleep(0.5)
         s=state(); pf=s["page_frame"]; tr=s.get("tabrow_frame") or []; h=handle(where)
+        # The Chrome page's own views fill its place, and the page is laid out at that size.
+        hf,cf=s.get("holder_frame") or [],s.get("chrome_frames") or []
+        check(f"{where}, 24 tabs: Chrome's views fill the page's place",bool(hf) and len(cf)>=3 and all(all(abs(a-b)<=1 for a,b in zip(f,hf)) for f in cf[:4]),(hf,cf[:4]))
+        iw=pagejs("return [innerWidth, innerHeight]")
+        check(f"{where}, 24 tabs: the page's innerWidth × innerHeight is its place's size",iw and hf and abs(iw[0]-hf[2])<=2 and abs(iw[1]-hf[3])<=2,(iw,hf[2:] if hf else None))
         check(f"{where}, 24 tabs: all 24 tabs are there",len(s["tabs"])==24,len(s["tabs"]))
         check(f"{where}, 24 tabs: the page starts at the handle",h and abs(h["x"]+12-pf[0])<=1,(h and h["x"],pf))
         check(f"{where}, 24 tabs: the page reaches the window's right edge",abs(pf[0]+pf[2]-1840)<=1,pf)

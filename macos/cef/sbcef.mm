@@ -185,6 +185,13 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
     browser = b;
     gBrowsers.push_back(b);
     devtoolsReg = b->GetHost()->AddDevToolsMessageObserver(this);
+    // CEF's view came at the size asked for, which may be old by now: it fills its place.
+    id hostObj = host;
+    NSView* hv = (NSView*)hostObj;
+    for (NSView* v in hv.subviews) {
+      v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+      v.frame = hv.bounds;
+    }
     emit(EV_CREATED, "");
   }
   // false here would make CEF send performClose: to the browser's top-level window: closing a tab
@@ -361,12 +368,32 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
   [super viewDidMoveToWindow];
   if (self.window) [self createBrowserIfNeeded];
 }
+// CEF's own view (CefBrowserHostView, with Chromium's views in it) always fills this view. It comes
+// as a subview a moment after CreateBrowser, at the size this view had when the browser was asked
+// for: a tab that loads before it shows (behind others, or brought back at launch) was asked for at
+// its first size (400 × 400), and this view had its real size by the time CEF's view came. Nothing
+// sized that view again, so the page drew in a 400 × 400 box at the top left and laid itself out at
+// that size (Calvin's Mac, 2026-11-30). Each new subview, and each change of size, fits it now.
+- (void)fitSubviews {
+  for (NSView* v in self.subviews) {
+    v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    if (!NSEqualRects(v.frame, self.bounds)) v.frame = self.bounds;
+  }
+}
+- (void)didAddSubview:(NSView*)v {
+  [super didAddSubview:v];
+  [self fitSubviews];
+}
+- (void)setFrameSize:(NSSize)size {
+  [super setFrameSize:size];
+  [self fitSubviews];
+}
 - (void)layout {
   [super layout];
-  for (NSView* v in self.subviews) v.frame = self.bounds;
+  [self fitSubviews];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
-  for (NSView* v in self.subviews) v.frame = self.bounds;
+  [self fitSubviews];
 }
 @end
 

@@ -389,6 +389,32 @@ final class SessionsAPI {
             }
             return
         }
+        if act == "racecheck" {
+            // A Chrome page whose place changes size after its browser was asked for and before CEF's
+            // view comes (a tab that loads before it shows, or comes back at launch): CEF's view must
+            // fill the new size. Answers the frames once the page has loaded.
+            guard let c = SessionsCEF.Page() else { self.respond(conn, status: 200, body: ["error": "no Chrome"]); return }
+            c.load(URL(string: req.json["url"] as? String ?? "about:blank")!)
+            c.view.setFrameSize(NSSize(width: 700, height: 900))
+            var tries = 0
+            func look() {
+                tries += 1
+                let sub = c.view.subviews.first
+                if (sub == nil || c.loading || c.firstLoaded == nil) && tries < 100 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { look() } }
+                    return
+                }
+                c.evaluate("[innerWidth, innerHeight]") { v, _ in
+                    let body: [String: Any] = ["host": [c.view.frame.width, c.view.frame.height],
+                                               "cef_view": sub.map { [$0.frame.width, $0.frame.height] } ?? [],
+                                               "inner": v ?? NSNull()]
+                    c.close()
+                    self.respond(conn, status: 200, body: body)
+                }
+            }
+            look()
+            return
+        }
         if act == "plusmenu" {
             // The tab row's + button: its context menu as a right-click on it gets it (its items), and
             // {"pick": title} chooses one of them.

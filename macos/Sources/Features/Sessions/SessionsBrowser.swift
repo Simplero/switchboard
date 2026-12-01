@@ -99,6 +99,8 @@ final class SessionBrowser: ObservableObject {
     @Published var noteMaxHeight: CGFloat = 400
     /// Where the tab row is in its window (for checks).
     var tabRowFrame: CGRect = .zero
+    /// Where the tab row's + button is (SwiftUI's global frame), for checks of its menu.
+    var plusFrame: CGRect = .zero
     /// The note's ✕ or − under the mouse ("close", "fold"), for their hover background.
     @Published var noteHover: String?
     /// Where the note's parts are (its title bar and its buttons), from its top left corner.
@@ -1237,6 +1239,10 @@ extension BrowserTabRow {
         .foregroundStyle(BP.tabText)
         .help("New tab (⌘T)")
         .accessibilityLabel("New tab")
+        .background(GeometryReader { g in
+            Color.clear.onAppear { browser.plusFrame = g.frame(in: .global) }
+                .onChange(of: g.frame(in: .global)) { browser.plusFrame = $0 }
+        })
         .contextMenu {
             Button("New tab") { browser.newTab() }
             Button("New tab in Safari") { browser.newTab(engine: .safari) }

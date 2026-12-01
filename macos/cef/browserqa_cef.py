@@ -390,6 +390,9 @@ def review():
 
 def system():
     front()
+    # A window wide enough for the terminal to show the link on one line (run on its own, the
+    # window may still be small: then the link wraps and the click cannot find it).
+    call("POST","/sb/framecheck",{"set":[0,0,1720,1080]}); time.sleep(1)
     B(act="closeall"); B(open=[P1]); time.sleep(1.5)
     sys_=lambda r: [x for x in r.get("opened",[]) if x.startswith("system ")]
     # 1. The terminal: a shell tab in the session shows a link.
@@ -913,6 +916,43 @@ def notesend():
     check("…and your text stays",r["you"]=="Looks right",r["you"])
     B(act="closeall"); B(open=[P1]); time.sleep(1)
 
+def manytabs():
+    """Many tabs: the tab row stays inside the browser, and the toolbar and page fill it from the
+    handle to the right edge (at its normal width and in Bigger)."""
+    front(); call("POST","/check",{"id":sess()["sf"],"do":"bring","how":"fixed"}); time.sleep(0.5)
+    call("POST","/sb/framecheck",{"set":[0,0,1840,1100]}); time.sleep(1)
+    B(act="closeall"); B(open=[f"http://127.0.0.1:{PORT}/p1.html?t={i}" for i in range(24)]); time.sleep(3)
+    if state()["big"]: B(act="smaller"); time.sleep(1)
+    s0=state()
+    check("24 tabs: they are Chrome tabs",all(t.get("engine")=="chrome" for t in s0["tabs"]),{t.get("engine") for t in s0["tabs"]})
+    for where in ("normal","bigger"):
+        if where=="bigger":
+            B(act="bigger"); time.sleep(1.5)
+            h=handle("bigger"); w=state()["page_frame"][2]+12
+            edge(name="bigger",drag=w-1440); time.sleep(0.6)
+        # A hidden test window gets no display pass: AppKit lays the page's holder out only when
+        # something asks (a window picture does), while SwiftUI's frames already moved.
+        call("GET",f"/sb/browsershot?id={sess()['sf']}"); time.sleep(0.3)
+        s=state(); pf=s["page_frame"]; tr=s.get("tabrow_frame") or []; h=handle(where)
+        check(f"{where}, 24 tabs: all 24 tabs are there",len(s["tabs"])==24,len(s["tabs"]))
+        check(f"{where}, 24 tabs: the page starts at the handle",h and abs(h["x"]+12-pf[0])<=1,(h and h["x"],pf))
+        check(f"{where}, 24 tabs: the page reaches the window's right edge",abs(pf[0]+pf[2]-1840)<=1,pf)
+        check(f"{where}, 24 tabs: the tab row is as wide as the page and starts where it starts",len(tr)==2 and abs(tr[0]-pf[0])<=1 and abs(tr[1]-pf[2])<=1,(tr,pf))
+        check(f"picture: {where} with 24 tabs",shot(f"manytabs-{where}"))
+    B(act="smaller"); time.sleep(1)
+    B(act="closeall"); B(open=[P1]); time.sleep(1)
+
+def plusmenu():
+    """The tab row's + menu: New tab and New tab in Safari; the Safari item opens a Safari tab."""
+    front()
+    B(act="closeall"); B(open=[P1]); time.sleep(2)
+    n=len(state()["tabs"])
+    r=call("POST","/sb/cef",{"id":sess()["sf"],"act":"plusmenu"}); print("  plusmenu:",{k:r.get(k) for k in ("plus_at","hit","error")})
+    check("the + menu lists New tab and New tab in Safari",r.get("items")==["New tab","New tab in Safari"],r.get("items") or r.get("error"))
+    r=call("POST","/sb/cef",{"id":sess()["sf"],"act":"plusmenu","pick":"New tab in Safari"}); time.sleep(1)
+    st=state(); new=[t for t in st["tabs"] if not t["url"]]
+    check("New tab in Safari (the + menu) opens a Safari tab",len(st["tabs"])==n+1 and new and new[0]["engine"]=="safari",[(t["engine"],t["url"]) for t in st["tabs"]])
+
 def edge(**kw): return call("POST","/sb/edgecheck",kw)
 def handle(name):
     """That handle in the front window, or None."""
@@ -1150,6 +1190,8 @@ if _has("bigwidth","all"): bigwidth()
 if _has("formqa","all"): formqa()
 if _has("touch","all"): touch()
 if _has("notesend","all"): notesend()
+if _has("manytabs","all"): manytabs()
+if _has("plusmenu","all"): plusmenu()
 if _has("engine","all"): engine()
 if _has("chromephone","all"): chromephone()
 if _has("saved","all"): saved()

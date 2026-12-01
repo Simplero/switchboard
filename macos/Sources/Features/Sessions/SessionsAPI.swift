@@ -389,6 +389,35 @@ final class SessionsAPI {
             }
             return
         }
+        if act == "plusmenu" {
+            // The tab row's + button: its context menu as a right-click on it gets it (its items), and
+            // {"pick": title} chooses one of them.
+            var body = state()
+            guard let w = browser?.addressFields.allObjects.first(where: { $0.window != nil })?.window,
+                  let content = w.contentView, let frameView = content.superview else {
+                body["error"] = "no browser window"; self.respond(conn, status: 200, body: body); return
+            }
+            // The + button's place (SwiftUI's global frame: from the top left of the whole window,
+            // its title bar included).
+            let f = browser?.plusFrame ?? .zero
+            guard f.width > 0 else { body["error"] = "no + button"; self.respond(conn, status: 200, body: body); return }
+            let p = NSPoint(x: f.midX, y: w.frame.height - f.midY)
+            body["plus_at"] = [p.x, p.y]
+            var v = content.hitTest(frameView.convert(p, from: nil))
+            var menu: NSMenu?
+            if let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                while let x = v, menu == nil { menu = x.menu(for: ev); v = x.superview }
+            }
+            body["items"] = menu?.items.map(\.title).filter { !$0.isEmpty } ?? []
+            body["hit"] = content.hitTest(frameView.convert(p, from: nil)).map { String(describing: type(of: $0)) } ?? "none"
+            if let t = req.json["pick"] as? String, let m = menu, let i = m.items.firstIndex(where: { $0.title == t }) {
+                m.performActionForItem(at: i)
+                body["picked"] = t
+            }
+            self.respond(conn, status: 200, body: body)
+            return
+        }
         if act == "menu_pick" {
             // The context menu that is open: pick its item by title (as a click on it).
             var body = state()

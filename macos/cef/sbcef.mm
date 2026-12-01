@@ -27,6 +27,7 @@
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
 #include "include/cef_devtools_message_observer.h"
+#include "include/cef_keyboard_handler.h"
 #include "include/cef_parser.h"
 #include "include/wrapper/cef_library_loader.h"
 
@@ -126,6 +127,24 @@ class SBApp : public CefApp, public CefBrowserProcessHandler {
 };
 static CefRefPtr<SBApp> gApp;
 
+/// Edit commands, in the frame that has the keyboard (sbcef_view_cmd 10…16 and the Edit keys).
+enum { EDIT_UNDO = 10, EDIT_REDO, EDIT_COPY, EDIT_CUT, EDIT_PASTE, EDIT_SELECT_ALL, EDIT_PASTE_PLAIN };
+static bool editFrame(CefRefPtr<CefBrowser> b, int edit) {
+  CefRefPtr<CefFrame> f = b->GetFocusedFrame();
+  if (!f) f = b->GetMainFrame();
+  if (!f) return false;
+  switch (edit) {
+    case EDIT_UNDO: f->Undo(); return true;
+    case EDIT_REDO: f->Redo(); return true;
+    case EDIT_COPY: f->Copy(); return true;
+    case EDIT_CUT: f->Cut(); return true;
+    case EDIT_PASTE: f->Paste(); return true;
+    case EDIT_SELECT_ALL: f->SelectAll(); return true;
+    case EDIT_PASTE_PLAIN: f->PasteAndMatchStyle(); return true;
+  }
+  return false;
+}
+
 // MARK: - One browser
 
 @class SBCefHostView;
@@ -144,7 +163,7 @@ static int gDoCloseCalls = 0;
 class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayHandler, public CefLoadHandler,
                  public CefRequestHandler, public CefDevToolsMessageObserver, public CefContextMenuHandler,
                  public CefFindHandler, public CefJSDialogHandler, public CefDialogHandler, public CefDownloadHandler,
-                 public CefFocusHandler {
+                 public CefFocusHandler, public CefKeyboardHandler {
  public:
   __weak SBCefHostView* host = nil;
   void* ctx = nullptr;
@@ -173,6 +192,62 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
   CefRefPtr<CefDialogHandler> GetDialogHandler() override { return this; }
   CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return this; }
   CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
+
+  // Keys. The page has each key first. A key the page leaves comes back here (OnKeyEvent), and the
+  // Edit keys are done here then: copy, cut, paste, paste as plain text, select all, undo, redo,
+  // in the frame that has the keyboard. Chrome does them from its Edit menu; CEF with a parent
+  // view sends a key the page leaves nowhere, so ⌘C copied nothing (Calvin, 2026-12-01: "Command
+  // C, copy to clipboard, does not work in the built-in browser"). Keys by the character the
+  // layout types (Dvorak too), never the key code. Each key down is also kept for checks, with
+  // the DevTools events ("pre": before the page, "after": the page left it).
+  void noteKey(const char* when, const CefKeyEvent& e, NSEvent* ev, const char* did) {
+    if (e.type != KEYEVENT_RAWKEYDOWN) return;
+    CefRefPtr<CefDictionaryValue> d = CefDictionaryValue::Create();
+    d->SetString("when", when);
+    d->SetString("key", ev.charactersIgnoringModifiers.UTF8String ?: "");
+    d->SetInt("mods", (int)e.modifiers);
+    d->SetBool("editable", e.focus_on_editable_field != 0);
+    d->SetString("did", did);
+    CefRefPtr<CefValue> v = CefValue::Create();
+    v->SetDictionary(d);
+    events.push_back("{\"method\":\"sb.key\",\"params\":" + CefWriteJSON(v, JSON_WRITER_DEFAULT).ToString() + "}");
+    if (events.size() > 300) events.erase(events.begin());
+  }
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser>, const CefKeyEvent& e, CefEventHandle os, bool*) override {
+    noteKey("pre", e, (__bridge NSEvent*)os, "");
+    return false;
+  }
+  bool OnKeyEvent(CefRefPtr<CefBrowser> b, const CefKeyEvent& e, CefEventHandle os) override {
+    NSEvent* ev = (__bridge NSEvent*)os;
+    if (e.type != KEYEVENT_RAWKEYDOWN || !ev) return false;
+    const char* did = editKey(b, ev);
+    // Any other ⌘ key the page left goes to the app's menu, as in Chrome (⌘Q, ⌘H, ⌘M, ⌘, …):
+    // Chromium's view takes every ⌘ key before the menu sees it. From a run loop block, after
+    // CEF's callback returned (a menu item may quit, which waits for CEF).
+    if (!*did && (ev.modifierFlags & NSEventModifierFlagCommand)) {
+      later(^{ [[NSApp mainMenu] performKeyEquivalent:ev]; });
+      did = "menu";
+    }
+    noteKey("after", e, ev, did);
+    return *did != 0;
+  }
+  /// The Edit key this event is, done in the focused frame: its name, or "" (not an Edit key).
+  static const char* editKey(CefRefPtr<CefBrowser> b, NSEvent* ev) {
+    NSEventModifierFlags m = ev.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
+                                                 NSEventModifierFlagOption | NSEventModifierFlagControl);
+    NSString* k = ev.charactersIgnoringModifiers.lowercaseString;
+    const NSEventModifierFlags cmd = NSEventModifierFlagCommand, shift = NSEventModifierFlagShift,
+                               opt = NSEventModifierFlagOption;
+    struct { NSEventModifierFlags mods; NSString* key; int edit; const char* name; } keys[] = {
+        {cmd, @"c", EDIT_COPY, "copy"}, {cmd, @"x", EDIT_CUT, "cut"}, {cmd, @"v", EDIT_PASTE, "paste"},
+        {cmd, @"a", EDIT_SELECT_ALL, "selectall"}, {cmd, @"z", EDIT_UNDO, "undo"},
+        {cmd | shift, @"z", EDIT_REDO, "redo"}, {cmd | shift | opt, @"v", EDIT_PASTE_PLAIN, "pasteplain"},
+    };
+    for (auto& e : keys)
+      if (m == e.mods && [k isEqualToString:e.key]) return editFrame(b, e.edit) ? e.name : "";
+    return "";
+  }
 
   // A page that loads does not take the keyboard (you may be typing in the terminal); a click in
   // it, or Switchboard giving it the keyboard, does.
@@ -562,7 +637,8 @@ __attribute__((visibility("default"))) void sbcef_view_load(void* view, const ch
 }
 
 /// 0 back, 1 forward, 2 reload, 3 stop, 4 DevTools window, 5 close DevTools, 6 reload past the cache,
-/// 7 close the browser, 8 the page takes the keyboard focus, 9 it lets it go.
+/// 7 close the browser, 8 the page takes the keyboard focus, 9 it lets it go; in the frame that has
+/// the keyboard: 10 undo, 11 redo, 12 copy, 13 cut, 14 paste, 15 select all, 16 paste as plain text.
 __attribute__((visibility("default"))) void sbcef_view_cmd(void* view, int cmd) {
   auto c = clientOf(view);
   if (!c || !c->browser) return;
@@ -583,6 +659,7 @@ __attribute__((visibility("default"))) void sbcef_view_cmd(void* view, int cmd) 
     case 7: b->GetHost()->CloseBrowser(true); break;
     case 8: b->GetHost()->SetFocus(true); break;
     case 9: b->GetHost()->SetFocus(false); break;
+    default: editFrame(b, cmd); break;
   }
 }
 

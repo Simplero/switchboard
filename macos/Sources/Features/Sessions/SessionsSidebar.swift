@@ -171,13 +171,21 @@ final class SessionsStore: ObservableObject {
             }
             // A page in the pane has the keyboard (or you last clicked in it): ⌘ arrows move in it,
             // not between sessions, and ⌘+ ⌘− ⌘0 zoom it, not the terminal's text.
+            // Arrows by key code (the same on every layout); + − 0 by the character the layout types.
+            // Key codes 24 and 27 are = and − only on QWERTY: on Dvorak they are ] and [, so ⌘[ ⌘]
+            // went to the page, not back and forward between sessions.
             let cmdOnly = event.modifierFlags.intersection([.command, .option, .control]) == .command
-            let pageKey = (123...126).contains(event.keyCode) || (cmdOnly && [24, 27, 29, 69, 78, 82].contains(event.keyCode))
+            let zoomKey = ["=", "+", "-", "0"].contains(event.charactersIgnoringModifiers ?? "")
+            let pageKey = (123...126).contains(event.keyCode) || (cmdOnly && zoomKey)
             if pageKey, let w = event.window ?? NSApp.keyWindow {
                 let r = w.firstResponder as? NSView
                 if SessionsDocPanes.shared.pages.values.contains(where: { $0.hasPage(r) }) { return event }
                 // The Board or In this session has the keyboard: its arrows are its own.
                 if let r, sequence(first: r, next: { $0.superview }).contains(where: { $0 is ToolWebHolder }) { return event }
+                // A text field has the keyboard (the address field, the find field, the note): the
+                // arrows move its caret. Before, the page took the keyboard back after ⌘L, at the
+                // first arrow, when you had last clicked in the page.
+                if r is NSText { return event }
                 if self.pageHasYou, let page = Self.docPage(in: w) {
                     page.focusPageView()
                     return event
@@ -246,7 +254,7 @@ final class SessionsStore: ObservableObject {
                 case let c? where c.count == 1 && "123456789".contains(c):
                     // ⌘1…⌘9: tabs of this session only (macOS would count every session's
                     // tabs, since they are all tabs of the one window). ⌘9 is the last one.
-                    guard let controller = NSApp.keyWindow?.windowController as? TerminalController else { break }
+                    guard let controller = (event.window ?? NSApp.keyWindow)?.windowController as? TerminalController else { break }
                     SessionsAPI.gotoSessionTab(Int(c) ?? 1, from: controller)
                     return nil
                 default: break

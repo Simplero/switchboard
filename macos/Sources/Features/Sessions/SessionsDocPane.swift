@@ -321,6 +321,31 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func focusPageView() {
         if engine == .chrome { cefPage?.focus() } else { webView.window?.makeFirstResponder(webView) }
     }
+    /// ⌥⌘I: the page's developer tools (Chrome's DevTools, Safari's Web Inspector); again, they close.
+    func toggleDevTools() {
+        if engine == .chrome, let c = cefPage {
+            if c.hasDevTools { c.closeDevTools() } else { c.showDevTools() }
+            return
+        }
+        // WebKit has no public call for it: its own inspector object (what right-click › Inspect
+        // Element opens). It shows only with WebKit's developer extras on (isInspectable alone
+        // lets Safari's Develop menu inspect the page). Each step is checked first, so a WebKit
+        // without them does nothing.
+        let prefs = webView.configuration.preferences
+        if prefs.responds(to: Selector(("_setDeveloperExtrasEnabled:"))) { prefs.setValue(true, forKey: "developerExtrasEnabled") }
+        let get = Selector(("_inspector")), show = Selector(("show")), close = Selector(("close")), visible = Selector(("isVisible"))
+        guard webView.responds(to: get), let inspector = webView.perform(get)?.takeUnretainedValue() as? NSObject else { return }
+        let open = inspector.responds(to: visible) && (inspector.value(forKey: "visible") as? Bool ?? false)
+        if open, inspector.responds(to: close) { inspector.perform(close) } else if inspector.responds(to: show) { inspector.perform(show) }
+    }
+    /// For checks: the developer tools of the page are open.
+    var devToolsOpen: Bool {
+        if engine == .chrome { return cefPage?.hasDevTools ?? false }
+        let get = Selector(("_inspector")), visible = Selector(("isVisible"))
+        guard webView.responds(to: get), let inspector = webView.perform(get)?.takeUnretainedValue() as? NSObject,
+              inspector.responds(to: visible) else { return false }
+        return inspector.value(forKey: "visible") as? Bool ?? false
+    }
 
     /// Load a page in the tab's engine (the address stays as it is).
     private func engineLoad(_ u: URL) {
@@ -1302,6 +1327,7 @@ final class DocWebView: WKWebView {
         case (.command, "c"): action = #selector(NSText.copy(_:))
         case (.command, "x"): action = #selector(NSText.cut(_:))
         case (.command, "a"): action = #selector(NSText.selectAll(_:))
+        case ([.command, .option, .shift], "v"): action = #selector(NSTextView.pasteAsPlainText(_:))   // Paste and Match Style
         default: action = nil
         }
         guard let action else { return super.performKeyEquivalent(with: event) }

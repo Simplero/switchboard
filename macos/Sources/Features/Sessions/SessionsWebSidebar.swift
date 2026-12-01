@@ -125,7 +125,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             ctx["browser"] = ["tabs": b.tabs.count]
         }
         let v = SessionsVersion.shared
-        if v.updateAvailable { ctx["update"] = ["running": v.runningBuild, "installed": v.installedBuild] }
+        // "busy": a quit or restart runs (SessionsQuit): the panel's Update button is off.
+        if v.updateAvailable { ctx["update"] = ["running": v.runningBuild, "installed": v.installedBuild, "busy": SessionsQuit.shared.busy] }
         guard let data = try? JSONSerialization.data(withJSONObject: ctx, options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8) else { return }
         if json == lastContext { return }

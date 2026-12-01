@@ -237,6 +237,9 @@ class AppDelegate: NSObject,
         // Switchboard: the Simplero sign-in for the iPhone app (Switchboard menu › Phone Link…).
         SBAccount.shared.start()
         PhoneLinkWindow.installMenuItem()
+        // Quit goes through SessionsQuit (one quit at a time; the item is off while one runs).
+        menuQuit?.target = self
+        menuQuit?.action = #selector(quitFromMenu(_:))
         // The iPhone app's way in (Tailscale only).
         SBRemote.shared.start()
 
@@ -414,12 +417,21 @@ class AppDelegate: NSObject,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // One quit at a time (SessionsQuit): while one runs (a question is up, or it quits), a
+        // second one (the dock's Quit, a second ⌘Q) does nothing and the first goes on.
+        guard SessionsQuit.shared.enterTerminate() else { return .terminateCancel }
         // The Chrome pages close before the app quits (CEF shuts down cleanly only with none open):
         // after Switchboard's own questions, when the answer is to quit.
-        let reply = shouldTerminate(sender)
-        guard reply == .terminateNow, SessionsCEF.started, SessionsCEF.browserCount > 0 else { return reply }
-        SessionsCEF.closeAllForQuit { NSApp.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        switch shouldTerminate(sender) {
+        case .terminateCancel:
+            SessionsQuit.shared.cancel(reply: false)
+            return .terminateCancel
+        case .terminateLater:
+            // A question is up: its answer calls proceed(later:) or cancel(reply:).
+            return .terminateLater
+        default:
+            return SessionsQuit.shared.proceed()
+        }
     }
 
     /// The quit's answer from Switchboard's own questions (running processes, an update).
@@ -1336,6 +1348,9 @@ extension AppDelegate {
         //
         // syncMenuShortcut(config, action: "toggle_fullscreen", menuItem: self.menuToggleFullScreen)
 
+        // Switchboard: the Edit menu's standard keys (⌘C ⌘V ⌘X ⌘Z …) for text fields and pages.
+        SessionsKeys.standardEditKeys()
+
         // Dock menu
         reloadDockMenu()
     }
@@ -1404,6 +1419,10 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(setAsDefaultTerminal(_:)):
             return NSWorkspace.shared.defaultTerminal != Bundle.main.bundleURL
 
+        case #selector(quitFromMenu(_:)):
+            // Off while a quit or restart runs: one at a time (SessionsQuit).
+            return !SessionsQuit.shared.busy
+
         case #selector(floatOnTop(_:)),
             #selector(useAsDefault(_:)):
             // Float on top items only active if the key window is a primary
@@ -1435,6 +1454,11 @@ extension AppDelegate: NSMenuItemValidation {
 // MARK: - Termination Flow
 
 extension AppDelegate {
+    /// The Quit menu item (⌘Q): one quit at a time (SessionsQuit).
+    @MainActor @objc func quitFromMenu(_ sender: Any?) {
+        SessionsQuit.shared.request(why: "the Quit menu item")
+    }
+
     func terminate() -> NSApplication.TerminateReply {
         let controllersNeedConfirmation = NSApplication.shared.windows
             .compactMap { $0.windowController as? BaseTerminalController }
@@ -1453,9 +1477,9 @@ extension AppDelegate {
                 )
 
                 if [.OK, .alertFirstButtonReturn].contains(response) {
-                    await MainActor.run { SessionsCEF.closeAllForQuit { NSApp.reply(toApplicationShouldTerminate: true) } }
+                    await MainActor.run { SessionsQuit.shared.proceed(later: true) }
                 } else {
-                    await NSApp.reply(toApplicationShouldTerminate: false)
+                    await MainActor.run { SessionsQuit.shared.cancel(reply: true) }
                 }
             }
 
@@ -1491,12 +1515,12 @@ extension AppDelegate {
                     await controller.window?.close()
                     continue
                 } else {
-                    await NSApp.reply(toApplicationShouldTerminate: false)
+                    await MainActor.run { SessionsQuit.shared.cancel(reply: true) }
                     // Cancel the review
                     return
                 }
             }
-            await MainActor.run { SessionsCEF.closeAllForQuit { NSApp.reply(toApplicationShouldTerminate: true) } }
+            await MainActor.run { SessionsQuit.shared.proceed(later: true) }
         }
     }
 }

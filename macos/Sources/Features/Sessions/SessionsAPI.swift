@@ -256,6 +256,17 @@ final class SessionsAPI {
                         self.respondText(conn, b?.noteText ?? "You:\n\n")
                         return
                     }
+                    if req.method == "GET", req.path == "/sb/quitshot", req.headers["x-token"] == self.token {
+                        // For checks: a picture of the quit window (SessionsQuit), while it shows.
+                        guard let w = SessionsQuit.shared.windowForChecks else {
+                            self.respond(conn, status: 404, body: ["error": "no quit window"]); return
+                        }
+                        SessionsAPI.windowPicture(w) { png in
+                            if let png { self.respond(conn, status: 200, body: ["png": png.base64EncodedString()]) }
+                            else { self.respond(conn, status: 500, body: ["error": "no image"]) }
+                        }
+                        return
+                    }
                     if req.method == "GET", req.path == "/sb/browsershot", req.headers["x-token"] == self.token {
                         // For checks: a picture of the window of a terminal's session (?id=) as you see
                         // it, pages, terminals and the note drawn in; ?popout=1: the browser's own window.
@@ -462,8 +473,7 @@ final class SessionsAPI {
             // Quit as an update does (no "Quit Switchboard?" question): applicationWillTerminate shuts CEF down.
             self.respond(conn, status: 200, body: state())
             RunLoop.main.perform(inModes: [.default]) {
-                SessionsVersion.quittingForUpdate = true
-                NSApp.terminate(nil)
+                MainActor.assumeIsolated { SessionsQuit.shared.request(skipQuestions: true, why: "the API's quit") }
             }
             return
         }
@@ -805,8 +815,56 @@ final class SessionsAPI {
             return (200, ["board": SBBoard.shared.json])
         case ("POST", "/sb/restart"):
             // For checks: what "Restart to update" does, without the question.
-            Task { @MainActor in SessionsVersion.shared.restart(confirm: false) }
-            return (200, ["ok": true])
+            // A second call while one runs does nothing (SessionsQuit): `started` says which.
+            let started = !SessionsQuit.shared.busy
+            Task { @MainActor in SessionsVersion.shared.restart(confirm: false, why: "the API's restart") }
+            return (200, ["ok": true, "started": started])
+        case ("GET", "/sb/quit"), ("POST", "/sb/quit"):
+            // For checks: the quit's phase, steps, window, how many requests it ignored, whether the
+            // Quit menu item is on, and the sheets that are up (the "Quit Switchboard?" question).
+            // POST {"keys": n, "gap": s}: ⌘Q n times, s apart (as typed: the menu, or the key binding
+            // when the item is off). {"press": "Cancel"}: press that button on the sheet that is up.
+            let sheets = NSApp.windows.compactMap(\.attachedSheet)
+            func buttons(_ v: NSView) -> [NSButton] { ((v as? NSButton).map { [$0] } ?? []) + v.subviews.flatMap(buttons) }
+            if let press = req.json["press"] as? String,
+               let b = sheets.compactMap(\.contentView).flatMap(buttons).first(where: { $0.title == press }) {
+                RunLoop.main.perform(inModes: [.common]) { b.performClick(nil) }
+            }
+            let n = req.json["keys"] as? Int ?? 0, gap = req.json["gap"] as? Double ?? 0.3
+            for i in 0..<n {
+                // Timers in the common modes: the second press must also arrive during the quit's own loop.
+                let t = Timer(timeInterval: 0.05 + Double(i) * gap, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        guard let w = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.windowController is BaseTerminalController }),
+                              let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: w.windowNumber, context: nil, characters: "q", charactersIgnoringModifiers: "q",
+                                                       isARepeat: false, keyCode: 12) else { return }
+                        NSApp.sendEvent(e)
+                    }
+                }
+                RunLoop.main.add(t, forMode: .common)
+            }
+            var body = SessionsQuit.shared.json
+            body["waiting_to_resume"] = Switchboard.shared.waitingToResume   // key → old pid (resumeWhenStopped)
+            let quitItem = NSApp.mainMenu?.items.first?.submenu?.items.first(where: { $0.action == #selector(AppDelegate.quitFromMenu(_:)) })
+            body["quit_menu_enabled"] = quitItem.map { (NSApp.delegate as? AppDelegate)?.validateMenuItem($0) ?? false } ?? NSNull()
+            body["sheets"] = sheets.map { w in
+                func texts(_ v: NSView) -> [String] { ((v as? NSTextField).map { [$0.stringValue] } ?? []) + v.subviews.flatMap(texts) }
+                return ["text": w.contentView.map(texts) ?? [], "buttons": w.contentView.map(buttons)?.map(\.title) ?? []]
+            }
+            return (200, body)
+        case ("POST", "/sb/quitpreview"):
+            // For checks and pictures: the quit window with these steps, without quitting.
+            // {"restart": true, "dark": true, "steps": [{"id","text","state","detail"}], "outcome": "…"}; {"close": true} closes it.
+            if req.json["close"] as? Bool == true { SessionsQuit.shared.endPreview(); return (200, SessionsQuit.shared.json) }
+            let steps = ((req.json["steps"] as? [[String: Any]]) ?? []).enumerated().map { i, o in
+                SessionsQuit.Step(id: o["id"] as? String ?? "\(i)", text: o["text"] as? String ?? "",
+                                  state: SessionsQuit.StepState(rawValue: o["state"] as? String ?? "") ?? .waiting,
+                                  detail: o["detail"] as? String)
+            }
+            SessionsQuit.shared.preview(restart: req.json["restart"] as? Bool ?? false, steps: steps,
+                                        outcome: req.json["outcome"] as? String, dark: req.json["dark"] as? Bool)
+            return (200, SessionsQuit.shared.json)
         case ("POST", "/sb/badgecheck"):
             // For checks: the box that shows files going to another machine, on a terminal
             // (?id=), at `sent` of `total` bytes (no `sent`: still connecting). Returns its picture.
@@ -974,6 +1032,50 @@ final class SessionsAPI {
         case ("POST", "/sb/phonelink/report"):
             Task { @MainActor in await SBAccount.shared.report() }
             return (200, ["ok": true])
+        case ("POST", "/sb/keypress"):
+            // For checks: keys as the keyboard sends them, through the app's own event loop (the key
+            // monitors, the window's views, the menu, then the view with the keyboard). A test copy
+            // on a locked screen gets no keys from the keyboard, so the keys go in its event queue.
+            // {"keys": [[code, flags], …]}: key codes and CGEventFlags as `keypost --char` prints
+            // them (the layout gives the characters: SessionsKeys). {"window": terminal id}: the
+            // window of that terminal (else the key window). {"gap": s} between keys (default 0.12).
+            // {"pasteboard": text}: the clipboard holds that text first, written by this app (macOS
+            // asks before an app pastes what another app wrote, unless a person pressed ⌘V).
+            // {"activate": true}: the window comes to the front first; on a locked screen, where no
+            // app can, NSApp says it is its key and main window (SessionsKeys.pretendKeyWindow).
+            if let text = req.json["pasteboard"] as? String {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            let w = surface(req.json["window"] as? String)?.window ?? NSApp.keyWindow
+            if req.json["activate"] as? Bool == true, let w {
+                NSApp.activate(ignoringOtherApps: true)
+                w.makeKeyAndOrderFront(nil)
+                if !NSApp.isActive { SessionsKeys.pretendKeyWindow(w) }
+                if w.isMiniaturized { w.deminiaturize(nil) }
+            }
+            let gap = req.json["gap"] as? Double ?? 0.12
+            var made: [[String: Any]] = []
+            for (i, k) in (req.json["keys"] as? [[Any]] ?? []).enumerated() {
+                guard k.count >= 2, let code = (k[0] as? NSNumber)?.uint16Value, let flags = (k[1] as? NSNumber)?.uint64Value else { continue }
+                let evs = SessionsKeys.events(code: code, mods: SessionsKeys.modifiers(cgFlags: flags), window: w)
+                made.append(["chars": evs.first?.characters ?? "", "unmod": evs.first?.charactersIgnoringModifiers ?? ""])
+                // Timers in the common modes: each key goes in the queue after the one before was handled.
+                let t = Timer(timeInterval: 0.02 + Double(i) * gap, repeats: false) { _ in
+                    MainActor.assumeIsolated { for e in evs { NSApp.postEvent(e, atStart: false) } }
+                }
+                RunLoop.main.add(t, forMode: .common)
+            }
+            return (200, ["keys": made, "active": NSApp.isActive, "key_window": NSApp.keyWindow?.title ?? NSNull(),
+                          "main_window": NSApp.mainWindow?.title ?? NSNull(), "window": w?.title ?? NSNull(),
+                          "first_responder": SessionsAPI.responderName(w?.firstResponder), "miniaturized": w?.isMiniaturized ?? false, "trace": SessionsKeys.trace,
+                          // The Edit menu: each item's title, key and action (keys go to text fields through it).
+                          "edit_menu": (NSApp.mainMenu?.items.first { $0.submenu?.items.contains { $0.action == #selector(NSText.copy(_:)) } == true }?
+                            .submenu?.items ?? []).filter { !$0.isSeparatorItem }.map { it in
+                                let m = it.keyEquivalentModifierMask
+                                let mods = (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "") + (m.contains(.command) ? "⌘" : "")
+                                return "\(it.title) [\(mods)\(it.keyEquivalent)] \(it.action.map { NSStringFromSelector($0) } ?? "")"
+                            }])
         case ("POST", "/sb/openlink"):
             // A link a program in one of the terminals opened ($BROWSER, switchboard-open, see
             // SessionsLinkHelper): a tab in the browser of that terminal's session; a sign-in page

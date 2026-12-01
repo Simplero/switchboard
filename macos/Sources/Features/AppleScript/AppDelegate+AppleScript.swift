@@ -213,7 +213,8 @@ extension NSApplication {
     @objc(handleQuitScriptCommand:)
     func handleQuitScriptCommand(_ command: NSScriptCommand) {
         guard validateScript(command: command) else { return }
-        terminate(nil)
+        // One quit at a time (SessionsQuit).
+        SessionsQuit.shared.request(why: "AppleScript quit")
     }
 
     /// Handler for the `new tab` AppleScript command.

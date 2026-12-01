@@ -662,6 +662,7 @@ final class SessionBrowser: ObservableObject {
 ///   ⌘← ⌘→ back, forward (while no text field in the page has the keyboard: there they move the caret)
 ///   ⌘+ ⌘− ⌘0 zoom the page (a web tab; a Doc zooms itself)
 ///   ⌘⇧← ⌘⇧→ and ⌃⇧⇥ ⌃⇥ the tab before, after (⌘⇧← ⌘⇧→ select text in a text field instead)
+///   ⌥⌘I the page's developer tools (Chrome's DevTools, Safari's Web Inspector)
 /// ⌘[ ⌘] stay the sessions' back and forward, ⌘⇧[ ⌘⇧] stay Ghostty's, ⌘1…⌘9 stay Switchboard's
 /// (the session's terminal tabs) (Calvin, 2026-11-29: "keep cmd-[] for the sessions"). ⌘F ⌘G
 /// ⇧⌘G find (SessionsSidebar).
@@ -679,6 +680,12 @@ enum BrowserKeys {
         // An event this code passed on to a text field in the page, back again (WebKit sends a key
         // the page did not take through the app once more): it is not ours.
         if event === passedOn { return false }
+        // An Edit key a system shortcut shares the physical key with (Dvorak's ⇧⌘Z): neither the
+        // Chrome page nor the Edit menu gets it, so it is done here (SessionsKeys).
+        if let edit = SessionsKeys.editKeyTakenBySystem(event) {
+            if inPage, page.engine == .chrome, let c = page.cefPage { if repeatOK { c.edit(edit) }; return true }
+            if let t = w.firstResponder as? NSTextView { if repeatOK { NSApp.sendAction(Selector(edit + ":"), to: t, from: nil) }; return true }
+        }
         switch (mods, ch) {
         case ([], "\u{1b}") where inPage && page.loading:
             page.stopLoading(); return true
@@ -688,6 +695,8 @@ enum BrowserKeys {
             if repeatOK { page.reloadPastCache() }; return true
         case (.command, "."):
             page.stopLoading(); return true
+        case ([.command, .option], "i"):
+            if repeatOK { page.toggleDevTools() }; return true
         case (.command, "\u{f702}") where inPage, (.command, "\u{f703}") where inPage,
              ([.command, .shift], "\u{f702}") where inPage, ([.command, .shift], "\u{f703}") where inPage:
             // ⌘← ⌘→ back, forward; ⌘⇧← ⌘⇧→ the tab before, after. Unless a text field in the page
@@ -969,7 +978,7 @@ extension SessionsAPI {
         let tabs: [[String: Any]] = b.shownTabs.map { p in
             ["title": p.name, "url": p.url?.absoluteString ?? "", "doc": p.isDoc, "front": p === b.front,
              "note": p.noteAgent, "you": p.noteYou, "note_shown": p.noteShown, "note_own": p.noteFromHelper,
-             "phone": p.phone, "progress": p.progress, "status": p.statusText, "zoom": Double(p.zoom), "page_url": p.liveURL?.absoluteString ?? "", "engine": p.engine.rawValue, "engine_live": p.cefPage != nil ? "chrome" : (p.engine == .safari ? "safari" : "none"),
+             "phone": p.phone, "devtools": p.devToolsOpen, "progress": p.progress, "status": p.statusText, "zoom": Double(p.zoom), "page_url": p.liveURL?.absoluteString ?? "", "engine": p.engine.rawValue, "engine_live": p.cefPage != nil ? "chrome" : (p.engine == .safari ? "safari" : "none"),
              "trouble": p.trouble.map { ["what": $0.what, "cause": $0.cause, "attempt": $0.attempt, "stopped": $0.stopped, "server": $0.server] as [String: Any] } as Any? ?? NSNull(),
              "loading": p.loading, "loaded": p.liveURL != nil, "favicon": p.favicon != nil,
              "finding": p.finding, "find_result": p.findResult]

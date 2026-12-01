@@ -20,6 +20,15 @@ enum SBHandoff {
     static var stateDir: String { SBPaths.data + "/handoff" }
     static var holderPath: String { Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/switchboard-holder").path }
 
+    /// How long the holder waits for the new copy (seconds). A restart's quit ends within 5 s
+    /// (SessionsCEF.armQuitDeadline, armed once the terminals are handed over), and only one
+    /// restart runs at a time (SessionsQuit), so the new copy comes long before this. It was
+    /// 120 s: a quit that hung longer left the new copy with a holder that had given up, and
+    /// six sessions lost their programs (2026-12-01).
+    static let holderWait = 300
+    /// The new copy uses a list only this young: the holder still waits for it.
+    static var listUsableFor: Double { Double(holderWait - 10) }
+
     /// The installed app has the holder, so a restart can keep the programs running.
     static var available: Bool { FileManager.default.isExecutableFile(atPath: holderPath) }
 
@@ -143,7 +152,7 @@ enum SBHandoff {
         defer { posix_spawnattr_destroy(&attr) }
         // Only the fds set up above reach the holder.
         posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
-        let args = [holderPath, socket, "\(fds.count)", "120"]
+        let args = [holderPath, socket, "\(fds.count)", "\(holderWait)"]
         var cargs = args.map { strdup($0) } + [nil]
         defer { cargs.forEach { free($0) } }
         var pid: pid_t = 0
@@ -172,7 +181,7 @@ enum SBHandoff {
     nonisolated static func receive() -> Received? {
         guard let data = FileManager.default.contents(atPath: listPath),
               let list = try? JSONDecoder().decode(List.self, from: data) else { return nil }
-        let usable = list.v == version && Date().timeIntervalSince1970 - list.at < 110 && !list.items.isEmpty
+        let usable = list.v == version && Date().timeIntervalSince1970 - list.at < listUsableFor && !list.items.isEmpty
         if !usable { try? FileManager.default.removeItem(atPath: listPath) }
         let s = socket(AF_UNIX, SOCK_STREAM, 0)
         guard s >= 0 else { return nil }

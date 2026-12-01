@@ -3680,6 +3680,7 @@ final class Switchboard {
         markStaleClosed(reason: "restart")
         var n = 0
         var failed: [String] = []
+        var waiting = 0
         for it in items {
             let k = it["k"] as? String ?? ""
             let e = reg.sessions[k]
@@ -3706,6 +3707,14 @@ final class Switchboard {
                 // The Claude of the app that just quit may still be exiting: give it a moment.
                 for _ in 0..<20 where runningElsewhere(e.key) != nil { try? await Task.sleep(nanoseconds: 250_000_000) }
                 (ok, msg, sf) = openEntry(e.key, focus: false, split: it["split"] as? Bool ?? false)
+                if !ok, let pid = runningElsewhere(e.key) {
+                    // Its old program still runs outside (a holder from before that the new copy
+                    // did not reach): resume it once that program stops, instead of "not running".
+                    resumeWhenStopped(e.key, pid: pid, split: it["split"] as? Bool ?? false, tabs: it["tabs"] as? [String] ?? [])
+                    waiting += 1
+                    publish()
+                    continue
+                }
                 if !ok && msg == "No way to resume this session." {
                     // Nothing to resume yet (a new conversation, an agent without an id): start fresh there.
                     (ok, msg, sf) = e.agent == "claude" ? newClaude(e.login_dir ?? "~/.claude", focus: false, cwd: e.cwd)
@@ -3727,10 +3736,51 @@ final class Switchboard {
         }
         try? FileManager.default.removeItem(atPath: SBPaths.restart)
         save()
+        let later = waiting == 0 ? "" : " \(waiting) more reopen when their old programs stop."
         if !failed.isEmpty {
             SBFiles.writeJSON(["failed": failed, "items": items, "at": now], SBPaths.restart + ".failed")
-            return (false, "Reopened \(n). Could not reopen: " + failed.joined(separator: "; "))
+            return (false, "Reopened \(n).\(later) Could not reopen: " + failed.joined(separator: "; "))
         }
-        return (true, "Reopened \(n).")
+        return (true, "Reopened \(n).\(later)")
+    }
+
+    /// Sessions that wait for their old program to stop before they reopen (resumeWhenStopped).
+    private(set) var waitingToResume: [String: Int] = [:]
+
+    /// After a restart, a session was not reopened because its old program still runs outside
+    /// Switchboard (in a holder the new copy did not reach). Watch that program; once it stops,
+    /// resume the session once, with the same conversation, login and folder. Gives up after
+    /// 15 minutes (the holder waits at most SBHandoff.holderWait).
+    private func resumeWhenStopped(_ k: String, pid: Int, split: Bool, tabs: [String]) {
+        guard waitingToResume[k] == nil else { return }
+        waitingToResume[k] = pid
+        let name = reg.sessions[k]?.name ?? k
+        SessionSwitchLog.line("“\(name)” waits for its old program (pid \(pid)) to stop, then reopens.")
+        restartNote(k, "Waits for its old program to stop, then reopens.", for: 15 * 60)
+        Task { @MainActor in
+            defer { self.waitingToResume.removeValue(forKey: k) }
+            let until = self.now + 15 * 60
+            while SBProcesses.isAlive(pid), self.now < until {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard !SBProcesses.isAlive(pid) else {
+                self.restartNote(k, "Did not reopen: its old program (pid \(pid)) still runs outside Switchboard.")
+                return
+            }
+            // Opened, closed for good, parked or archived meanwhile: leave it as it is.
+            guard let e = self.reg.sessions[k], !e.isOpen, e.parked != true, e.archived != true,
+                  self.now - (e.opening_at ?? 0) >= 25 else { self.restartNote(k, nil); return }
+            // Another program of the same conversation took over meanwhile: wait no longer.
+            if let other = self.runningElsewhere(k) {
+                self.restartNote(k, "Did not reopen: it runs outside Switchboard (pid \(other)).")
+                return
+            }
+            let r = self.openEntry(k, focus: false, split: split)
+            if r.ok, let sf = r.surface {
+                for cwd in tabs { _ = SessionsAPI.openTab(cwd: SBPaths.expand(cwd), input: nil, env: [:], focus: false, tabOf: sf) }
+            }
+            SessionSwitchLog.line("“\(name)” \(r.ok ? "reopened after its old program stopped" : "did not reopen: \(r.message)")")
+            self.restartNote(k, r.ok ? nil : "Did not reopen after its old program stopped: \(r.message)")
+        }
     }
 }

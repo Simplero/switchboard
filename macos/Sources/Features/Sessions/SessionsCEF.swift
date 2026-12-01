@@ -185,6 +185,7 @@ enum SessionsCEF {
     static func armQuitDeadline() {
         guard !deadlineArmed else { return }
         deadlineArmed = true
+        quitDeadlineAt = Date().addingTimeInterval(5)
         let log = SBPaths.data + "/browser.log"
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 5) {
             let line = "\(ISO8601DateFormatter().string(from: Date())) The quit took more than 5 s: Switchboard ended itself\n"
@@ -193,6 +194,8 @@ enum SessionsCEF {
         }
     }
     private static var deadlineArmed = false
+    /// When the deadline ends the process (the quit window counts down to it).
+    private(set) static var quitDeadlineAt: Date?
 
     static func shutdown() {
         guard started else { return }
@@ -281,6 +284,12 @@ enum SessionsCEF {
         func reloadPastCache() { SessionsCEF.fCmd?(raw, 6) }
         func stop() { SessionsCEF.fCmd?(raw, 3) }
         func showDevTools() { SessionsCEF.fCmd?(raw, 4) }
+        /// An Edit command in the frame that has the keyboard: "copy", "cut", "paste", "selectAll",
+        /// "undo", "redo", "pasteAsPlainText" (sbcef's commands 10…16).
+        func edit(_ name: String) {
+            let codes = ["undo": 10, "redo": 11, "copy": 12, "cut": 13, "paste": 14, "selectAll": 15, "pasteAsPlainText": 16]
+            if let c = codes[name] { SessionsCEF.fCmd?(raw, Int32(c)) }
+        }
         func closeDevTools() { SessionsCEF.fCmd?(raw, 5) }
         /// The page takes the keyboard: Chromium's view becomes first responder and CEF focuses the page.
         func focus() {

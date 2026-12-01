@@ -49,7 +49,11 @@ final class SessionsVersion: ObservableObject {
 
     /// Quit and start the newly installed build. The sessions open now reopen after the
     /// restart, with the same conversation and login.
-    func restart(confirm: Bool = true) {
+    ///
+    /// Once at a time (SessionsQuit): a second click while it runs does nothing.
+    func restart(confirm: Bool = true, why: String = "Restart to update") {
+        let quit = SessionsQuit.shared
+        guard quit.beginRestart(why: why) else { return }
         let open = SessionsStore.shared.payload?.s.filter { $0.isOpen }.count ?? 0
         let keepsRunning = SBHandoff.available
         if confirm {
@@ -62,19 +66,45 @@ final class SessionsVersion: ObservableObject {
                 : "\(open) session\(open == 1 ? "" : "s") open here will close and reopen with the same conversation and login after the restart. Their other tabs come back as new shells in the same folder; programs running in them stop. A session that is working right now stops its current step."
             alert.addButton(withTitle: "Restart now")
             alert.addButton(withTitle: "Later")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard alert.runModal() == .alertFirstButtonReturn else { quit.restartStopped(); return }
         }
+        quit.restartConfirmed(handoff: keepsRunning, open: open, build: installedBuild)
 
         // Quit only once the list of sessions to reopen is saved (the fallback for any
         // terminal that cannot be handed over).
+        quit.set("save", .running)
         let (ok, message) = Switchboard.shared.rememberOpen()
-        guard ok else { SessionsStore.shared.showFailure(message); return }
-        // Hand the terminals to the holder: their programs keep running. If that cannot be
-        // done, nothing has changed yet: say why and stay.
-        if case .failed(let why) = SBHandoff.prepare() {
-            SessionsStore.shared.showFailure("Switchboard did not restart: \(why) Your terminals are as they were.")
+        guard ok else {
+            // The quit window says what failed and that Switchboard stays open.
+            quit.failed("save", why: message, next: "Switchboard stays open. Nothing changed.")
             return
         }
+        quit.set("save", .done)
+        // Hand the terminals to the holder: their programs keep running. If that cannot be
+        // done, nothing has changed yet: say why and stay.
+        if keepsRunning {
+            let n = SessionsAPI.terminalList().count
+            quit.set("handoff", .running, text: "Hand the terminals to the helper (\(n) \(n == 1 ? "terminal" : "terminals"))")
+        } else {
+            quit.set("handoff", .running)
+        }
+        switch SBHandoff.prepare() {
+        case .failed(let why):
+            quit.failed("handoff", why: why, next: "Switchboard did not restart. It stays open. Your terminals are as they were.")
+            return
+        case .unavailable:
+            quit.set("handoff", .done, text: "Close the terminals",
+                     detail: "This build has no helper. Programs in the terminals stop; the sessions reopen.")
+        case .handedOver(let n):
+            if n == 0 {
+                quit.set("handoff", .skipped, detail: "No terminals are open.")
+            } else {
+                quit.set("handoff", .done, text: "Hand the terminals to the helper (\(n) \(n == 1 ? "terminal" : "terminals"))")
+            }
+        }
+        // From now on the process ends within 5 s, whatever holds it: the new copy must find the
+        // holder well inside the holder's wait (SBHandoff.holderWait).
+        SessionsCEF.armQuitDeadline()
         let path = Bundle.main.bundleURL.path
         let pid = getpid()
         // A test copy keeps its own data folder and API file across the restart.
@@ -86,11 +116,16 @@ final class SessionsVersion: ObservableObject {
         relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
         relaunch.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; sleep 0.3; /usr/bin/open \(env.isEmpty ? "" : "-g ")\(env) \(Switchboard.shellQuote(path))"]
         try? relaunch.run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            UserDefaults.standard.set(true, forKey: "sessions.restoreAfterRestart")
-            SessionsVersion.quittingForUpdate = true
-            NSApp.terminate(nil)
+        // A timer in the common modes, not a main-queue block: terminate runs its own loop inside
+        // this call, and a held main queue would stop the quit window and the API from updating.
+        let go = Timer(timeInterval: 0.3, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                UserDefaults.standard.set(true, forKey: "sessions.restoreAfterRestart")
+                SessionsVersion.quittingForUpdate = true
+                SessionsQuit.shared.terminateForRestart()
+            }
         }
+        RunLoop.main.add(go, forMode: .common)
     }
 }
 
@@ -100,6 +135,7 @@ private let selectedBlueTitle = Color(red: 0.36, green: 0.52, blue: 1.0)
 /// Update button when a newer build is installed.
 struct SessionsTitlebarBadge: View {
     @ObservedObject var version = SessionsVersion.shared
+    @ObservedObject var quit = SessionsQuit.shared
 
     var body: some View {
         HStack(spacing: 6) {
@@ -115,17 +151,21 @@ struct SessionsTitlebarBadge: View {
                 .foregroundStyle(.secondary)
                 .help("Commit \(version.runningCommit)")
             if version.updateAvailable {
+                // Off (grey, and it says why) while a quit or restart runs: one at a time.
                 Button { version.restart() } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.down").font(.system(size: 9.5, weight: .bold))
-                        Text("Restart to update to b\(version.installedBuild)").font(.system(size: 11, weight: .semibold))
+                        Image(systemName: quit.busy ? "hourglass" : "arrow.down").font(.system(size: 9.5, weight: .bold))
+                        Text(quit.busy ? (quit.restart ? "Restarting…" : "Quitting…") : "Restart to update to b\(version.installedBuild)")
+                            .font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(quit.busy ? Color.secondary : Color.white)
                     .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Capsule().fill(selectedBlueTitle))
+                    .background(Capsule().fill(quit.busy ? Color.secondary.opacity(0.25) : selectedBlueTitle))
                 }
                 .buttonStyle(.plain)
-                .help("Switchboard b\(version.installedBuild) is installed. You run b\(version.runningBuild).")
+                .disabled(quit.busy)
+                .help(quit.busy ? "Switchboard is \(quit.restart ? "restarting" : "quitting") now."
+                                : "Switchboard b\(version.installedBuild) is installed. You run b\(version.runningBuild).")
             }
         }
         .padding(.trailing, 10)

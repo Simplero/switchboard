@@ -782,8 +782,8 @@ extension Ghostty {
         }
 
         private static func quit(_ app: ghostty_app_t) {
-            // We want to quit, start that process
-            NSApplication.shared.terminate(nil)
+            // We want to quit, start that process (one quit at a time: SessionsQuit).
+            SessionsQuit.requestFromAnyThread(why: "the quit key binding")
         }
 
         private static func checkForUpdates(

@@ -921,10 +921,11 @@ final class SessionsAPI {
             }
             let ch = req.json["key"] as? String ?? "v"
             let arrows: [String: (UInt16, String)] = ["up": (126, "\u{F700}"), "down": (125, "\u{F701}"), "left": (123, "\u{F702}"), "right": (124, "\u{F703}")]
-            let code: UInt16 = arrows[ch]?.0 ?? ["v": 9, "c": 8, "x": 7, "a": 0, "f": 3, "g": 5, "1": 18, "2": 19, "3": 20, "=": 24, "-": 27, "0": 29][ch] ?? 9
-            // "mods": "control" for ⌃ (the pins' keys) instead of ⌘.
-            let mods: NSEvent.ModifierFlags = req.json["mods"] as? String == "control" ? [.control] : [.command]
-            let chars = arrows[ch]?.1 ?? ch
+            let code: UInt16 = arrows[ch]?.0 ?? ["v": 9, "c": 8, "x": 7, "a": 0, "f": 3, "g": 5, "1": 18, "2": 19, "3": 20, "=": 24, "-": 27, "0": 29, "z": 6][ch] ?? 9
+            // "mods": "control" for ⌃ (the pins' keys) instead of ⌘; "command+shift" for ⇧⌘.
+            let mods: NSEvent.ModifierFlags = req.json["mods"] as? String == "control" ? [.control]
+                : req.json["mods"] as? String == "command+shift" ? [.command, .shift] : [.command]
+            let chars = arrows[ch]?.1 ?? (mods.contains(.shift) ? ch.uppercased() : ch)
             guard let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods,
                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
                                             context: nil, characters: chars, charactersIgnoringModifiers: chars,

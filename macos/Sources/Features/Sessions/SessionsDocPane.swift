@@ -1279,14 +1279,29 @@ final class DocWebView: WKWebView {
         // Calvin's ⌘← in a page, 2026-11-29).
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
+        // ⌘Z and ⇧⌘Z: the page's own undo first (an editor such as the page builder listens for
+        // the key). Only when the page does not take it, the field's own undo. Before, the key went
+        // straight to undo:, so no page saw it (2026-11-30: "Cmd+Z still does nothing").
+        if key == "z", mods == .command || mods == [.command, .shift] {
+            let redo = mods.contains(.shift)
+            let js = "const t = document.activeElement || document.body || document.documentElement;"
+                + " const e = new KeyboardEvent('keydown', {key: s ? 'Z' : 'z', code: 'KeyZ', metaKey: true, shiftKey: s, bubbles: true, cancelable: true, composed: true});"
+                + " t.dispatchEvent(e); return e.defaultPrevented"
+            callAsyncJavaScript(js, arguments: ["s": redo], in: nil, in: .page) { [weak self] result in
+                guard let self, case .success(let v) = result, (v as? Bool) != true, let undo = self.undoManager else { return }
+                // The window's undo manager, where WebKit puts a field's typing (as the menu's Undo
+                // does). Not sendAction(undo:, to: self): a web view has no undo:, and here, outside
+                // AppKit's key handling, that exception ended the app.
+                if redo { if undo.canRedo { undo.redo() } } else if undo.canUndo { undo.undo() }
+            }
+            return true
+        }
         let action: Selector?
         switch (mods, key) {
         case (.command, "v"): action = #selector(NSText.paste(_:))
         case (.command, "c"): action = #selector(NSText.copy(_:))
         case (.command, "x"): action = #selector(NSText.cut(_:))
         case (.command, "a"): action = #selector(NSText.selectAll(_:))
-        case (.command, "z"): action = Selector(("undo:"))
-        case ([.command, .shift], "z"): action = Selector(("redo:"))
         default: action = nil
         }
         guard let action else { return super.performKeyEquivalent(with: event) }

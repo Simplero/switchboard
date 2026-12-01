@@ -152,26 +152,51 @@ enum SessionsCEF {
     private static var closedForQuit = false
 
     /// Before the app quits: close every Chrome page and wait until CEF says they are gone (at most
-    /// 3 s), then `done`. Pages that close early let CEF shut down cleanly in applicationWillTerminate.
+    /// 3 s), then `done`, exactly once. Pages that close early let CEF shut down cleanly in
+    /// applicationWillTerminate.
+    ///
+    /// The wait is a timer in the common run loop modes, not a main-queue block: Restart to update
+    /// calls NSApp.terminate from a main-queue block, and terminate's own loop runs inside it, so
+    /// the main queue was held and the wait never ran again: the app never answered its quit and
+    /// took no input (Calvin, 2026-11-30: "restarting switchboard failed. The window is still open
+    /// and I cannot interact with any session"). CEF's own pump runs in those modes too.
     static func closeAllForQuit(_ done: @escaping @MainActor () -> Void) {
         guard started, !closedForQuit, browserCount > 0 else { done(); return }
         closedForQuit = true
+        armQuitDeadline()
         let t0 = Date()
         _ = fCloseAll?()
-        func wait() {
-            if browserCount == 0 || Date().timeIntervalSince(t0) > 3 {
+        var finished = false
+        let timer = Timer(timeInterval: 0.03, repeats: true) { t in
+            MainActor.assumeIsolated {
+                guard !finished, browserCount == 0 || Date().timeIntervalSince(t0) > 3 else { return }
+                finished = true
+                t.invalidate()
                 let left = browserCount > 0 ? fOpen?().map { p in defer { free(p) }; return String(cString: p) } ?? "" : ""
-                DocPage.log("Chrome pages closed for the quit in \(Int(Date().timeIntervalSince(t0) * 1000)) ms (\(browserCount) left\(left.isEmpty ? "" : ": " + left))")
+                DocPage.log("Chrome pages closed for the quit in \(Int(Date().timeIntervalSince(t0) * 1000)) ms (\(browserCount) left\(left.isEmpty ? "" : ": " + left)); run loop mode \(RunLoop.current.currentMode?.rawValue ?? "?")")
                 done()
-                return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { MainActor.assumeIsolated { wait() } }
         }
-        wait()
+        RunLoop.main.add(timer, forMode: .common)
     }
+
+    /// Once the app has decided to quit: whatever CEF does, the process ends within 5 s (a thread of
+    /// its own, so a main thread stuck in CEF cannot hold it). The helpers end with it.
+    static func armQuitDeadline() {
+        guard !deadlineArmed else { return }
+        deadlineArmed = true
+        let log = SBPaths.data + "/browser.log"
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 5) {
+            let line = "\(ISO8601DateFormatter().string(from: Date())) The quit took more than 5 s: Switchboard ended itself\n"
+            if let h = FileHandle(forWritingAtPath: log) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+            _exit(0)
+        }
+    }
+    private static var deadlineArmed = false
 
     static func shutdown() {
         guard started else { return }
+        armQuitDeadline()   // CefShutdown must not hold the quit either
         fShutdown?()
         started = false
     }

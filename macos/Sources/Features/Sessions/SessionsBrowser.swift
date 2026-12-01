@@ -97,6 +97,8 @@ final class SessionBrowser: ObservableObject {
     var noteShownAt = CGPoint.zero
     /// The tallest the note gets: 40% of the window it is in. Its text scrolls past that.
     @Published var noteMaxHeight: CGFloat = 400
+    /// Where the tab row is in its window (for checks).
+    var tabRowFrame: CGRect = .zero
     /// The note's ✕ or − under the mouse ("close", "fold"), for their hover background.
     @Published var noteHover: String?
     /// Where the note's parts are (its title bar and its buttons), from its top left corner.
@@ -963,6 +965,7 @@ extension SessionsAPI {
             "saved": BrowserStore.shared.saved[b.key] != nil,
             // The note's window, and the sidebar's page in the session's window (the note can go over it).
             "note_window": b.noteView.window == nil ? "none" : b.noteView.window === b.popWindow ? "popout" : b.noteView.window === window ? "session" : "other",
+            "tabrow_frame": [b.tabRowFrame.minX, b.tabRowFrame.width],
             "sidebar_frame": { let v = SessionsWeb.shared.webView; guard v.window != nil, v.window === window else { return [] as [CGFloat] }
                                let f = v.convert(v.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] }(),
         ]
@@ -1138,33 +1141,69 @@ struct BrowserPaneView: View {
             }
             BrowserPageHolderView(browser: browser)
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
         .background(BP.bar)
+        .clipped()
     }
 }
 
-/// The tab row: web pages on the left with +, Docs on the right.
+/// The tab row: web pages on the left with +, Docs on the right. The web tabs get narrower (200
+/// down to 72 points) so they all fit; with more than fit, that part of the row scrolls (+ stays in
+/// view), and the tab in front scrolls into view. The row is never wider than the browser: before, 14 tabs made it
+/// wider, and the whole browser (toolbar and page) moved right of its place, with an empty band
+/// over the terminal (Calvin, 2026-11-30: "it's not taking up the full window").
 private struct BrowserTabRow: View {
     @ObservedObject var browser: SessionBrowser
 
     var body: some View {
+        let web = browser.tabs.filter { !$0.isDoc }
         HStack(alignment: .bottom, spacing: 2) {
-            ForEach(browser.tabs.filter { !$0.isDoc }, id: \.self) { BrowserTab(browser: browser, page: $0) }
-            Button { browser.newTab() } label: {
-                Image(systemName: "plus").font(.system(size: 14, weight: .medium))
-                    .frame(width: 30, height: 30).contentShape(Rectangle())
+            GeometryReader { g in
+                let w = web.isEmpty ? 200 : min(200, max(72, (g.size.width / CGFloat(web.count) - 2).rounded(.down)))
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .bottom, spacing: 2) {
+                            ForEach(web, id: \.self) { BrowserTab(browser: browser, page: $0).frame(width: w).id(ObjectIdentifier($0)) }
+                        }
+                        .frame(minWidth: g.size.width, minHeight: g.size.height, alignment: .bottomLeading)
+                    }
+                    .onAppear { show(proxy) }
+                    .onChange(of: browser.front.map(ObjectIdentifier.init)) { _ in show(proxy) }
+                }
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(BP.tabText)
-            .help("New tab (⌘T)")
-            .accessibilityLabel("New tab")
-            Spacer(minLength: 12)
+            .frame(maxWidth: CGFloat(max(1, web.count)) * 202)   // + right after the tabs while they all fit
+            .layoutPriority(1)
+            plus
+            Spacer(minLength: 0)
             ForEach(browser.tabs.filter { $0.isDoc }, id: \.self) { BrowserTab(browser: browser, page: $0) }
         }
         .padding(.horizontal, 8)
         .frame(height: 40, alignment: .bottom)
-        .frame(maxWidth: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .background(GeometryReader { g in
+            Color.clear.onAppear { browser.tabRowFrame = g.frame(in: .global) }
+                .onChange(of: g.frame(in: .global)) { browser.tabRowFrame = $0 }
+        })
         .background(BP.strip)
         .overlay(alignment: .bottom) { Rectangle().fill(BP.line).frame(height: 1) }
+    }
+}
+
+extension BrowserTabRow {
+    private var plus: some View {
+        Button { browser.newTab() } label: {
+            Image(systemName: "plus").font(.system(size: 14, weight: .medium))
+                .frame(width: 30, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(BP.tabText)
+        .help("New tab (⌘T)")
+        .accessibilityLabel("New tab")
+    }
+
+    private func show(_ proxy: ScrollViewProxy) {
+        guard let f = browser.front, !f.isDoc else { return }
+        DispatchQueue.main.async { proxy.scrollTo(ObjectIdentifier(f)) }
     }
 }
 

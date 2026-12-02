@@ -4472,12 +4472,46 @@ fn linkAtPos(
         const rac = mouse_pin.rowAndCell();
         const cell = rac.cell;
         if (!cell.hyperlink) break :hyperlink;
+        if (self.osc8URI(mouse_pin)) |uri| {
+            if (try osc8CutShortLink(
+                self.alloc,
+                screen,
+                self.config.links,
+                mouse_pin,
+                mouse_mods,
+                uri,
+            )) |link| return link;
+        }
         const sel = terminal.Selection.init(mouse_pin, mouse_pin, false);
         return .{ .action = ._open_osc8, .selection = sel };
     }
 
     // Fall back to configured links
     return try self.linkAtPin(mouse_pin, mouse_mods);
+}
+
+/// Switchboard: a program's linkifier can cut a URL short. Antigravity
+/// (goldmark linkify) allows only letters in the TLD, so for
+/// `https://us.simplero.om01/admin` it sends an OSC 8 link to
+/// `https://us.simplero.om`, and `01/admin` follows as plain text. When the
+/// URL on screen under the mouse starts with the OSC 8 URI and goes on past
+/// it, this returns the configured (regex) link for the whole URL. In every
+/// other case (a label like "click here", the same URL, another URL) it
+/// returns null and the OSC 8 link stays.
+fn osc8CutShortLink(
+    alloc: Allocator,
+    screen: *terminal.Screen,
+    links: []const DerivedConfig.Link,
+    mouse_pin: terminal.Pin,
+    mouse_mods: ?input.Mods,
+    uri: []const u8,
+) !?Link {
+    const link = (try linkAtPinIn(alloc, screen, links, mouse_pin, mouse_mods)) orelse return null;
+    if (link.action != .open) return null;
+    const text = try linkTextIn(alloc, screen, link.selection, false);
+    defer alloc.free(text);
+    if (text.len > uri.len and std.mem.startsWith(u8, text, uri)) return link;
+    return null;
 }
 
 /// Detects if a link is present at the given pin.
@@ -6970,4 +7004,33 @@ test "link that a program broke into lines" {
         try testing.expectEqualStrings("https://example.com/full/lin", str);
         try testing.expect(try linkAtPinIn(alloc, &s, &links, s.pages.pin(.{ .active = .{ .x = 3, .y = 6 } }).?, null) == null);
     }
+}
+
+test "OSC 8 link that a program cut short at a TLD with a digit" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(configpkg.url.regex, .{}, oni.Encoding.utf8, oni.Syntax.default, null);
+    defer re.deinit();
+    var links = [_]DerivedConfig.Link{.{ .regex = re, .action = .{ .open = {} }, .highlight = .{ .hover = {} } }};
+
+    var s = try terminal.Screen.init(testing.io, alloc, .{ .cols = 60, .rows = 4, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    try s.testWriteString("see https://us.simplero.om01/admin now\nclick here\n");
+    // The mouse is on "om", inside the part the program linked.
+    const pin = s.pages.pin(.{ .active = .{ .x = 24, .y = 0 } }).?;
+
+    // The OSC 8 URI stops at ".om": the whole URL on screen wins.
+    {
+        const link = (try osc8CutShortLink(alloc, &s, &links, pin, null, "https://us.simplero.om")) orelse return error.NoLink;
+        const str = try linkTextIn(alloc, &s, link.selection, false);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("https://us.simplero.om01/admin", str);
+    }
+    // The OSC 8 URI is the whole URL, or another URL: keep the OSC 8 link.
+    try testing.expect(try osc8CutShortLink(alloc, &s, &links, pin, null, "https://us.simplero.om01/admin") == null);
+    try testing.expect(try osc8CutShortLink(alloc, &s, &links, pin, null, "https://tracker.example/x") == null);
+    // A label that is not a URL ("click here"): keep the OSC 8 link.
+    const label = s.pages.pin(.{ .active = .{ .x = 2, .y = 1 } }).?;
+    try testing.expect(try osc8CutShortLink(alloc, &s, &links, label, null, "https://example.com") == null);
 }

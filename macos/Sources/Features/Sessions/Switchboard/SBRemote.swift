@@ -15,6 +15,8 @@ import Network
 ///   first Simplero person who connects from one of your devices (remote.json).
 /// - Messages are JSON. Phone → Mac: hello, watch, screen (on/off), send, keys, op, new,
 ///   put (a file from the phone, in parts: photos, videos, files; send and new name them).
+///   A send with a "cid" (the phone's id for the message) is typed once: the phone sends it
+///   again until it hears the answer, and the Mac answers a repeat without typing it again.
 ///   Mac → phone: welcome / denied, sessions (the full list first, then only changed rows
 ///   and the keys that left), conv (the watched conversation: the end first, then what is
 ///   added), screen (the watched terminal, while the phone shows it), moved (the watched
@@ -664,17 +666,39 @@ final class SBRemote {
     /// Files from the phone (`put`) go below the message, as paths: for a session on another
     /// machine, Switchboard copies them there first.
     private func sendText(_ c: Client, _ msg: [String: Any]) {
+        // A message the phone sends again (it did not hear the answer): answer, do not type it twice.
+        let cid = (msg["cid"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+        if let cid, let seen = phoneSends[cid] {
+            guard let typed = seen.text else { return reply(c, msg, ok: false, "Still sending it.", extra: ["busy": true]) }
+            return reply(c, msg, ok: true, "Sent.", extra: ["text": typed, "dup": true])
+        }
         guard let (_, sf) = liveSurface(c, msg) else { return }
         let text = (msg["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = Self.phoneFiles(msg)
         guard !text.isEmpty || !files.isEmpty else { return reply(c, msg, ok: false, "Nothing to send.") }
+        if let cid { notePhoneSend(cid, nil) }
         Task {
             let (paths, problem) = await Switchboard.shared.filesFor(surface: sf, files)
-            guard let paths else { return reply(c, msg, ok: false, problem) }
+            guard let paths else {
+                if let cid { phoneSends[cid] = nil }
+                return reply(c, msg, ok: false, problem)
+            }
             let all = Switchboard.firstMessage(text, files: paths)
             let ok = SessionsAPI.sendInput(sf, text: all, enter: true)
+            if let cid {
+                if ok { notePhoneSend(cid, all) } else { phoneSends[cid] = nil }
+            }
             reply(c, msg, ok: ok, ok ? "Sent." : "That terminal is gone.", extra: ["text": all])
         }
+    }
+
+    /// The phone's messages by their id ("cid"), for a day: what was typed (nil: still being typed).
+    private var phoneSends: [String: (text: String?, at: Double)] = [:]
+
+    private func notePhoneSend(_ cid: String, _ text: String?) {
+        let now = Date().timeIntervalSince1970
+        phoneSends = phoneSends.filter { now - $0.value.at < 86400 }
+        phoneSends[cid] = (text, now)
     }
 
     // MARK: Files from the phone

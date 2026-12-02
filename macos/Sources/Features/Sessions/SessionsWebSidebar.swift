@@ -119,7 +119,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             }
         }
         var ctx: [String: Any] = ["surfaces": surfaces, "tabs": tabs, "board": SBBoard.shared.summary]
-        // The session's browser while it is hidden (⌘⇧B): the panel offers it again, with its tab count.
+        // The session's browser while it is hidden (⌘B): the panel offers it again, with its tab count.
         if let ws = (shown?.windowController as? TerminalController)?.sessionsWorkspace,
            let b = SessionsDocPanes.shared.browsers[ws], b.isOpen, b.hidden {
             ctx["browser"] = ["tabs": b.tabs.count]
@@ -292,7 +292,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
             menu.popUp(positioning: nil, at: point, in: webView)
         case "colBoardMenu":
-            // A column of the sidebar shows the sessions of one column of the Board (⌘B).
+            // A column of the sidebar shows the sessions of one column of the Board (⌘⇧B).
             let col = body["col"] as? Int ?? 0
             let current = body["current"] as? String ?? ""
             menuActions = []
@@ -370,7 +370,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
             menu.popUp(positioning: nil, at: point, in: webView)
         case "stageMenu":
-            // The panel's Board button: move this session to another column of the Board (⌘B)
+            // The panel's Board button: move this session to another column of the Board (⌘⇧B)
             // without leaving it.
             guard let k = body["k"] as? String else { return }
             let now = body["col"] as? String ?? ""
@@ -388,7 +388,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             menu.addItem(.separator())
             if !now.isEmpty { menu.addItem(item("Take it off the Board") { SBBoard.shared.move(k, to: nil) }) }
             if SessionsDocPanes.shared.tool != SBToolPage.Kind.board.rawValue {
-                menu.addItem(item("Show the Board  ⌘B") { SessionsDocPanes.shared.toggle(.board) })
+                menu.addItem(item("Show the Board  ⌘⇧B") { SessionsDocPanes.shared.toggle(.board) })
             }
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)

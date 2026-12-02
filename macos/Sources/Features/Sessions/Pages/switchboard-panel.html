@@ -94,7 +94,7 @@ button.chip.srv:hover{border-color:var(--accent);color:var(--ink)}
    session that was here does not close or archive the one that took its place. */
 .donebtn[disabled]{opacity:.45;cursor:default}
 .donebtn[disabled]:hover{border-color:var(--line2);color:var(--ink2)}
-/* The Board column the session is in (⌘B): its dot and its name; click to move it. */
+/* The Board column the session is in (⌘⇧B): its dot and its name; click to move it. */
 .stage{max-width:190px}
 .stage .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--col,var(--c-gray))}
 .stage .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -253,14 +253,14 @@ function placeHTML(s){
   return where + wt + diff + srv + md + more + alsoHTML;
 }
 
-// The Board column of the session (⌘B), as a button: click it to move the session to another
+// The Board column of the session (⌘⇧B), as a button: click it to move the session to another
 // column. A running session without a card is in the first column, as on the Board.
 function stageHTML(s){
   const b = ctx.board;
   if (!b || !(b.cols || []).length || s.a === 'shell' || s.pn != null) return '';
   const c = (b.cards || {})[s.k];
   const col = c === '' ? null : b.cols.find(x => x.id === c) || b.cols[0];
-  const tip = col ? `On the Board (⌘B) in ${col.name}. Click to move it to another column.` : 'Not on the Board (⌘B). Click to put it in a column.';
+  const tip = col ? `On the Board (⌘⇧B) in ${col.name}. Click to move it to another column.` : 'Not on the Board (⌘⇧B). Click to put it in a column.';
   return `<button class="donebtn stage${col ? '' : ' off'}" data-act="stage" data-k="${esc(s.k)}" data-col="${esc(col ? col.id : '')}" title="${esc(tip)}"${col ? ` style="--col:var(--c-${esc(col.color)})"` : ''}><span class="dot"></span><span class="nm">${col ? esc(col.name) : 'Not on the Board'}</span>${ic('chev',9,2.6)}</button>`;
 }
 
@@ -313,8 +313,8 @@ function render(){
   // From b24 the restart button is in the title bar; older builds only have this one.
   const u = ctx.update && ctx.update.running < 24 ? ctx.update : null;
   // A pin stays (Chief of staff, lazygit): no Done. Unpin it first (right-click it in the sidebar).
-  // The session's browser while it is hidden (⌘⇧B): a button shows it again.
-  const br = ctx.browser ? `<button class="donebtn" data-act="showbrowser" title="Show this session's browser again (⌘⇧B)">${ic('globe',11,2.4)} Browser (${ctx.browser.tabs} ${ctx.browser.tabs === 1 ? 'tab' : 'tabs'}) <kbd class="k">⌘⇧B</kbd></button>` : '';
+  // The session's browser while it is hidden (⌘B): a button shows it again.
+  const br = ctx.browser ? `<button class="donebtn" data-act="showbrowser" title="Show this session's browser again (⌘B)">${ic('globe',11,2.4)} Browser (${ctx.browser.tabs} ${ctx.browser.tabs === 1 ? 'tab' : 'tabs'}) <kbd class="k">⌘B</kbd></button>` : '';
   const done = s && s.pn != null ? `<span class="pinned" title="Pinned: it stays in the Pinned row at the top of the sidebar. Right-click it there to unpin it.">${ic('pin',11,2.4)} Pinned</span>`
     : s ? stageHTML(s) + (s.a === 'shell' ? '' : `<button class="donebtn" data-act="close" data-k="${esc(s.k)}"${wait} title="Close it: Claude stops, and the session waits under Not running in the sidebar until you archive it. Click it there to resume it.">${ic('moon',11,2.6)} Close</button>`)
       + `<button class="donebtn" data-act="done" data-k="${esc(s.k)}"${wait} title="${s.a === 'shell' ? 'Close this window and its tabs.' : 'We are done with it: close this session (Claude and every tab in this window) and move it to the Archive. It is under Archive in the sidebar; click it there to resume it.'}">${ic('check',11,2.6)} ${s.a === 'shell' ? 'Close' : 'Archive'}</button>` : '';

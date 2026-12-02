@@ -49,11 +49,11 @@ final class SessionBrowser: ObservableObject {
     }
     /// The browser is in a window of its own.
     @Published private(set) var popped = false { didSet { SessionsDocPanes.shared.layoutChanged() } }
-    /// Hidden (⌘⇧B): out of the way, the terminal takes the full width. Its tabs, notes, phone
-    /// modes and places stay; ⌘⇧B, ⌘L or a new link shows it again.
+    /// Hidden (⌘B): out of the way, the terminal takes the full width. Its tabs, notes, phone
+    /// modes and places stay; ⌘B, ⌘L or a new link shows it again.
     @Published private(set) var hidden = false { didSet { if hidden != oldValue { SessionsDocPanes.shared.layoutChanged(); changed() } } }
 
-    /// Hide the browser or show it again (⌘⇧B, the toolbar's Hide button, the panel's Browser button).
+    /// Hide the browser or show it again (⌘B, the toolbar's Hide button, the panel's Browser button).
     func setHidden(_ on: Bool) {
         guard on != hidden else { return }
         if on {
@@ -887,19 +887,21 @@ extension SessionsDocPanes {
     ///   ⌘J   show the note with the keyboard in it; again, hide it
     ///   ⌘⇧O  open the page in front in your own browser (its tab stays)
     ///   ⌘⇧M  the tab in front as on a phone (iPhone 16), or full width again
-    ///   ⌘⇧B  hide the browser, or show it again (its tabs and all stay)
+    ///   ⌘B   hide the browser, or show it again (its tabs and all stay); no tabs yet: as ⌘L.
+    ///        While the Board is open: the Board closes and the browser shows.
     ///   ⌘T ⌘W ⌘⇧T   new tab, close the tab, open the last closed tab again: only while the
     ///        browser has the keyboard (else they stay Ghostty's: new tab, close)
     func handleKey(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
         guard let w = event.window ?? NSApp.keyWindow else { return false }
-        // The Board covers the window and has its own keys.
-        if tool == SBToolPage.Kind.board.rawValue { return false }
+        // The Board covers the window and has its own keys; only ⌘B is the browser's (it closes
+        // the Board and shows the browser).
+        if tool == SBToolPage.Kind.board.rawValue, !(mods == .command && ch == "b") { return false }
         let popB = browsers.values.first { $0.popWindow === w }
         guard let ws = popB?.ws ?? (w.windowController as? TerminalController)?.sessionsWorkspace else { return false }
         let b = popB ?? browsers[ws]
-        let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let inBrowser = b?.hasKeyboard(in: w) ?? false
         // ⌘↩ in your part of the note: it goes to the session.
         if let b, mods == .command, ch == "\r", b.noteYouHasKeyboard { b.sendYou(); return true }
@@ -910,11 +912,6 @@ extension SessionsDocPanes {
             // ⌘⇧O: the page in front opens in your own browser (while the browser shows).
             if ch == "o", let b, b.isOpen {
                 if !event.isARepeat { b.openFrontInSystemBrowser() }
-                return true
-            }
-            // ⌘⇧B: hide the browser, or show it again (when the session has tabs).
-            if ch == "b", let b, b.isOpen {
-                if !event.isARepeat { b.setHidden(!b.hidden) }
                 return true
             }
             // ⌘⇧M: the tab in front as on a phone, or full width again.
@@ -929,15 +926,18 @@ extension SessionsDocPanes {
         switch ch {
         case "l":
             if event.isARepeat { return true }
-            guard let b = b ?? browser(ws, create: true) else { return false }
-            // In this session (⌘I) or Changes is over the browser: the browser comes back.
-            if tool != nil { tool = nil }
-            b.setHidden(false)
-            if b.isOpen {
+            return openAddress(ws, b)
+        case "b":
+            // ⌘B: hide the browser, or show it again (its tabs and all stay). A pane over it (In
+            // this session, Changes, the Board) goes and the browser shows. No tabs yet: as ⌘L.
+            if event.isARepeat { return true }
+            guard let b, b.isOpen else { return openAddress(ws, b) }
+            if b.hidden || tool != nil {
+                tool = nil
+                b.setHidden(false)
                 if b.popped { b.popWindow?.makeKeyAndOrderFront(nil) }
-                b.focusAddress()
             } else {
-                b.newTab()
+                b.setHidden(true)
             }
             return true
         case "\\":
@@ -960,6 +960,22 @@ extension SessionsDocPanes {
             return false
         }
     }
+
+    /// ⌘L: the browser shows (a pane over it goes), the keyboard in its address field; no tabs
+    /// yet: a new tab. ⌘B with no tabs does the same.
+    private func openAddress(_ ws: String, _ b: SessionBrowser?) -> Bool {
+        guard let b = b ?? browser(ws, create: true) else { return false }
+        // In this session (⌘I), Changes or the Board is over the browser: the browser comes back.
+        if tool != nil { tool = nil }
+        b.setHidden(false)
+        if b.isOpen {
+            if b.popped { b.popWindow?.makeKeyAndOrderFront(nil) }
+            b.focusAddress()
+        } else {
+            b.newTab()
+        }
+        return true
+    }
 }
 
 extension SessionsAPI {
@@ -974,7 +990,8 @@ extension SessionsAPI {
 
     /// For checks: a session's browser as it is now.
     static func browserState(_ ws: String, window: NSWindow?) -> [String: Any] {
-        guard let b = SessionsDocPanes.shared.browsers[ws] else { return ["open": false, "tabs": []] }
+        // "tool": the pane over the browser or the window (board, session, diff; "" none).
+        guard let b = SessionsDocPanes.shared.browsers[ws] else { return ["open": false, "tabs": [], "tool": SessionsDocPanes.shared.tool ?? ""] }
         let tabs: [[String: Any]] = b.shownTabs.map { p in
             ["title": p.name, "url": p.url?.absoluteString ?? "", "doc": p.isDoc, "front": p === b.front,
              "note": p.noteAgent, "you": p.noteYou, "note_shown": p.noteShown, "note_own": p.noteFromHelper,
@@ -986,7 +1003,7 @@ extension SessionsAPI {
         let web = b.front?.currentView
         let keyWindow = b.popWindow?.isKeyWindow == true ? b.popWindow : window
         return [
-            "open": b.isOpen, "key": b.key, "tabs": tabs, "big": b.big, "popped": b.popped, "hidden": b.hidden,
+            "open": b.isOpen, "key": b.key, "tabs": tabs, "tool": SessionsDocPanes.shared.tool ?? "", "big": b.big, "popped": b.popped, "hidden": b.hidden,
             "pop_frame": b.popWindow.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [],
             "page_window": web?.window === b.popWindow && b.popped ? "popout" : web?.window === window ? "session" : web?.window == nil ? "none" : "other",
             "page_frame": web.map { w in let f = w.convert(w.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] } ?? [],
@@ -1412,8 +1429,8 @@ private struct BrowserToolbar: View {
                             help: "Open in browser: open this page in your own browser (⌘⇧O)", primary: false) { browser.openFrontInSystemBrowser() })
             out.append(Pill(symbol: "macwindow.on.rectangle", word: "Pop out", key: nil,
                             help: "Pop out: move the browser into a window of its own", primary: false) { browser.popOut() })
-            out.append(Pill(symbol: "sidebar.right", word: "Hide browser", key: "⌘⇧B",
-                            help: "Hide browser: the terminal takes the full width; its tabs stay (⌘⇧B shows it again)", primary: false) { browser.setHidden(true) })
+            out.append(Pill(symbol: "sidebar.right", word: "Hide browser", key: "⌘B",
+                            help: "Hide browser: the terminal takes the full width; its tabs stay (⌘B shows it again)", primary: false) { browser.setHidden(true) })
         }
         return out
     }

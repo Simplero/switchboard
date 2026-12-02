@@ -213,6 +213,13 @@ final class SessionsStore: ObservableObject {
                 self.openPin(n)
                 return nil
             }
+            // ⌘⇧B: the Board; the same key again closes it (also while the Board has the keyboard:
+            // this monitor sees the key before the Board's page). B by the character the layout
+            // types, not the key code. ⌘B is the browser's (SessionsDocPanes.handleKey).
+            if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "b" {
+                if !event.isARepeat { SessionsDocPanes.shared.toggle(.board) }
+                return nil
+            }
             // ⌥⌘N: a new session with a plain shell (no agent).
             if mods == [.command, .option], event.charactersIgnoringModifiers?.lowercased() == "n" {
                 if !event.isARepeat { self.newShellSession() }
@@ -237,11 +244,8 @@ final class SessionsStore: ObservableObject {
                     UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
                     SessionsWeb.shared.focusSearch()
                     return nil
-                case "b":
-                    // ⌘B: the Board; ⌘I: In this session. The same key again closes it.
-                    if !event.isARepeat { SessionsDocPanes.shared.toggle(.board) }
-                    return nil
                 case "i":
+                    // ⌘I: In this session (⌘⇧B: the Board). The same key again closes it.
                     if !event.isARepeat { SessionsDocPanes.shared.toggle(.session) }
                     return nil
                 case "n":
@@ -586,8 +590,8 @@ struct SessionsSidebarContainer<Content: View>: View {
                     }
                 }
             }
-            // ⌘B: the Board takes the whole window. The sessions stay underneath (their
-            // terminals keep running and keep their place); ⌘B or esc goes back.
+            // ⌘⇧B: the Board takes the whole window. The sessions stay underneath (their
+            // terminals keep running and keep their place); ⌘⇧B or esc goes back.
             .overlay {
                 if panes.tool == SBToolPage.Kind.board.rawValue {
                     ToolPaneView(page: panes.toolPage(.board)) { panes.tool = nil }

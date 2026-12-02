@@ -27,8 +27,11 @@
 #                         logged; Copy page report
 #   browserqa.py recover  a server that does not answer, then does: the panel, then the page; an empty
 #                         page; a crash loads again; which slot server a page would start
-#   browserqa.py hide     ⌘⇧B hides and shows the browser (tabs stay); the panel's Browser (N tabs)
-#                         button; ⌘L and a new link show it; hidden is saved
+#   browserqa.py hide     ⌘B hides and shows the browser (tabs stay); the panel's Browser (N tabs)
+#                         button; ⌘L and a new link show it; hidden is saved; ⌘B with no tabs opens it
+#                         (as ⌘L); ⌘B with In this session (⌘I) over it shows it
+#   browserqa.py board    ⌘⇧B opens the Board and closes it again (real key events, the app's whole key
+#                         path); ⌘B while the Board is open closes it and shows the browser
 #   browserqa.py browserkeys  ⌘R ⌘⇧R ⌘. esc, ⌘← ⌘→, ⌘+ ⌘− ⌘0 (kept per tab), ⌘⇧← ⌘⇧→ ⌃⇥ ⌃⇧⇥ tabs;
 #                         ⌘[ ⌘] (sessions), ⌘⇧] (Ghostty) and ⌘1 stay theirs
 #   browserqa.py notefix  the note goes with the browser, ✕ and drag after hide/show, Bigger, Pop out;
@@ -592,21 +595,25 @@ def hide():
     call("POST","/check",{"id":sess()["sf"],"do":"bring","how":"fixed"}); time.sleep(1)
     B(act="closeall"); B(open=[P1,P2]); time.sleep(1.5)
     panel=lambda js: call("POST","/sb/eval",{"page":"banner","js":js}).get("result")
-    r=B(key="b",shift=True,give="page"); time.sleep(0.8); st=state()
-    check("⌘⇧B hides the browser",r["key_handled"] is True and st["hidden"] and st["page_window"]!="session",(st["hidden"],st["page_window"]))
+    r=B(key="b",give="page"); time.sleep(0.8); st=state()
+    check("⌘B hides the browser",r["key_handled"] is True and st["hidden"] and st["page_window"]!="session",(st["hidden"],st["page_window"]))
     check("…its tabs stay",len(st["tabs"])==2,len(st["tabs"]))
     # The picture first: it moves the panel page into this session's window (a test copy is never
     # the active app, so the panel may still be in another session's window).
     check("picture: hidden, the panel's Browser button",shot("hidden"))
     lbl=wait(lambda: panel("const b=document.querySelector('[data-act=showbrowser]'); return b ? b.innerText : ''"),8) or ""
-    check("the panel offers it again: Browser (2 tabs) ⌘⇧B","Browser (2 tabs)" in lbl and "⌘⇧B" in lbl,lbl)
+    check("the panel offers it again: Browser (2 tabs) ⌘B","Browser (2 tabs)" in lbl and "⌘B" in lbl,lbl)
     panel("const b=document.querySelector('[data-act=showbrowser]'); if (b) b.click(); return 1"); time.sleep(1)
     st=state()
     check("the panel's Browser button shows it again, as it was",not st["hidden"] and st["page_window"]=="session" and len(st["tabs"])==2,(st["hidden"],st["page_window"]))
     check("…and the panel's button goes",(panel("return !!document.querySelector('[data-act=showbrowser]')")) is False)
-    r=B(key="b",shift=True,give="page"); time.sleep(0.5)
-    r=B(key="b",shift=True,give="terminal"); time.sleep(0.5)
-    check("⌘⇧B again (from the terminal) shows it",r["key_handled"] is True and not state()["hidden"])
+    r=B(key="b",give="page"); time.sleep(0.5)
+    r=B(key="b",give="terminal"); time.sleep(0.5)
+    check("⌘B again (from the terminal) shows it",r["key_handled"] is True and not state()["hidden"])
+    # In this session (⌘I) over the browser: ⌘B shows the browser (the pane goes), it does not hide it.
+    if state()["tool"]!="session": call("POST","/sb/tool",{"kind":"session"}); time.sleep(0.5)
+    r=B(key="b",give="terminal"); time.sleep(0.5); st=state()
+    check("⌘B with In this session over the browser: the pane goes, the browser shows",r["key_handled"] is True and st["tool"]=="" and not st["hidden"],(st["tool"],st["hidden"]))
     B(act="hide"); time.sleep(0.3)
     r=B(key="l",give="terminal"); time.sleep(0.8)
     check("⌘L shows it, with the keyboard in the address",not state()["hidden"] and state()["keyboard"]=="address",(state()["hidden"],state()["keyboard"]))
@@ -620,6 +627,39 @@ def hide():
     e=json.load(open(f"{DATA}/browser.json")).get(state()["key"],{})
     check("hidden is saved with the session (it stays hidden after a restart)",e.get("hidden") is True,e.get("hidden"))
     B(act="show")
+    # No tabs: ⌘B opens the browser as ⌘L does (a new tab, the keyboard in the address field).
+    B(act="closeall"); time.sleep(0.5)
+    r=B(key="b",give="terminal"); time.sleep(0.8); st=state()
+    check("⌘B with no tabs opens the browser: a new tab, the keyboard in the address",r["key_handled"] is True and st["open"] and len(st["tabs"])==1 and not st["hidden"] and st["keyboard"]=="address",(len(st["tabs"]),st["hidden"],st["keyboard"]))
+    B(act="closeall")
+
+KEYPOST=f"{D}/qk/keypost"
+def press(spec):
+    """A key as the keyboard sends it ("cmd+shift+b"), by this machine's layout (keypost --char), through
+    the app's whole key path (/sb/keypress: the key monitors first, then the window)."""
+    import subprocess
+    out=subprocess.run([KEYPOST,"--char",spec],capture_output=True,text=True).stdout.split()
+    call("POST","/sb/keypress",{"window":sess()["sf"],"keys":[[int(out[0]),int(out[1],16)]],"activate":True}); time.sleep(0.8)
+
+def board():
+    front()
+    call("POST","/check",{"id":sess()["sf"],"do":"bring","how":"fixed"}); time.sleep(1)
+    if state()["tool"]: call("POST","/sb/tool",{}); time.sleep(0.5)
+    press("cmd+shift+b")
+    check("⌘⇧B opens the Board",bool(wait(lambda: state()["tool"]=="board",6)),state()["tool"])
+    time.sleep(0.5)   # the Board takes the keyboard (esc closes it)
+    press("cmd+shift+b")
+    check("⌘⇧B again closes the Board (while it has the keyboard)",bool(wait(lambda: state()["tool"]=="",6)),state()["tool"])
+    # ⌘B while the Board is open: the Board closes and the browser shows.
+    B(act="closeall"); B(open=[P1]); time.sleep(1); B(act="hide"); time.sleep(0.3)
+    press("cmd+shift+b"); wait(lambda: state()["tool"]=="board",6); time.sleep(0.5)
+    press("cmd+b")
+    st=wait(lambda: (lambda x: x if x["tool"]=="" and not x["hidden"] else None)(state()),6) or state()
+    check("⌘B while the Board is open: the Board closes, the browser shows",st["tool"]=="" and not st["hidden"] and len(st["tabs"])==1,(st["tool"],st["hidden"],len(st["tabs"])))
+    press("cmd+b")
+    st=state()
+    check("⌘B again (real key) hides the browser",st["hidden"] and st["tool"]=="",(st["hidden"],st["tool"]))
+    B(act="show"); B(act="closeall")
 
 def browserkeys():
     """The keys of a real browser, while the browser has the keyboard."""
@@ -1186,6 +1226,7 @@ if _has("loading","all"): loading()
 if _has("styles","all"): styles()
 if _has("recover","all"): recover()
 if _has("hide","all"): hide()
+if _has("board","all"): board()
 if _has("browserkeys","all"): browserkeys()
 if _has("spa","all"): spa()
 if _has("notefix","all"): notefix()

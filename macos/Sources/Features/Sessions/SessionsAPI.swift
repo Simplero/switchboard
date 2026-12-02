@@ -215,7 +215,7 @@ final class SessionsAPI {
                         return
                     }
                     if req.method == "POST", req.path == "/sb/tool", req.headers["x-token"] == self.token {
-                        // For checks: ⌘B / ⌘I ({"kind": "board"|"session"}), as the keys do; {} closes it.
+                        // For checks: ⌘⇧B / ⌘I ({"kind": "board"|"session"}), as the keys do; {} closes it.
                         // {"kind": "diff", "k": "<session key>"}: Changes of that session, as a click on its files chip.
                         if req.json["kind"] as? String == "diff", let key = req.json["k"] as? String { SessionsDocPanes.shared.openChanges(key) }
                         else if let k = (req.json["kind"] as? String).flatMap(SBToolPage.Kind.init(rawValue:)) { SessionsDocPanes.shared.toggle(k) }
@@ -1185,7 +1185,7 @@ final class SessionsAPI {
                     }
                 case "reloadnow": b.front?.reloadNow()                      // the panel's Reload now
                 case "noteclose": b.noteShown = false                       // the note's ✕
-                case "hide": b.setHidden(true)                              // Hide browser (⌘⇧B)
+                case "hide": b.setHidden(true)                              // Hide browser (⌘B)
                 case "show": b.setHidden(false)
                 default: break
                 }

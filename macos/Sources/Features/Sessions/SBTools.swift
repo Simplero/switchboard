@@ -5,7 +5,7 @@ import WebKit
 
 /// Switchboard's own pages in the pane on the right (instead of a Doc while one is open):
 ///
-/// - The Board (⌘B): every session is a card in a column you name and order yourself (Now,
+/// - The Board (⌘⇧B): every session is a card in a column you name and order yourself (Now,
 ///   Waiting, Later…), so a session that waits for a deploy is parked, not forgotten.
 /// - In this session (⌘I): what the session in front works on: its topics, what is done and
 ///   open in each, the link to check, what was put off for later.
@@ -337,7 +337,7 @@ extension SessionsDocPanes {
         return p
     }
 
-    /// ⌘B / ⌘I: open that page in the pane, or close it when it is open.
+    /// ⌘⇧B / ⌘I: open that page in the pane, or close it when it is open.
     func toggle(_ kind: SBToolPage.Kind) {
         tool = tool == kind.rawValue ? nil : kind.rawValue
         guard tool != nil else { return }
@@ -380,7 +380,7 @@ struct ToolPaneView: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text(page.title).font(.system(size: 13, weight: .semibold))
-                Text(page.kind == .board ? "⌘B" : page.kind == .diff ? "esc" : "⌘I").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text(page.kind == .board ? "⌘⇧B" : page.kind == .diff ? "esc" : "⌘I").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 Button(action: close) {
                     HStack(spacing: 5) {
@@ -390,7 +390,7 @@ struct ToolPaneView: View {
                     .padding(.horizontal, 9).frame(minHeight: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close (\(page.kind == .board ? "⌘B" : page.kind == .diff ? "esc" : "⌘I"))")
+                .help("Close (\(page.kind == .board ? "⌘⇧B" : page.kind == .diff ? "esc" : "⌘I"))")
             }
             .padding(.horizontal, 12)
             .frame(height: 44)

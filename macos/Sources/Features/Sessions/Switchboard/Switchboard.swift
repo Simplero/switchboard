@@ -187,6 +187,8 @@ final class Switchboard {
             Task { @MainActor in Switchboard.shared.slowWork() }
         }
         slowWork()
+        // Codex, Grok and Antigravity usage for their cards next to the Claude logins.
+        SBAgentUsage.shared.start(writable: writable)
         if !writable {
             SessionsStore.shared.showFailure("Another program keeps the session list (\(SBPaths.registry)): another Switchboard, or the old session helper. This window shows your sessions but does not save changes to the list.")
         }
@@ -1280,6 +1282,8 @@ final class Switchboard {
             "lout": signedOutLogins,
             // Move all to: per login, how many of its sessions wait to move to another login.
             "lmw": Dictionary(uniqueKeysWithValues: SBLogins.dirs.map { ($0, loginMovesWaiting(from: $0)) }),
+            // Codex, Grok and Antigravity accounts: their own list, not logins (SBAgentUsage).
+            "ause": SBAgentUsage.shared.cards,
         ]
         let vanished = sess.filter { !$0.isOpen && $0.parked != true && $0.closed_reason == "vanished" }
         if let newest = vanished.compactMap(\.closed_at).max() {

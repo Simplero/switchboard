@@ -1449,6 +1449,9 @@ final class SessionsAPI {
             let sb = Switchboard.shared
             if req.method == "POST", let u = req.json["use"] as? [String: Any] { sb.setUsageForCheck(u) }
             if req.method == "POST", let x = req.json["signin"] as? [String: Any] { sb.setSignInForCheck(x) }
+            // {"ause": [{"id", "n", "pr", "ag", "em", "wk": {"p", "r"}, "h5", "hist", "at", "end"}]}: the
+            // Codex, Grok and agy cards, instead of the real ones, for 10 minutes.
+            if req.method == "POST", let x = req.json["ause"] as? [[String: Any]] { SBAgentUsage.shared.setForCheck(x) }
             return (200, ["full": sb.fullLogins, "out": sb.signedOutLogins, "leaving": sb.leavingLogins,
                           "se": sb.signInEnds.mapValues { Int($0) }, "room": (sb.loginWithRoom as Any?) ?? NSNull()])
         case ("GET", "/sb/alerts"), ("POST", "/sb/alerts"):

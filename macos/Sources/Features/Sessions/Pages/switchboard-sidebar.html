@@ -50,6 +50,11 @@ button{font:inherit;color:inherit;cursor:default}
 /* More than three logins: the cards get a row of their own under New session, so each name fits. */
 #subs.many{flex-basis:100%;justify-content:stretch}
 #subs.many .subbtn{flex:1 1 0}
+/* Codex, Grok and agy accounts: the same cards, in a row of their own under the Claude logins.
+   A narrow sidebar: two to a line, so the graph and the reset time still fit. */
+#asubs{display:flex;flex-wrap:wrap;gap:6px;flex-basis:100%;min-width:0}
+#asubs .subbtn{flex:1 1 0;min-width:90px;overflow:hidden}
+#asubs .nt{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .subbtn{flex:0 1 auto;min-width:0;border:0;background:var(--sunk);border-radius:8px;padding:4px 8px;display:flex;flex-direction:column;gap:2px;text-align:left}
 .subbtn:hover{background:var(--line2)}
 .subbtn[aria-pressed=true]{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
@@ -503,7 +508,9 @@ let recent = store.get('recent', null);
 let cols = store.get('cols', 2), showNow = store.get('showNow', true);
 // Only the sessions of one login (a subscription button at the top), or all.
 let loginFilter = store.get('loginFilter', null);
-const loginOk = s => !loginFilter || s.ld === loginFilter;
+// A Codex, Grok or agy card ("agent:" + its id): the sessions of that agent.
+const agentOfFilter = () => loginFilter?.startsWith('agent:') ? ((data?.ause || []).find(a => 'agent:' + a.id === loginFilter) || {ag: null}) : null;
+const loginOk = s => { if (!loginFilter) return true; const a = agentOfFilter(); return a ? !a.ag || s.a === a.ag : s.ld === loginFilter; };
 // The column ⌘↑ ⌘↓ follow: the one you last opened a session from. Its row for the session
 // in front is filled; the other column only outlines it.
 let navColPick = store.get('navCol', 0);
@@ -1230,6 +1237,22 @@ function resetLines(rs){
   }).filter(Boolean);
 }
 
+// Time until t (epoch seconds), short: "now", "40m", "5h", "3d".
+function inShort(t){ const x = t - Date.now() / 1000; return x <= 0 ? 'now' : x < 3600 ? Math.round(x/60) + 'm' : x < 86400 ? Math.round(x/3600) + 'h' : Math.round(x/86400) + 'd'; }
+// The weekly use over the last 7 days (hist: [time, %, …] points), up to `used` now.
+function weekGraph(hist, used){
+  const W = 60, H = 15, now = Date.now() / 1000;
+  let graph = `<svg class="wk" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><rect width="${W}" height="${H}" rx="2" fill="var(--bg)"/>`;
+  const h = (hist || []).filter(x => x[1] != null);
+  if (h.length > 1){
+    const t0 = Math.max(now - 7 * 86400, h[0][0]), span = Math.max(1, now - t0);
+    const pts = h.filter(x => x[0] >= t0).map(x => [x[0], x[1]]);
+    if (used != null) pts.push([now, used]);
+    graph += `<polyline points="${pts.map(p => ((p[0] - t0) / span * W).toFixed(1) + ',' + (H - 1 - p[1] / 100 * (H - 2)).toFixed(1)).join(' ')}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  }
+  return graph + '</svg>';
+}
+
 // One subscription, as the panel above a session shows it: how much of this week is used,
 // a graph of the weekly use over the last 7 days, when the week resets, and the full week
 // resets the account has left (↻ 1: one).
@@ -1237,17 +1260,7 @@ function subHTML(d){
   const name = loginName(d), u = (data.use || {})[d] || {}, wk = u.wk, on = loginFilter === d;
   const used = wk && wk.p != null ? wk.p : null;
   const reset = wk && wk.r ? Date.parse(wk.r) / 1000 : null, now = Date.now() / 1000;
-  const inT = t => { const x = t - now; return x <= 0 ? 'now' : x < 3600 ? Math.round(x/60) + 'm' : x < 86400 ? Math.round(x/3600) + 'h' : Math.round(x/86400) + 'd'; };
-  const W = 60, H = 15;
-  let graph = `<svg class="wk" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><rect width="${W}" height="${H}" rx="2" fill="var(--bg)"/>`;
-  const h = (u.hist || []).filter(x => x[1] != null);
-  if (h.length > 1){
-    const t0 = Math.max(now - 7 * 86400, h[0][0]), span = Math.max(1, now - t0);
-    const pts = h.filter(x => x[0] >= t0).map(x => [x[0], x[1]]);
-    if (used != null) pts.push([now, used]);
-    graph += `<polyline points="${pts.map(p => ((p[0] - t0) / span * W).toFixed(1) + ',' + (H - 1 - p[1] / 100 * (H - 2)).toFixed(1)).join(' ')}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
-  }
-  graph += '</svg>';
+  const inT = inShort, graph = weekGraph(u.hist, used);
   const rs = u.rs || [], full = rs.filter(r => (r[3] || 'week') === 'week').length;
   // Almost out (98%): Switchboard moves its sessions to the login with room (lroom).
   const out = (data.lfull || []).includes(d), room = LOGINS.includes(data.lroom) ? data.lroom : null;
@@ -1273,6 +1286,31 @@ function subHTML(d){
     + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inT(reset)}</span>` : '') + `</span></button>`;
 }
 
+// A Codex, Grok or agy account (data.ause), the same card: its name, the week's graph, the %
+// of the week used and the time to the reset. A click shows only the sessions of that agent.
+function agentSubHTML(a){
+  const f = 'agent:' + a.id, on = loginFilter === f, now = Date.now() / 1000;
+  const used = a.wk && a.wk.p != null ? a.wk.p : null, per = a.wl || 'week';
+  const reset = a.wk && a.wk.r ? Date.parse(a.wk.r) / 1000 : null;
+  const when = t => new Date(t * 1000).toLocaleString(undefined, {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+  // The token ran out (the CLI gets a new one when it next runs), or the server refused it.
+  const end = a.end && a.end.why ? a.end : null;
+  const endTip = !end ? null : end.why === 'expired'
+    ? `Its sign-in token ran out${end.t ? ' ' + ago(end.t) + ' ago' : ''}, so Switchboard cannot read it now. ${a.pr} gets a new one the next time it runs with this login. If it does not, sign in again: ${a.cmd || a.pr}.`
+    : `Its sign-in has ended: ${a.pr} refused it${end.t ? ' ' + ago(end.t) + ' ago' : ''}. Sign in again: ${a.cmd || a.pr}.`;
+  const tip = [`${a.pr}${a.em ? ' · ' + a.em : ''}`,
+    ...(endTip ? [endTip] : []),
+    used == null ? 'Usage not known yet.' : `${used}% of this ${per} used${reset ? ', resets in ' + inShort(reset) + ' (' + when(reset) + ')' : ''}.`,
+    ...(a.h5 && a.h5.p != null ? [`${a.h5.p}% of the 5-hour window used.`] : []),
+    ...(a.at && now - a.at > 1500 ? [`Last read ${ago(a.at)} ago.`] : []),
+    on ? 'Click to show the sessions of every login.' : `Click to show only the ${a.pr} sessions.`].join('\n');
+  return `<button class="subbtn${used != null && used >= 90 ? ' hi' : ''}" data-asub="${esc(f)}" aria-pressed="${on}" title="${esc(tip)}">`
+    + `<span class="ln"><span class="nm">${on ? ic('check', 9, 3) : ''}<span class="nt">${esc(a.n || a.pr)}</span></span>`
+    + (end ? `<span class="rs so" aria-label="${end.why === 'expired' ? 'sign-in token ran out' : 'signed out'}">${ic('warn', 10, 2.6)}</span>` : '')
+    + `</span><span class="ln">${weekGraph(a.hist, used)}<span class="pct">${used == null ? '–' : used + '%'}</span>`
+    + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inShort(reset)}</span>` : '') + `</span></button>`;
+}
+
 function render(){
   renderNow();
   if (awaySig !== null && rowSig() !== awaySig){ awaySig = null; bridge('movedAway'); }
@@ -1282,7 +1320,8 @@ function renderNow(){
   // Not while the mouse button is down: a row rebuilt under the mouse loses the click.
   if (drag || pressing){ renderLater = true; return; }
   $('#newbtns').innerHTML = `<button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New Claude session (⌘N): pick the folder and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
-    + `<span id="subs"${LOGINS.length > 3 ? ' class="many"' : ''}>${LOGINS.map(subHTML).join('')}</span>`;
+    + `<span id="subs"${LOGINS.length > 3 ? ' class="many"' : ''}>${LOGINS.map(subHTML).join('')}</span>`
+    + ((data.ause || []).length ? `<span id="asubs">${data.ause.map(agentSubHTML).join('')}</span>` : '');
   if (nf.open) nfStatus();
   seg('#colseg', [[1,'1'],[2,'2']], cols, v => { cols = v; store.set('cols', v); render(); });
   renderPins();
@@ -1612,6 +1651,8 @@ document.addEventListener('click', e => {
   if (si){ op({op: 'signin', login: si.dataset.signin}); return; }
   const sb = t.closest('[data-sub]');
   if (sb){ loginFilter = loginFilter === sb.dataset.sub ? null : sb.dataset.sub; store.set('loginFilter', loginFilter); render(); return; }
+  const ab = t.closest('[data-asub]');
+  if (ab){ loginFilter = loginFilter === ab.dataset.asub ? null : ab.dataset.asub; store.set('loginFilter', loginFilter); render(); return; }
   const cb = t.closest('[data-colboard]');
   if (cb){
     const ci = +cb.dataset.colboard, r = cb.getBoundingClientRect();

@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""switchboard: let a coding session see the other Switchboard sessions, send a message
+into one, or start a new one on the Mac or another machine (om01).
+
+It talks to the Switchboard app's local API on the Mac (the token in
+~/.config/session-inbox/ghostty-api.json; it is never printed). On a machine where
+Switchboard does not run (om01), it runs the same command on the Mac over ssh: the Mac's
+name is in ~/.config/switchboard/cli.json, which Switchboard writes there with this script.
+Python 3.9+, standard library only.
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+HOME = os.path.expanduser("~")
+API_INFO = os.environ.get("SWITCHBOARD_API_INFO") or os.path.join(HOME, ".config/session-inbox/ghostty-api.json")
+DATA = os.environ.get("SWITCHBOARD_DATA") or os.path.join(HOME, ".config/session-inbox")
+CLI_CONF = os.path.join(HOME, ".config/switchboard/cli.json")
+
+NEEDS = {"permission", "question", "review", "heads_up", "wrong_login"}
+WORDS = {
+    "permission": "Approve", "question": "Answer", "review": "Look at it", "heads_up": "Read this",
+    "wrong_login": "Wrong login", "working": "Working", "reading": "Reading", "done": "Done",
+    "handled": "Handled", "info": "Answered", "parked": "Parked", "closed": "Closed",
+    "archived": "Archived", "shell": "Terminal",
+}
+AGENTS = ["claude", "codex", "grok", "agy"]
+
+# What each machine is good for. Guidance for the agent that picks one, not a rule the
+# command applies. A machine in machines.json can carry its own "note".
+NOTES = {
+    "mac": "Calvin's Mac; Switchboard runs here. Use it when the work needs local-only services, the Mac "
+           "apps (Xcode, iOS/macOS builds, the simulator), files that are only here, or production tools "
+           "set up only here.",
+    "om01": "Linux box. Faster file system, often idle. The default for builds, tests and long "
+            "investigations in a Simplero slot.",
+    "m4": "Garage M4 MacBook Pro, also SDev's sdev5 host. macOS (Xcode works). SDev uses it: start "
+          "sessions there only when asked.",
+}
+
+HELP = """\
+Commands (each takes --json for machine-readable output):
+  sessions [--all] [--machine M]   the open sessions, one line each (--all: also closed ones)
+  show NAME|KEY [--turns N]        one session in detail, with the last turns of its conversation
+  send NAME|KEY "message" | -      type the message into that session and submit it (- reads stdin)
+  new --machine mac|om01 (--dir PATH | --slot [N]) [--agent claude|codex|grok|agy]
+      [--login NAME] --name NAME [--column COL] "first message" | -
+                                   start a new session; it shows in the sidebar and on the Board
+  machines                         each machine: does it answer, load, free memory, sessions, notes
+
+NAME matches a session's name (exact, else a unique part of it); KEY is its key (or its start).
+send never types into the session that runs the command, unless you give --self.
+"""
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=1):
+        super().__init__(msg)
+        self.code = code
+
+
+# MARK: Where the app is
+
+def local_info():
+    """The app's API on this machine, or None when Switchboard does not run here."""
+    try:
+        with open(API_INFO) as f:
+            info = json.load(f)
+        pid = int(info.get("pid") or 0)
+        if pid:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return None
+            except PermissionError:
+                pass
+        return info if info.get("token") and info.get("port") else None
+    except (OSError, ValueError):
+        return None
+
+
+def mac_host():
+    if os.environ.get("SWITCHBOARD_MAC"):
+        return os.environ["SWITCHBOARD_MAC"]
+    try:
+        with open(CLI_CONF) as f:
+            return json.load(f).get("mac")
+    except (OSError, ValueError):
+        return None
+
+
+def forward(argv):
+    """Run this command on the Mac over ssh, with who is asking (for the --self check)."""
+    host = mac_host()
+    if not host:
+        raise Fail("Switchboard does not run on this machine, and no Mac is set. Switchboard writes "
+                   + CLI_CONF + " when it sets this machine up; or set SWITCHBOARD_MAC to the Mac's ssh name.")
+    extra = ["--via", socket.gethostname().split(".")[0]]
+    for flag, var in (("--caller-session", "SWITCHBOARD_SESSION"), ("--caller-claude", "CLAUDE_CODE_SESSION_ID")):
+        if os.environ.get(var):
+            extra += [flag, os.environ[var]]
+    remote = ".local/bin/switchboard " + " ".join(shlex.quote(a) for a in extra + argv)
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, "--", remote]
+    try:
+        r = subprocess.run(cmd)
+    except FileNotFoundError:
+        raise Fail("ssh is not installed here.")
+    if r.returncode == 255:
+        raise Fail("Could not reach the Mac (" + host + ") over ssh.")
+    sys.exit(r.returncode)
+
+
+class API:
+    def __init__(self, info):
+        self.base = "http://127.0.0.1:%d" % int(info["port"])
+        self.token = info["token"]
+
+    def call(self, method, path, body=None, timeout=20):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        req.add_header("x-token", self.token)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise Fail("Switchboard said no (%s %s): %s" % (e.code, path, e.read()[:200].decode("utf-8", "replace")))
+        except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+            raise Fail("Switchboard does not answer on this Mac (%s)." % getattr(e, "reason", e))
+
+    def payload(self):
+        p = self.call("GET", "/sb/payload")
+        if "s" not in p:
+            raise Fail("Switchboard is still starting. Try again in a moment.")
+        return p
+
+
+# MARK: Sessions
+
+class Caller:
+    def __init__(self, session=None, claude=None, via=None):
+        self.session = session or os.environ.get("SWITCHBOARD_SESSION")
+        self.claude = claude or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        self.via = via
+
+    def is_self(self, r):
+        return bool((self.session and r.get("ow") == self.session)
+                    or (self.claude and r.get("k") == "claude:" + self.claude))
+
+
+def ago(t):
+    if not t:
+        return "-"
+    d = max(0, int(time.time() - t))
+    if d < 60:
+        return "%ds ago" % d
+    if d < 3600:
+        return "%dm ago" % (d // 60)
+    if d < 86400:
+        return "%dh ago" % (d // 3600)
+    return "%dd ago" % (d // 86400)
+
+
+def state_of(r):
+    st = r.get("st") or "info"
+    word = WORDS.get(st, st)
+    if r.get("u") and st in NEEDS:
+        word = "Urgent: " + word
+    if not r.get("o"):
+        return "idle", word
+    if st == "working":
+        return "working", word
+    if st in NEEDS:
+        return "needs you", word
+    if st in ("done", "info", "handled", "reading"):
+        return "done", word
+    return "idle", word
+
+
+def one_line(s, n=None):
+    s = re.sub(r"\s+", " ", s or "").strip()
+    return s if n is None or len(s) <= n else s[: n - 1] + "…"
+
+
+def session_obj(r, caller):
+    wt = r.get("wt") or {}
+    folder = wt.get("top") or r.get("cwd") or ""
+    slot = re.search(r"Simplero-(\d+)$", folder)
+    group, word = state_of(r)
+    return {
+        "name": r.get("n"), "key": r.get("k"), "agent": r.get("a"),
+        "login": r.get("lg") if r.get("a") == "claude" else None,
+        "machine": r.get("m") or "mac", "folder": folder, "slot": int(slot.group(1)) if slot else None,
+        "branch": wt.get("br") or r.get("br"), "state": group, "state_word": word,
+        "now": one_line(r.get("ns") or r.get("bn") or ""), "goal": r.get("gl") or "",
+        "brief": r.get("bn") or "", "board": (r.get("bk") or {}).get("n"),
+        "last_activity": r.get("la") or None, "last_activity_ago": ago(r.get("la")),
+        "open": bool(r.get("o")), "pinned": r.get("pn") is not None, "self": caller.is_self(r),
+        "model": r.get("md"), "uncommitted": wt.get("uc") if wt else r.get("uc"),
+    }
+
+
+def find(rows, q):
+    """The session a name or key means. Exact key, exact name, key start, then a unique part of a name."""
+    ql = q.lower()
+    for r in rows:
+        if r.get("k") == q or (r.get("was") and r.get("was") == q):
+            return r
+    def pick(cands, how):
+        if len(cands) == 1:
+            return cands[0]
+        live = [r for r in cands if r.get("o")]
+        if len(live) == 1:
+            return live[0]
+        if cands:
+            names = "\n".join("  %s  (%s, %s)" % (r.get("n"), r.get("k"), "open" if r.get("o") else "closed") for r in cands[:12])
+            raise Fail("“%s” %s more than one session. Use its key:\n%s" % (q, how, names), 2)
+        return None
+    for cands, how in (
+        ([r for r in rows if (r.get("n") or "").lower() == ql], "names"),
+        ([r for r in rows if len(q) >= 6 and ((r.get("k") or "").startswith(q)
+                                              or (r.get("k") or "").split(":", 1)[-1].startswith(q))], "starts the key of"),
+        ([r for r in rows if r.get("o") and ql in (r.get("n") or "").lower()], "is part of the name of"),
+        ([r for r in rows if ql in (r.get("n") or "").lower()], "is part of the name of"),
+    ):
+        hit = pick(cands, how)
+        if hit:
+            return hit
+    raise Fail("No session is called “%s”. See: switchboard sessions --all" % q, 2)
+
+
+def out_json(x):
+    print(json.dumps(x, indent=2, ensure_ascii=False))
+
+
+# MARK: Commands
+
+def cmd_sessions(api, a, caller):
+    rows = api.payload()["s"]
+    if not a.all:
+        rows = [r for r in rows if r.get("o") and r.get("a") != "shell"]
+    if a.machine:
+        rows = [r for r in rows if (r.get("m") or "mac") == a.machine]
+    objs = [session_obj(r, caller) for r in rows]
+    if a.json:
+        return out_json(objs)
+    if not objs:
+        print("No sessions.")
+        return
+    for o in objs:
+        where = o["folder"] + (" (%s)" % o["branch"] if o["branch"] else "")
+        who = o["agent"] or "?"
+        if o["login"]:
+            who += "/" + o["login"]
+        parts = [
+            o["name"] + (" (you)" if o["self"] else ""),
+            "%s (%s)" % (o["state"], o["state_word"]),
+            who, o["machine"], where,
+            "Board: " + (o["board"] or "-"),
+            o["last_activity_ago"], o["key"],
+        ]
+        line = " | ".join(parts)
+        if o["now"]:
+            line += " | now: " + one_line(o["now"], 140)
+        print(line)
+
+
+def cmd_show(api, a, caller):
+    rows = api.payload()["s"]
+    r = find(rows, a.session)
+    o = session_obj(r, caller)
+    try:
+        conv = api.call("GET", "/sb/conv?k=%s&n=%d" % (urllib.request.quote(r["k"], safe=""), max(40, a.turns * 8)), timeout=40)
+    except Fail as e:
+        if "unknown endpoint" not in str(e):
+            raise
+        conv = {"items": [], "none": True, "old": True}
+    items = conv.get("items") or []
+    turns, tools = [], 0
+    for it in items:
+        if it.get("r") in ("you", "ai"):
+            turns.append(dict(it, tools_before=tools))
+            tools = 0
+        elif it.get("r") == "tool":
+            tools += 1
+    turns = turns[-a.turns:] if a.turns > 0 else []
+    if a.json:
+        o.update({"said": r.get("sd") or "", "last_message": r.get("lm") or "",
+                  "check": r.get("bc"), "prs": [p.get("url") for p in r.get("pr") or [] if p.get("url")],
+                  "open_items": [x[1] if isinstance(x, list) and len(x) > 1 else x for x in r.get("op") or []],
+                  "conversation": [{"role": t["r"], "text": t.get("x", ""), "at": t.get("at"),
+                                    "tools_before": t["tools_before"]} for t in turns],
+                  "conversation_missing": bool(conv.get("none")), "conversation_unsupported": bool(conv.get("old"))})
+        return out_json(o)
+    print("%s%s" % (o["name"], " (you)" if o["self"] else ""))
+    print("  key: %s" % o["key"])
+    print("  state: %s (%s)" % (o["state"], o["state_word"]))
+    who = o["agent"] or "?"
+    if o["login"]:
+        who += ", login " + o["login"]
+    if o["model"]:
+        who += ", " + o["model"]
+    print("  agent: %s" % who)
+    print("  machine: %s" % o["machine"])
+    where = o["folder"]
+    if o["slot"] is not None:
+        where += " (slot %d)" % o["slot"]
+    if o["branch"]:
+        where += ", branch " + o["branch"]
+    if o["uncommitted"]:
+        where += ", %s uncommitted files" % o["uncommitted"]
+    print("  folder: %s" % where)
+    print("  board: %s" % (o["board"] or "-"))
+    print("  last activity: %s" % o["last_activity_ago"])
+    for label, val in (("goal", o["goal"]), ("where it stands", o["brief"]), ("status", r.get("ns"))):
+        if val:
+            print("  %s: %s" % (label, one_line(val)))
+    bc = r.get("bc")
+    if isinstance(bc, list) and bc and bc[0]:
+        print("  check: %s%s" % (bc[0], (" " + bc[1]) if len(bc) > 1 and bc[1] else ""))
+    for p in r.get("pr") or []:
+        if p.get("url"):
+            print("  PR: %s" % p["url"])
+    print()
+    if not turns:
+        if conv.get("old"):
+            print("This Switchboard build cannot give the conversation yet (it needs the build with /sb/conv).")
+        else:
+            print("No conversation to show yet." if conv.get("none") or not items else "No messages in the last part of the conversation.")
+        return
+    print("Last %d turns:" % len(turns))
+    for t in turns:
+        if t["tools_before"]:
+            print("  (%d tool call%s)" % (t["tools_before"], "" if t["tools_before"] == 1 else "s"))
+        text = (t.get("x") or "").strip()
+        if not a.full and len(text) > 1500:
+            text = text[:1500] + " …"
+        stamp = time.strftime("%H:%M", time.localtime(t["at"])) if t.get("at") else ""
+        who = "you" if t["r"] == "you" else (o["agent"] or "ai")
+        print("--- %s %s" % (who, stamp))
+        print(text)
+    if tools:
+        print("  (%d tool call%s since)" % (tools, "" if tools == 1 else "s"))
+
+
+def read_text(arg):
+    text = sys.stdin.read() if arg == "-" else arg
+    text = (text or "").strip()
+    if not text:
+        raise Fail("Nothing to send.", 2)
+    return text
+
+
+def cmd_send(api, a, caller):
+    rows = api.payload()["s"]
+    r = find(rows, a.session)
+    if caller.is_self(r) and not a.self:
+        raise Fail("“%s” is the session that runs this command. Give --self to send to it anyway." % r.get("n"), 2)
+    if not r.get("o"):
+        raise Fail("“%s” is not running. Open it in Switchboard first." % r.get("n"))
+    st = r.get("st")
+    if st == "permission" and not a.force:
+        raise Fail("“%s” waits on a permission dialog: typing would answer that dialog. Give --force to send anyway." % r.get("n"), 2)
+    text = read_text(a.message)
+    res = api.call("POST", "/sb/op", {"op": "send", "k": r["k"], "text": text, "focus": False})
+    if not res.get("ok"):
+        raise Fail(res.get("message") or "Switchboard could not send it.")
+    group, word = state_of(r)
+    note = ""
+    if st == "working":
+        note = ("It was working. The message is in its prompt now: Claude Code and Codex queue it and read "
+                "it when the current step ends. Check with: switchboard show %s" % shlex.quote(r["k"]))
+    elif st == "question":
+        note = "It was waiting on a question: your message is its answer."
+    if a.json:
+        return out_json({"ok": True, "name": r.get("n"), "key": r["k"], "machine": r.get("m") or "mac",
+                         "state_before": group, "note": note})
+    print("Sent to %s (%s) on %s." % (r.get("n"), r["k"], r.get("m") or "mac"))
+    if note:
+        print(note)
+
+
+def resolve_login(p, login):
+    logins = p.get("logins") or []
+    if not login:
+        return p.get("lroom") or "~/.claude"
+    for l in logins:
+        if login in (l.get("d"), l.get("lg")) or l.get("d") == "~/.claude-" + login or os.path.expanduser(l.get("d", "")) == login:
+            return l["d"]
+    raise Fail("Unknown login “%s”. Logins: %s" % (login, ", ".join("%s (%s)" % (l.get("lg"), l.get("d")) for l in logins)), 2)
+
+
+def resolve_column(p, col):
+    cols = p.get("boardCols") or []
+    for c in cols:
+        if col in (c.get("i"), c.get("n")) or (c.get("n") or "").lower() == col.lower():
+            return c["i"], c["n"]
+    raise Fail("No Board column “%s”. Columns: %s" % (col, ", ".join(c.get("n", "") for c in cols)), 2)
+
+
+def cmd_new(api, a, caller):
+    p = api.payload()
+    machines = {m.get("n"): m for m in p.get("machines") or []}
+    if a.machine != "mac" and a.machine not in machines:
+        raise Fail("Unknown machine “%s”. Machines: %s" % (a.machine, ", ".join(["mac"] + list(machines))), 2)
+    if a.dir is None and a.slot is None:
+        raise Fail("Give --dir PATH or --slot [N].", 2)
+    if a.dir is not None and a.slot is not None:
+        raise Fail("Give --dir or --slot, not both.", 2)
+    login = resolve_login(p, a.login) if a.agent == "claude" else None
+    col = resolve_column(p, a.column) if a.column else None
+    text = read_text(a.message)
+    if a.slot is not None:
+        if a.slot == "fresh":
+            cwd = "~/Simplero"
+            first = ("Before your first edit, run `simplero-slot` and work only in the slot it gives you "
+                     "(~/Simplero-N).\n\n")
+        else:
+            if not re.fullmatch(r"\d+", a.slot):
+                raise Fail("--slot takes a slot number, or nothing for a fresh slot.", 2)
+            cwd = "~/Simplero-" + a.slot
+            first = ("Before your first edit, run `simplero-slot --slot %s`: it gives this session slot %s "
+                     "(~/Simplero-%s) as it is. Work only there.\n\n" % (a.slot, a.slot, a.slot))
+        text = first + text
+    else:
+        cwd = a.dir
+    starter = next((r for r in p["s"] if r.get("o") and caller.is_self(r)), None)
+    if starter:
+        text += "\n\n(Started by the session “%s” with `switchboard new`.)" % starter.get("n")
+    body = {"agent": a.agent, "cwd": cwd, "prompt": text, "name": a.name}
+    if a.machine != "mac":
+        body["machine"] = a.machine
+    if login:
+        body["login"] = login
+    res = api.call("POST", "/sb/new", body, timeout=120)
+    if not res.get("ok"):
+        raise Fail(res.get("message") or "Switchboard could not start it.")
+    sf = res.get("sf")
+    row = None
+    for _ in range(40):
+        rows = api.payload()["s"]
+        row = next((r for r in rows if sf and r.get("sf") == sf), None)
+        if row:
+            break
+        time.sleep(0.75)
+    moved = None
+    if row and col:
+        api.call("POST", "/sb/boardmove", {"k": row["k"], "col": col[0]})
+        moved = col[1]
+    result = {"ok": True, "message": res.get("message"), "machine": a.machine, "folder": cwd,
+              "agent": a.agent, "login": login, "terminal": sf,
+              "name": row.get("n") if row else a.name, "key": row.get("k") if row else None,
+              "board": moved or ((row.get("bk") or {}).get("n") if row else None)}
+    if a.json:
+        return out_json(result)
+    if row:
+        print("Started “%s” on %s, key %s." % (result["name"], a.machine, result["key"]))
+        print("It shows in the sidebar%s. Its key can change once its conversation id is known; its name stays."
+              % ((", Board column " + moved) if moved else ""))
+    else:
+        print("Started on %s (%s), but its row is not in the list yet. Look for “%s” with: switchboard sessions"
+              % (a.machine, res.get("message"), a.name))
+        if col:
+            print("It is not on the Board column %s yet: move it when its row shows." % col[1])
+
+
+PROBE = r"""
+if [ -r /proc/loadavg ]; then
+  echo "cpus=$(nproc)"; echo "load=$(cut -d' ' -f1-3 /proc/loadavg)"
+  awk '/^MemTotal:/{print "memtotal=" $2*1024} /^MemAvailable:/{print "memavail=" $2*1024}' /proc/meminfo
+else
+  echo "cpus=$(sysctl -n hw.ncpu)"; echo "load=$(sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1, $2, $3}')"
+  echo "memtotal=$(sysctl -n hw.memsize)"
+  vm_stat | awk '/page size of/{ps=$8} /^Pages free:/{f=$3} /^Pages inactive:/{i=$3} /^Pages speculative:/{s=$3} END{gsub(/\./,"",f);gsub(/\./,"",i);gsub(/\./,"",s); printf "memavail=%.0f\n", (f+i+s)*ps}'
+fi
+"""
+
+
+def probe(host):
+    cmd = ["sh", "-c", PROBE] if host is None else \
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, "--", "sh -c " + shlex.quote(PROBE)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return {"answers": False, "why": str(e)}
+    if r.returncode != 0:
+        return {"answers": False, "why": one_line(r.stderr or r.stdout, 160) or "exit %d" % r.returncode}
+    v = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    try:
+        load = [float(x) for x in v.get("load", "").split()]
+        return {"answers": True, "cpus": int(v["cpus"]), "load": load,
+                "mem_total_gb": round(int(float(v["memtotal"])) / 2**30, 1),
+                "mem_free_gb": round(int(float(v["memavail"])) / 2**30, 1)}
+    except (KeyError, ValueError):
+        return {"answers": True, "why": "could not read its load"}
+
+
+def cmd_machines(api, a, caller):
+    p = api.payload()
+    conf = {}
+    try:
+        with open(os.path.join(DATA, "machines.json")) as f:
+            conf = {m.get("name"): m for m in json.load(f).get("machines") or []}
+    except (OSError, ValueError):
+        pass
+    names = ["mac"] + [m.get("n") for m in p.get("machines") or []]
+    status = {m.get("n"): m for m in p.get("machines") or []}
+    results = {}
+
+    def run(n):
+        results[n] = probe(None if n == "mac" else (conf.get(n, {}).get("ssh") or n))
+    threads = [threading.Thread(target=run, args=(n,)) for n in names]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    rows = [r for r in p["s"] if r.get("o") and r.get("a") != "shell"]
+    out = []
+    for n in names:
+        mine = [r for r in rows if (r.get("m") or "mac") == n]
+        o = {"name": n, "host": socket.gethostname().split(".")[0] if n == "mac" else (conf.get(n, {}).get("ssh") or n),
+             "switchboard_ok": True if n == "mac" else status.get(n, {}).get("ok"),
+             "switchboard_message": "" if n == "mac" else status.get(n, {}).get("msg", ""),
+             "sessions": len(mine), "working": sum(1 for r in mine if state_of(r)[0] == "working"),
+             "needs_you": sum(1 for r in mine if state_of(r)[0] == "needs you"),
+             "note": conf.get(n, {}).get("note") or NOTES.get(n, "")}
+        o.update(results.get(n, {}))
+        out.append(o)
+    if a.json:
+        return out_json(out)
+    for o in out:
+        if o.get("answers") and "load" in o:
+            health = "answers, load %s on %d cores, %.1f of %.1f GB memory free" % (
+                " ".join("%.2f" % x for x in o["load"]), o["cpus"], o["mem_free_gb"], o["mem_total_gb"])
+        elif o.get("answers"):
+            health = "answers (%s)" % o.get("why", "")
+        else:
+            health = "does not answer (%s)" % o.get("why", "")
+        print("%s (%s): %s" % (o["name"], o["host"], health))
+        print("  sessions: %d open, %d working, %d need you" % (o["sessions"], o["working"], o["needs_you"]))
+        if o["switchboard_ok"] is False:
+            print("  Switchboard: %s" % (o["switchboard_message"] or "its last look failed"))
+        if o["note"]:
+            print("  good for: %s" % o["note"])
+    print()
+    print("Pick: om01 for builds, tests and long work in a Simplero slot; the Mac when the work needs "
+          "the Mac apps, local-only services or production tools set up only there. Load and free "
+          "memory break ties.")
+
+
+# MARK: Arguments
+
+def parser():
+    ap = argparse.ArgumentParser(
+        prog="switchboard", formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="See the other Switchboard sessions, send a message into one, or start a new one "
+                    "on the Mac or om01.",
+        epilog=HELP)
+    ap.add_argument("--via", help=argparse.SUPPRESS)
+    ap.add_argument("--caller-session", help=argparse.SUPPRESS)
+    ap.add_argument("--caller-claude", help=argparse.SUPPRESS)
+    sub = ap.add_subparsers(dest="cmd", metavar="COMMAND")
+
+    def add(name, help_text):
+        sp = sub.add_parser(name, help=help_text, description=help_text)
+        sp.add_argument("--json", action="store_true", help="print JSON")
+        return sp
+
+    sp = add("sessions", "List the sessions: name, state, agent, machine, folder, branch, Board column, last activity, key, what it does now.")
+    sp.add_argument("--all", action="store_true", help="also closed, parked and archived sessions, and terminals")
+    sp.add_argument("--machine", help="only sessions on this machine (mac, om01, ...)")
+
+    sp = add("show", "One session in detail, with the last turns of its conversation.")
+    sp.add_argument("session", metavar="NAME|KEY")
+    sp.add_argument("--turns", type=int, default=6, help="how many of the last messages to show (default 6)")
+    sp.add_argument("--full", action="store_true", help="do not shorten long messages")
+
+    sp = add("send", "Type a message into a session and submit it, as the phone does.")
+    sp.add_argument("session", metavar="NAME|KEY")
+    sp.add_argument("message", help="the message, or - to read it from stdin")
+    sp.add_argument("--self", action="store_true", help="allow sending into the session that runs this command")
+    sp.add_argument("--force", action="store_true", help="send also when it waits on a permission dialog")
+
+    sp = add("new", "Start a new session. It shows in the sidebar and on the Board.")
+    sp.add_argument("--machine", required=True, help="mac, or a machine of machines.json (om01)")
+    sp.add_argument("--dir", help="the folder it starts in, on that machine")
+    sp.add_argument("--slot", nargs="?", const="fresh",
+                    help="a Simplero slot: no number = a fresh slot from simplero-slot; N = take over slot N. "
+                         "The session runs simplero-slot itself (the first message tells it to)")
+    sp.add_argument("--agent", default="claude", choices=AGENTS)
+    sp.add_argument("--login", help="Claude login: its short name (calgmail) or folder (~/.claude-calgmail). "
+                                    "Default: the login with room")
+    sp.add_argument("--name", required=True, help="the session's name in the sidebar")
+    sp.add_argument("--column", help="the Board column to put it in (its name or id)")
+    sp.add_argument("message", help="the complete first message, or - to read it from stdin")
+
+    add("machines", "Each machine: does it answer, load, free memory, its sessions, what it is good for.")
+    return ap
+
+
+def main(argv):
+    ap = parser()
+    a = ap.parse_args(argv)
+    if not a.cmd:
+        ap.print_help()
+        return 2
+    info = local_info()
+    if info is None and not a.via:
+        forward(argv)
+    if info is None:
+        raise Fail("Switchboard does not run on this Mac.")
+    caller = Caller(a.caller_session, a.caller_claude, a.via)
+    api = API(info)
+    {"sessions": cmd_sessions, "show": cmd_show, "send": cmd_send, "new": cmd_new,
+     "machines": cmd_machines}[a.cmd](api, a, caller)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fail as e:
+        print("switchboard: " + str(e), file=sys.stderr)
+        sys.exit(e.code)
+    except KeyboardInterrupt:
+        sys.exit(130)

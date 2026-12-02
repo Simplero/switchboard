@@ -294,6 +294,22 @@ final class SBBoard {
         return ["n": c["name"] ?? "Column", "c": c["color"] ?? "gray", "i": id]
     }
 
+    /// A session's key changed (its conversation id arrived): its card goes with it, also while
+    /// the Board page is not open (the page does the same when it loads).
+    /// It runs while the sessions are read, so it only saves: the sidebar hears of it after that.
+    func follow(_ old: String, to new: String) {
+        var cards = (json["cards"] as? [String: Any]) ?? [:]
+        guard old != new, let c = cards[old], cards[new] == nil else { return }
+        cards[new] = c
+        cards[old] = nil
+        json["cards"] = cards
+        rev += 1
+        let path = Self.path
+        if let d = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) {
+            SBFiles.queue.async { _ = SBFiles.writeAtomic(d, path) }
+        }
+    }
+
     /// Put a session's card at the end of a column (nil: take it off the Board), as a drag on
     /// the Board does.
     func move(_ k: String, to col: String?) {

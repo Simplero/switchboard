@@ -698,6 +698,24 @@ enum SBConversation {
     /// Agents whose conversation the phone can show.
     static let kinds = ["claude", "codex", "grok", "agy"]
 
+    /// The end of a session's conversation, for the `switchboard` command (show): the same files
+    /// the phone reads. Claude's is read here (another machine's comes here by sync); a Codex,
+    /// Grok or Antigravity session on another machine is read there over ssh. Nil: no file yet.
+    static func tail(kind: String, sid: String, machine: SBMachines.Machine?, last n: Int) -> [Item]? {
+        guard kinds.contains(kind) else { return nil }
+        let path: String?
+        if kind == "claude" {
+            path = SBBackground.transcriptPath(sid)
+        } else if let machine {
+            path = remoteFile(machine, kind: kind, sid: sid)
+        } else {
+            path = localFile(kind: kind, sid: sid)
+        }
+        guard let path else { return nil }
+        let reader = Reader(path: path, kind: kind, machine: kind == "claude" ? nil : machine)
+        return Array(reader.start().suffix(n))
+    }
+
     /// The conversation as Markdown, for a hand-off to another agent (Continue in): every message
     /// the person wrote in full, the agent's messages (a very long one loses its middle), each tool
     /// call on one line. When it is longer than `budget`, the newest part stays: the older agent

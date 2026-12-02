@@ -29,6 +29,10 @@ COMMIT=$(git -C "$(dirname "$0")" rev-parse --short HEAD)
 echo "Build b$BUILD ($COMMIT)"
 # Helpers sessions run (merge-pr: switchboard-close-when-away).
 mkdir -p "$HOME/.local/bin" && install -m 755 "$(dirname "$0")/scripts/switchboard-close-when-away" "$HOME/.local/bin/"
+# The switchboard command (sessions list, show, send into, start other sessions): here, and in the app,
+# which puts it on the other machines (machines.json) with the helper.
+install -m 755 "$(dirname "$0")/scripts/switchboard" "$HOME/.local/bin/switchboard"
+install -m 755 "$(dirname "$0")/scripts/switchboard" "$DST.new/Contents/Resources/switchboard-cli"
 # Sign with the Apple Development certificate, not ad hoc. An ad-hoc signature is a new
 # identity on every build, so macOS forgot every privacy grant (Documents, Desktop, Full
 # Disk Access…) after each install and asked again. A certificate keeps one identity.

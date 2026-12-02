@@ -124,6 +124,7 @@ enum SBMachines {
         } else if r.status == 0, home != nil {
             s = Status(ok: true, message: "", at: Date().timeIntervalSince1970, home: home)
             installed.insert(m.name)
+            Task { await installCommand(m) }
         } else {
             let why = r.out.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last.map(String.init) ?? "no answer"
             s = Status(ok: false, message: m.isLocal ? "Switchboard could not put its tmux helper on this Mac (\(why))." : "\(m.name) does not answer over ssh (\(why)).",
@@ -131,6 +132,33 @@ enum SBMachines {
         }
         status[m.name] = s
         return s
+    }
+
+    /// The `switchboard` command (scripts/switchboard) for the sessions there: it lists, reads, sends to
+    /// and starts sessions through this Mac, over ssh back to it. ~/.config/switchboard/cli.json there
+    /// names this Mac (its Tailscale name). Once per run, and only the real app: a test copy must not
+    /// point that machine's sessions at itself.
+    @MainActor private static var commandInstalled = Set<String>()
+    @MainActor static func installCommand(_ m: Machine) async {
+        guard !m.isLocal, !commandInstalled.contains(m.name), ProcessInfo.processInfo.environment["SWITCHBOARD_DATA"] == nil else { return }
+        let path = Bundle.main.path(forResource: "switchboard-cli", ofType: nil) ?? SBPaths.home + "/.local/bin/switchboard"
+        guard let script = FileManager.default.contents(atPath: path) else { return }
+        commandInstalled.insert(m.name)
+        guard let mac = await Task.detached(priority: .utility, operation: { thisMacOnTailscale() }).value,
+              let conf = try? JSONSerialization.data(withJSONObject: ["mac": mac]) else { commandInstalled.remove(m.name); return }
+        let remote = "mkdir -p .local/bin .config/switchboard && printf '%s\\n' \(shq(String(decoding: conf, as: UTF8.self))) > .config/switchboard/cli.json "
+            + "&& cat > .local/bin/switchboard.new && chmod +x .local/bin/switchboard.new && mv .local/bin/switchboard.new .local/bin/switchboard"
+        let r = await run(m, remote, input: script)
+        if r.status != 0 { commandInstalled.remove(m.name) }
+    }
+
+    /// This Mac's name on Tailscale (calvins-mbp-16-m5): the name the other machines reach it by.
+    nonisolated static func thisMacOnTailscale() -> String? {
+        guard let r = SBRemote.runTailscale(["status", "--json", "--peers=false"]), r.code == 0,
+              let j = try? JSONSerialization.jsonObject(with: Data(r.out.utf8)) as? [String: Any],
+              let me = j["Self"] as? [String: Any] else { return nil }
+        if let dns = (me["DNSName"] as? String)?.split(separator: ".").first, !dns.isEmpty { return String(dns) }
+        return (me["HostName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// Put a file there, in the helper's folder (~/.cache/switchboard/<name>). Returns its path there.

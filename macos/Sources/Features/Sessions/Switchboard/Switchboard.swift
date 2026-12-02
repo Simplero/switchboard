@@ -796,6 +796,7 @@ final class Switchboard {
                 moved.agent = a.kind
                 moved.was = old
                 reg.sessions[key] = moved
+                SBBoard.shared.follow(old, to: key)
             } else if reg.sessions[key] != nil, !key.hasPrefix("surface:"),
                       let old = reg.sessions.first(where: { $0.value.surface_id == sf && $0.key.hasPrefix("surface:") && $0.key != key })?.key,
                       let gone = reg.sessions.removeValue(forKey: old) {
@@ -808,6 +809,7 @@ final class Switchboard {
                 }
                 // Back and forward knew it by the terminal's key: they follow it to this row.
                 reg.sessions[key]?.was = old
+                SBBoard.shared.follow(old, to: key)
             }
             var e = reg.sessions[key] ?? {
                 var n = SBEntry(key: key, agent: a.kind)
@@ -1215,6 +1217,8 @@ final class Switchboard {
             "ml": loginMoves[e.key].map { SBLogins.short($0) as Any } ?? NSNull(),
             "mvr": e.move_to.map { $0 as Any } ?? NSNull(),
             "m": e.machine.map { $0 as Any } ?? NSNull(),
+            // Its SWITCHBOARD_SESSION: the `switchboard` command knows by it which session runs it.
+            "ow": n(e.owner),
             // Runs in tmux on this Mac: it keeps running when Switchboard quits.
             "tx": e.machine == nil && e.tmux != nil,
             "md": (e.isOpen ? SBBackground.modelName(details[e.key]?.model) : nil).map { $0 as Any } ?? NSNull(),
@@ -1519,6 +1523,33 @@ final class Switchboard {
 
     // MARK: Actions
 
+    /// A new session, as the sidebar's new-session form starts it ("new"): a first message, files
+    /// and a name, all optional. Also for the `switchboard` command (/sb/new), which needs its terminal.
+    func newSession(_ msg: [String: Any]) async -> (ok: Bool, message: String, surface: String?) {
+        // "tmux": on this Mac, in tmux, so it keeps running when Switchboard quits.
+        if msg["tmux"] as? Bool == true, (msg["machine"] as? String ?? "").isEmpty {
+            return await newLocalTmux(msg["agent"] as? String ?? "claude", login: msg["login"] as? String ?? "~/.claude",
+                                      focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String, prompt: msg["prompt"] as? String,
+                                      name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
+        }
+        if let kind = msg["agent"] as? String, kind != "claude" {
+            if let m = msg["machine"] as? String, !m.isEmpty {
+                return await newRemoteAgent(kind, on: m, focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
+                                            prompt: msg["prompt"] as? String, name: msg["name"] as? String,
+                                            files: msg["files"] as? [String] ?? [])
+            }
+            return newOtherAgent(kind, focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
+                                 prompt: msg["prompt"] as? String, name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
+        }
+        if let m = msg["machine"] as? String, !m.isEmpty {
+            return await newRemoteClaude(m, login: msg["login"] as? String ?? "~/.claude", focus: msg["select"] as? Bool ?? true,
+                                         cwd: msg["cwd"] as? String, prompt: msg["prompt"] as? String, name: msg["name"] as? String,
+                                         files: msg["files"] as? [String] ?? [])
+        }
+        return newClaude(msg["login"] as? String ?? "~/.claude", focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
+                         prompt: msg["prompt"] as? String, name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
+    }
+
     /// Run an action from the sidebar, the panel or a menu. Returns whether it worked and
     /// a message for the person.
     func dispatch(_ msg: [String: Any]) async -> (Bool, String) {
@@ -1552,33 +1583,7 @@ final class Switchboard {
             if focus, let sf = r.surface { SessionsAPI.focusTerminal(sf) }
             return (r.ok, r.message)
         case "new":
-            // From the sidebar's new-session form: a first message, files and a name, all optional.
-            // "tmux": on this Mac, in tmux, so it keeps running when Switchboard quits.
-            if msg["tmux"] as? Bool == true, (msg["machine"] as? String ?? "").isEmpty {
-                let r = await newLocalTmux(msg["agent"] as? String ?? "claude", login: msg["login"] as? String ?? "~/.claude",
-                                           focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String, prompt: msg["prompt"] as? String,
-                                           name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
-                return (r.ok, r.message)
-            }
-            if let kind = msg["agent"] as? String, kind != "claude" {
-                if let m = msg["machine"] as? String, !m.isEmpty {
-                    let r = await newRemoteAgent(kind, on: m, focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
-                                                 prompt: msg["prompt"] as? String, name: msg["name"] as? String,
-                                                 files: msg["files"] as? [String] ?? [])
-                    return (r.ok, r.message)
-                }
-                let r = newOtherAgent(kind, focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
-                                      prompt: msg["prompt"] as? String, name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
-                return (r.ok, r.message)
-            }
-            if let m = msg["machine"] as? String, !m.isEmpty {
-                let r = await newRemoteClaude(m, login: msg["login"] as? String ?? "~/.claude", focus: msg["select"] as? Bool ?? true,
-                                              cwd: msg["cwd"] as? String, prompt: msg["prompt"] as? String, name: msg["name"] as? String,
-                                              files: msg["files"] as? [String] ?? [])
-                return (r.ok, r.message)
-            }
-            let r = newClaude(msg["login"] as? String ?? "~/.claude", focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
-                              prompt: msg["prompt"] as? String, name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
+            let r = await newSession(msg)
             return (r.ok, r.message)
         case "signin": return signInAgain(msg["login"] as? String ?? "")
         case "resume_id": return await resumeID(msg["id"] as? String ?? "", login: msg["login"] as? String)
@@ -1907,6 +1912,7 @@ final class Switchboard {
             x.was = k
             reg.sessions[key] = x
             restartNotes[k] = nil
+            SBBoard.shared.follow(k, to: key)
         }
         // The old agent's screen goes, and the modes a stopped program can leave on: the prompt check
         // then sees only the new agent. The resumed conversation shows its history again.

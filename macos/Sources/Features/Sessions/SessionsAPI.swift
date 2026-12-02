@@ -109,6 +109,39 @@ final class SessionsAPI {
                         }
                         return
                     }
+                    if req.method == "POST", req.path == "/sb/new", req.headers["x-token"] == self.token {
+                        // The `switchboard` command (scripts/switchboard): a new session, as the new-session
+                        // form starts it ({"agent", "machine", "login", "cwd", "prompt", "name"}), never in
+                        // front. Answers with its terminal ("sf"), so the command can find its row.
+                        Task { @MainActor in
+                            SessionSwitchLog.because("the API: /sb/new")
+                            var msg = req.json
+                            msg["select"] = false
+                            msg["files"] = nil
+                            let r = await Switchboard.shared.newSession(msg)
+                            self.respond(conn, status: 200, body: ["ok": r.ok, "message": r.message, "sf": r.surface.map { $0 as Any } ?? NSNull()])
+                        }
+                        return
+                    }
+                    if req.method == "GET", req.path == "/sb/conv", req.headers["x-token"] == self.token {
+                        // The `switchboard` command (show): the end of a session's conversation, as the
+                        // phone reads it. ?k=<session key>&n=<items, at most 200>. "none": no file yet.
+                        let sb = Switchboard.shared
+                        let k = req.query["k"] ?? ""
+                        let n = min(max(Int(req.query["n"] ?? "") ?? 40, 1), 200)
+                        guard let e = sb.entry(k) ?? sb.reg.sessions.values.first(where: { $0.was == k }),
+                              let sid = e.session_id, let kind = e.agent else {
+                            self.respond(conn, status: 200, body: ["items": [], "none": true])
+                            return
+                        }
+                        let machine = SBMachines.named(e.machine), key = e.key
+                        Task.detached(priority: .userInitiated) {
+                            let items = SBConversation.tail(kind: kind, sid: sid, machine: machine, last: n)
+                            let body: [String: Any] = ["k": key, "items": (items ?? []).map(\.json), "none": items == nil]
+                            await MainActor.run { self.respond(conn, status: 200, body: body) }
+                        }
+                        return
+                    }
                     if req.method == "POST", req.path == "/sb/convsearch", req.headers["x-token"] == self.token {
                         // For checks: what the sidebar search answers ({"q": "words"}): the name
                         // results ("s") and "Search inside conversations" ("conv").

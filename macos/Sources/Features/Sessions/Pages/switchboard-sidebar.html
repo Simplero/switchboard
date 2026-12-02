@@ -23,7 +23,7 @@
     --c-blue:#7FA2FF; --c-yellow:#E5B85C; --c-violet:#B39BFF; --c-pink:#F28CB8; --c-aqua:#6FCFDC; --c-lime:#A9D267; --c-gray:#8A8A92;
   }
   #scrim{background:rgba(0,0,0,.35)}
-  #newform{box-shadow:0 14px 36px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
+  #newform,#depform{box-shadow:0 14px 36px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -43,6 +43,25 @@ button{font:inherit;color:inherit;cursor:default}
 .newbtn[aria-pressed=true]{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
 .newbtn.big{padding:6px 12px;font-size:13px;border-radius:8px}
 .newbtn.big .plus{font-size:15px;line-height:1}
+/* The Deploy button (SBDeploy), in a row of its own under New session. Each state has its own
+   icon and word, never color alone: ⬆ Deploy · 36 new, ◌ Deploying · 2:41, ◷ Queued · 0:20,
+   ✓ Deployed 1:14 PM, ✗ Deploy failed · log. */
+#deprow{gap:6px}
+.depbtn{max-width:100%;min-width:0}
+.depbtn .w{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.depbtn .tm{font-variant-numeric:tabular-nums}
+.depbtn .n{color:var(--muted)}
+.depbtn > svg{color:var(--accent)}
+.depbtn.ok > svg{color:var(--done)}
+.depbtn.bad > svg{color:var(--alert)}
+.depbtn .lg{text-decoration:underline;text-underline-offset:2px}
+.depbtn:disabled{opacity:.8}
+.depbtn:disabled:hover{background:var(--sunk)}
+#depform .dflist{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--ink2);min-width:0}
+#depform .dflist div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#depform .dflist .num{color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+#depform .dflist .more{color:var(--muted2)}
+#depform .ft .newbtn{padding:5px 12px;font-size:12.5px}
 /* Your Claude subscriptions, next to New session: how much of the week is left, and how the
    week has gone. A click shows only that login's sessions. Room on the right for the sidebar button. */
 #newbtns{padding-right:30px;row-gap:6px;gap:8px}
@@ -77,9 +96,9 @@ html.wideform #app{width:var(--sbw,430px);background:var(--bg)}
 html.wideform #scrim{right:auto;width:100vw;background:transparent}
 html.wideform #newform{right:auto;width:min(700px,calc(100vw - 26px))}
 html.wideform #newform textarea{min-height:132px}
-#newform{position:absolute;left:10px;right:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
+#newform,#depform{position:absolute;left:10px;right:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
   box-shadow:0 12px 32px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.08);padding:12px;display:flex;flex-direction:column;gap:8px}
-#newform .hd{display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px}
+#newform .hd,#depform .hd{display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px}
 #newform .hd .x{margin-left:auto;border:0;background:transparent;color:var(--muted2);font-size:17px;line-height:1;padding:1px 5px;border-radius:5px}
 #newform .hd .x:hover{background:var(--sunk);color:var(--ink)}
 #newform .pick{display:flex;align-items:center;gap:8px;min-width:0}
@@ -103,11 +122,11 @@ html.wideform #newform textarea{min-height:132px}
 #newform .file span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
 #newform .file button{border:0;background:transparent;color:var(--muted2);padding:0 4px;font-size:14px;line-height:1;border-radius:4px}
 #newform .file button:hover{background:var(--line2);color:var(--ink)}
-#newform .ft{display:flex;align-items:center;gap:8px}
-#newform .hint{font-size:11px;color:var(--muted2);flex:1;min-width:0}
+#newform .ft,#depform .ft{display:flex;align-items:center;gap:8px}
+#newform .hint,#depform .hint{font-size:11px;color:var(--muted2);flex:1;min-width:0}
 #newform .hint kbd{font:inherit;font-weight:600;color:var(--muted)}
-#newform .go{border:0;background:var(--sel);color:var(--sel-ink);border-radius:7px;padding:5px 14px;font-weight:600;font-size:12.5px;display:inline-flex;align-items:center;gap:5px}
-#newform .go:hover{filter:brightness(1.08)}
+#newform .go,#depform .go{border:0;background:var(--sel);color:var(--sel-ink);border-radius:7px;padding:5px 14px;font-weight:600;font-size:12.5px;display:inline-flex;align-items:center;gap:5px}
+#newform .go:hover,#depform .go:hover{filter:brightness(1.08)}
 #newform .dropnote{display:none}
 #newform.drop{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft),0 12px 32px rgba(0,0,0,.18)}
 #newform.drop .dropnote{display:flex;align-items:center;justify-content:center;gap:6px;position:absolute;inset:0;border-radius:12px;
@@ -350,6 +369,7 @@ svg{flex-shrink:0}
 <div id="app">
   <div id="top">
     <div id="newbtns" class="row"></div>
+    <div id="deprow" class="row" hidden></div>
     <div class="navrow">
     <span class="navbtns">
       <button id="navBack" disabled title="Back to the session before (⌘[)" aria-label="Back"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -383,6 +403,11 @@ svg{flex-shrink:0}
     <div class="ft"><span class="hint"><kbd>↩</kbd> start · <kbd>⇧↩</kbd> new line · drop or paste files</span><button class="go" data-nf="go">Start</button></div>
     <div class="dropnote">Drop to attach</div>
   </div>
+  <div id="depform" hidden role="dialog" aria-labelledby="dfhead">
+    <div class="hd"><span id="dfhead"></span></div>
+    <div class="dflist" id="dflist"></div>
+    <div class="ft"><span class="hint" id="dfhint"></span><button class="newbtn" data-df="cancel">Cancel</button><button class="go" id="dfgo" data-df="go"></button></div>
+  </div>
 </div>
 
 <script>
@@ -408,6 +433,8 @@ const ICON = {
   spin:'<path d="M21 12a9 9 0 1 1-6.2-8.56"/>',
   power:'<path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>',
   check:'<polyline points="20 6 9 17 4 12"/>',
+  up:'<path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/>',
+  xmark:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   plus:'<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   dots:'<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
   pause:'<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
@@ -1311,6 +1338,75 @@ function agentSubHTML(a){
     + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inShort(reset)}</span>` : '') + `</span></button>`;
 }
 
+// ---------- the Deploy button (SBDeploy) ----------
+// A clock time on this Mac ("1:14 PM"; another day: "Tue 1:14 PM").
+function clockTime(t){
+  const d = new Date(t * 1000), today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString(undefined, today ? {hour: 'numeric', minute: '2-digit'} : {weekday: 'short', hour: 'numeric', minute: '2-digit'});
+}
+// How long a run took so far: 2:41, 1:02:41.
+function mss(s){
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
+}
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+let depOpen = null;
+function depHTML(b){
+  const now = Date.now() / 1000, a = b.act, last = b.last;
+  const err = b.err ? `\nSwitchboard could not read GitHub: ${b.err}` : '';
+  if (a){
+    // A run is queued or in progress (yours or someone else's): no new one until it ends.
+    const q = a.s !== 'in_progress', word = q ? 'Queued' : b.rw, who = a.me ? 'you' : (a.by || 'someone');
+    const tip = `${q ? 'Queued' : 'In progress'} on GitHub: started by ${who} at ${clockTime(a.t)}.${q ? ' It waits for the run before it.' : ''}\nClick to open the run on GitHub. A new ${b.l} can start when it ends.${err}`;
+    return `<button class="newbtn depbtn" data-depurl="${esc(a.u)}" title="${esc(tip)}">${q ? ic('clock', 13, 2.4) : ic('spin', 13, 2.4, 'spin')}`
+      + `<span class="w">${esc(word)} · <span class="tm" data-since="${a.t}">${mss(now - a.t)}</span></span></button>`;
+  }
+  if (b.start) return `<button class="newbtn depbtn" disabled title="GitHub got the request. The run shows here in a few seconds.">${ic('spin', 13, 2.4, 'spin')}<span class="w">Starting…</span></button>`;
+  if (last && last.c !== 'success'){
+    // The last run failed (or someone canceled it): its log, and a click deploys again.
+    const word = last.c === 'cancelled' ? `${b.l} canceled` : b.fw;
+    const tip = `The last run ${last.c === 'cancelled' ? 'was canceled' : 'failed'} at ${clockTime(last.e)} (started by ${last.by || 'someone'}).\nClick “log” to open it on GitHub. Click the rest to ${b.l.toLowerCase()} again${b.n ? ' (' + plural(b.n, 'new commit') + ')' : ''}.${err}`;
+    return `<button class="newbtn depbtn bad" data-dep="${esc(b.id)}" title="${esc(tip)}">${ic('xmark', 13, 2.6)}`
+      + `<span class="w">${esc(word)} · <span class="lg" data-depurl="${esc(last.u)}" title="Open the run's log on GitHub">log</span></span></button>`;
+  }
+  if (b.n === 0){
+    const tip = `Nothing new since the last ${b.l.toLowerCase()}${b.okAt ? ' (' + clockTime(b.okAt) + ')' : ''}.${err}`;
+    return `<button class="newbtn depbtn ok" disabled title="${esc(tip)}">${ic('check', 13, 2.6)}<span class="w">${esc(b.dw)}${b.okAt ? ' ' + esc(clockTime(b.okAt)) : ''}</span></button>`;
+  }
+  const tip = `${b.n != null ? plural(b.n, 'new commit') + ' since the last ' + b.l.toLowerCase() + '. ' : ''}Click to ${b.l.toLowerCase()}${b.to ? ' to ' + b.to : ''}: Switchboard asks first.`
+    + `${b.okAt ? '\nLast done ' + clockTime(b.okAt) + '.' : ''}${err}`;
+  return `<button class="newbtn depbtn" data-dep="${esc(b.id)}" title="${esc(tip)}">${!b.known && b.err ? ic('warn', 13, 2.4) : ic('up', 13, 2.4)}`
+    + `<span class="w">${esc(b.l)}${b.n != null ? ` · <span class="n">${b.n} new</span>` : ''}</span></button>`;
+}
+// The question before it starts: what goes out, then Cancel or Deploy.
+function openDep(id){
+  const b = (data && data.dep || []).find(x => x.id === id);
+  if (!b) return;
+  depOpen = id;
+  const to = b.to ? ' to ' + b.to : '';
+  $('#dfhead').textContent = b.n != null ? `${b.l} ${plural(b.n, 'commit')}${to}?` : b.to ? `${b.l}${to}?` : `Run “${b.l}”?`;
+  const c = (b.c || []).slice(0, 2);
+  $('#dflist').innerHTML = c.map(([n, t]) => `<div>${n ? `<span class="num">#${n}</span> ` : ''}${esc(t)}</div>`).join('')
+    + (b.n > c.length && c.length ? `<div class="more">… ${b.n - c.length} more</div>` : '');
+  $('#dflist').hidden = !c.length;
+  $('#dfhint').textContent = b.last && b.last.c !== 'success' ? `The last run ${b.last.c === 'cancelled' ? 'was canceled' : 'failed'}.` : '';
+  $('#dfgo').textContent = b.l;
+  const r = $('#deprow').getBoundingClientRect();
+  $('#depform').style.top = (r.bottom + 6) + 'px';
+  $('#scrim').style.top = (r.bottom + 2) + 'px';
+  $('#depform').hidden = false; $('#scrim').hidden = false;
+  $('#depform [data-df=cancel]').focus();
+}
+function closeDep(){
+  if (!depOpen) return;
+  depOpen = null;
+  $('#depform').hidden = true;
+  if (!nf.open) $('#scrim').hidden = true;
+}
+setInterval(() => document.querySelectorAll('#deprow .tm[data-since]').forEach(el => { el.textContent = mss(Date.now() / 1000 - +el.dataset.since); }), 1000);
+document.addEventListener('keydown', e => { if (depOpen && e.key === 'Escape'){ e.preventDefault(); closeDep(); } });
+
 function render(){
   renderNow();
   if (awaySig !== null && rowSig() !== awaySig){ awaySig = null; bridge('movedAway'); }
@@ -1322,6 +1418,10 @@ function renderNow(){
   $('#newbtns').innerHTML = `<button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New Claude session (⌘N): pick the folder and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
     + `<span id="subs"${LOGINS.length > 3 ? ' class="many"' : ''}>${LOGINS.map(subHTML).join('')}</span>`
     + ((data.ause || []).length ? `<span id="asubs">${data.ause.map(agentSubHTML).join('')}</span>` : '');
+  const dep = data.dep || [];
+  $('#deprow').hidden = !dep.length;
+  $('#deprow').innerHTML = dep.map(depHTML).join('');
+  if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
   seg('#colseg', [[1,'1'],[2,'2']], cols, v => { cols = v; store.set('cols', v); render(); });
   renderPins();
@@ -1613,7 +1713,12 @@ document.addEventListener('click', e => {
   if (t.closest('#navBack')){ bridge('histBack'); return; }
   if (t.closest('#navFwd')){ bridge('histForward'); return; }
   if (t.closest('#navHist')){ const r = $('#navHist').getBoundingClientRect(); bridge('histMenu', {x: r.left, y: r.bottom + 4}); return; }
-  if (t.closest('#scrim')){ closeNew(); return; }
+  if (t.closest('#scrim')){ closeDep(); closeNew(); return; }
+  const df = t.closest('[data-df]');
+  if (df){ if (df.dataset.df === 'go' && depOpen) op({op: 'deploy', id: depOpen}); closeDep(); return; }
+  if (t.closest('#depform')) return;
+  const du = t.closest('[data-depurl]'); if (du){ if (du.dataset.depurl) bridge('openLink', {url: du.dataset.depurl}); return; }
+  const db = t.closest('[data-dep]'); if (db){ openDep(db.dataset.dep); return; }
   const nfb = t.closest('[data-nf]');
   if (nfb){
     if (nfb.dataset.nf === 'go') submitNew();

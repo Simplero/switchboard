@@ -189,6 +189,8 @@ final class Switchboard {
         slowWork()
         // Codex, Grok and Antigravity usage for their cards next to the Claude logins.
         SBAgentUsage.shared.start(writable: writable)
+        // The Deploy button: starts a GitHub workflow and follows its run (SBDeploy).
+        SBDeploy.shared.start()
         if !writable {
             SessionsStore.shared.showFailure("Another program keeps the session list (\(SBPaths.registry)): another Switchboard, or the old session helper. This window shows your sessions but does not save changes to the list.")
         }
@@ -1288,6 +1290,8 @@ final class Switchboard {
             "lmw": Dictionary(uniqueKeysWithValues: SBLogins.dirs.map { ($0, loginMovesWaiting(from: $0)) }),
             // Codex, Grok and Antigravity accounts: their own list, not logins (SBAgentUsage).
             "ause": SBAgentUsage.shared.cards,
+            // The Deploy button(s): a GitHub workflow each, with its newest runs (SBDeploy).
+            "dep": SBDeploy.shared.cards,
         ]
         let vanished = sess.filter { !$0.isOpen && $0.parked != true && $0.closed_reason == "vanished" }
         if let newest = vanished.compactMap(\.closed_at).max() {
@@ -1603,6 +1607,7 @@ final class Switchboard {
         case "unpin": return unpin(k)
         case "pin_off": return pinOff(k)
         case "pin_order": return pinOrder(msg["keys"] as? [String] ?? [])
+        case "deploy": return await SBDeploy.shared.deploy(msg["id"] as? String ?? "")
         case "pin_command":
             let r = pinCommand(msg["cmd"] as? String ?? "", cwd: msg["cwd"] as? String, name: msg["name"] as? String)
             return (r.ok, r.message)

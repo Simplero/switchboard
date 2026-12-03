@@ -12,8 +12,9 @@ enum SBScreen {
     static let spinner = re(#"^\s*\S\s+[A-Z][\w'-]+…\s*\("#)
     static let codexWorking = re(#"^\s*\S?\s*Working \(\d|Waiting for \d+ background agent"#, .caseInsensitive)
     /// Antigravity CLI (agy) while it works: "esc to cancel" under the prompt box, and a
-    /// braille spinner in front of what it thinks.
-    static let agyWorking = re(#"^\s*esc to cancel\s*$"#)
+    /// braille spinner in front of what it thinks. Newer versions put the mode and model on the
+    /// same line ("esc to cancel   auto · Gemini 4 Neon · high").
+    static let agyWorking = re(#"^\s*esc to cancel(\s{2,}\S.*)?\s*$"#)
     static let brailleSpinner = re(#"^\s*[\x{2801}-\x{28FF}]\s+\S"#)
     static let permission = re(#"Do you want to (proceed|make this edit|create|run)|❯ 1\. Yes|Allow command\?|approve this|Do you trust the contents of this project\?"#)
     static let noise = re(#"^[\s─━╭╰│▔▁]*$|⏵⏵|bypass permissions|shift\+tab|esc to interrupt|esc to cancel|\? for shortcuts|ctrl\+b to run|Tip:|/focus to show|disable recaps"#)

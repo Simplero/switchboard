@@ -453,6 +453,16 @@ enum SBBackground {
 
     // MARK: Summaries (Haiku)
 
+    /// The summary each session waits for now (session key → summary key), so a queued
+    /// request for an older screen of the session is skipped.
+    final class SummaryWants: @unchecked Sendable {
+        static let shared = SummaryWants()
+        private let lock = NSLock()
+        private var bySession: [String: String] = [:]
+        func set(_ session: String, _ key: String) { lock.lock(); bySession[session] = key; lock.unlock() }
+        func wanted(_ key: String) -> Bool { lock.lock(); defer { lock.unlock() }; return bySession.values.contains(key) }
+    }
+
     static let summaryQueue: OperationQueue = {
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 4

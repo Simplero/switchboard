@@ -883,7 +883,7 @@ final class Switchboard {
                 } else {
                     // A new agent message: show "Reading" until Haiku answers, never the old text.
                     if e.summary_key != skey { e.summary = nil }
-                    requestSummary(skey, tail)
+                    requestSummary(skey, tail, session: key)
                 }
             }
             if st == "working" { e.summary = nil }
@@ -1021,10 +1021,18 @@ final class Switchboard {
         return screen
     }
 
-    private func requestSummary(_ key: String, _ tail: String) {
+    private func requestSummary(_ key: String, _ tail: String, session: String) {
+        SBBackground.SummaryWants.shared.set(session, key)
         guard summariesOn, !pendingSummaries.contains(key), now - (failedSummaries[key] ?? 0) > 60 else { return }
         pendingSummaries.insert(key)
         SBBackground.summaryQueue.addOperation {
+            // The screen changed while this waited in the queue: its summary is not wanted any
+            // more. Without this, a screen that changes at every scan fills the queue, and the
+            // other sessions wait for hours.
+            guard SBBackground.SummaryWants.shared.wanted(key) else {
+                Task { @MainActor in Switchboard.shared.pendingSummaries.remove(key) }
+                return
+            }
             let s = SBBackground.summarize(tail)
             Task { @MainActor in Switchboard.shared.summaryDone(key, s) }
         }

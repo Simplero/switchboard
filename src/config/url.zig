@@ -113,6 +113,58 @@ pub const regex =
     "|" ++
     bare_relative_path_branch;
 
+/// Switchboard: a pull request or a Linear issue named in plain text. "PR #43655"
+/// and "#43655" (4 or 5 digits: "#123456" is more often a color), and "ENG-22373"
+/// (2 to 6 capital letters, a dash, digits). The macOS app makes the address
+/// from the text: the pull request in the session's GitHub repository, or the
+/// issue in Linear. Names such as UTF-8, SHA-256 and GPT-6 are not issues.
+pub const ref_regex =
+    \\(?<![\w#&/])(?:PRs? ?)?#[1-9]\d{3,4}(?!\w)|(?<![\w\-/#.])(?!(?:UTF|ISO|SHA|RFC|GPT|TLS|SSL|HTTP|IPV|AES|RSA|CVE|WCAG|ECMA|COVID|PCI|SOC|USB|DDR|IEEE|ANSI|ARM|AVX|MP|HD|UHD|LTS)-\d)[A-Z]{2,6}-\d{1,6}(?![\w\-])
+;
+
+test "ref regex" {
+    const testing = std.testing;
+
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(ref_regex, .{}, oni.Encoding.utf8, oni.Syntax.default, null);
+    defer re.deinit();
+
+    const cases = [_]struct { input: []const u8, expect: []const u8 }{
+        .{ .input = "They were added in PR #37113 (ENG-22373) to", .expect = "PR #37113" },
+        .{ .input = "in PR #42723 for", .expect = "PR #42723" },
+        .{ .input = "a customer idea (#4029: labels", .expect = "#4029" },
+        .{ .input = "(ENG-22373) to explain", .expect = "ENG-22373" },
+        .{ .input = "see COACH-12.", .expect = "COACH-12" },
+        .{ .input = "PR#44145 merged", .expect = "PR#44145" },
+    };
+    for (cases) |case| {
+        var reg = try re.search(case.input, .{});
+        defer reg.deinit();
+        const match = case.input[@intCast(reg.starts()[0])..@intCast(reg.ends()[0])];
+        try testing.expectEqualStrings(case.expect, match);
+    }
+
+    const no_match_cases = [_][]const u8{
+        "PR1 and LO2",
+        "color: #333333;",
+        "#123",
+        "UTF-8 text",
+        "SHA-256 sum",
+        "GPT-6 model",
+        "CVE-2024-1234",
+        "https://example.com/a#4029b",
+        "doc/ENG-12x",
+        "abc#4029",
+    };
+    for (no_match_cases) |input| {
+        var result = re.search(input, .{});
+        if (result) |*reg| {
+            reg.deinit();
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+}
+
 test "url regex" {
     const testing = std.testing;
 

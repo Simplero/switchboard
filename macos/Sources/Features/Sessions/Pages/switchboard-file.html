@@ -1,0 +1,152 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>File</title>
+<link rel="stylesheet" href="switchboard-tools.css">
+<script src="switchboard-highlight.min.js"></script>
+<style>
+/* One file from a terminal link, read-only: the same look as Changes (switchboard-diff.html). */
+:root{
+  --mark:#FFF4C2; --mark-num:#FFE58A; --mark-edge:#B7791F;
+  --k1:#8250DF; --k2:#0A3069; --k3:#6639BA; --k4:#6E7781; --k5:#0550AE; --k6:#7D4E00; --k7:#24292F;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --mark:#3A3214; --mark-num:#5A4A14; --mark-edge:#E5B85C;
+    --k1:#D2A8FF; --k2:#A5D6FF; --k3:#E2C5FF; --k4:#8B949E; --k5:#79C0FF; --k6:#E3B341; --k7:#E6EDF3;
+  }
+}
+html,body{margin:0;height:100%;overflow:hidden}
+body{display:flex;flex-direction:column}
+.top{flex:none;display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--surface);min-width:0}
+.top .nm{font-size:15px;font-weight:750;white-space:nowrap}
+/* A long folder keeps its end (the part that tells folders apart). */
+.top .dir{flex:1;min-width:0;font:500 12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.top .dir bdi{direction:ltr}
+.pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:6px;background:var(--sunk);font-size:12.5px;font-weight:600;color:var(--ink2);white-space:nowrap;flex:none}
+.btn{display:inline-flex;align-items:center;height:26px;padding:0 9px;border:1px solid var(--line2);border-radius:7px;background:var(--surface);font-size:12.5px;font-weight:600;color:var(--ink2);white-space:nowrap;cursor:pointer;flex:none}
+.btn:hover{border-color:var(--accent);color:var(--ink)}
+.warnbar{flex:none;padding:6px 14px;font-size:12.5px;background:var(--needs-soft);color:var(--needs);border-bottom:1px solid var(--line)}
+.code{flex:1;min-height:0;overflow:auto;background:var(--surface);outline:none}
+table{border-collapse:collapse;min-width:100%;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:4}
+td{padding:0;vertical-align:top}
+td.n{width:1%;min-width:44px;padding:0 10px 0 8px;text-align:right;color:var(--faint);user-select:none;white-space:nowrap;border-right:1px solid var(--line)}
+td.t{white-space:pre;padding:0 16px 0 10px}
+/* The lines the link names: a band and a bar at the left (not color alone). */
+tr.on td{background:var(--mark)}
+tr.on td.n{background:var(--mark-num);color:var(--ink);font-weight:700;box-shadow:inset 3px 0 0 var(--mark-edge)}
+.empty{margin:60px auto;max-width:520px;padding:0 20px;text-align:center;color:var(--muted);font-size:14px;line-height:1.5}
+.empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:6px;word-break:break-word}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{display:inline-block;animation:spin 1s linear infinite}
+/* Syntax colors (GitHub's look), as in Changes. */
+.hljs-keyword,.hljs-meta .hljs-keyword,.hljs-template-tag,.hljs-template-variable,.hljs-type,.hljs-variable.language_{color:var(--k1)}
+.hljs-title,.hljs-title.class_,.hljs-title.function_{color:var(--k3)}
+.hljs-attr,.hljs-attribute,.hljs-literal,.hljs-meta,.hljs-number,.hljs-operator,.hljs-variable,.hljs-selector-attr,.hljs-selector-class,.hljs-selector-id{color:var(--k5)}
+.hljs-regexp,.hljs-string,.hljs-meta .hljs-string{color:var(--k2)}
+.hljs-built_in,.hljs-symbol{color:var(--k6)}
+.hljs-comment,.hljs-code,.hljs-formula{color:var(--k4)}
+.hljs-name,.hljs-quote,.hljs-selector-tag,.hljs-selector-pseudo{color:var(--k7)}
+</style></head>
+<body>
+<div class="top" id="top"></div>
+<div id="warn"></div>
+<div class="code" id="code" tabindex="-1"></div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bridge = (type, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({type, ...d}) } catch (e) {} };
+const num = x => Number(x || 0).toLocaleString('en-US');
+
+const LANG = {rb:'ruby', rake:'ruby', gemspec:'ruby', ru:'ruby', erb:'xml', js:'javascript', mjs:'javascript', cjs:'javascript', jsx:'javascript',
+  ts:'typescript', tsx:'typescript', swift:'swift', py:'python', css:'css', scss:'scss', less:'less', json:'json', yml:'yaml', yaml:'yaml',
+  md:'markdown', sh:'bash', bash:'bash', zsh:'bash', sql:'sql', html:'xml', xml:'xml', svg:'xml', go:'go', rs:'rust', java:'java', kt:'kotlin',
+  c:'c', h:'c', cpp:'cpp', m:'objectivec', mm:'objectivec', php:'php', lua:'lua', ini:'ini', toml:'ini', graphql:'graphql', coffee:'javascript', zig:'rust'};
+function langOf(p){
+  const base = String(p || '').split('/').pop();
+  if (/^(Gemfile|Rakefile|Guardfile|Brewfile)$/.test(base)) return 'ruby';
+  if (base === 'Makefile') return 'makefile';
+  const ext = (base.match(/\.([^.]+)$/) || [])[1];
+  const l = ext && LANG[ext.toLowerCase()];
+  return l && window.hljs && hljs.getLanguage(l) ? l : null;
+}
+
+// Highlighted HTML, split into lines: a tag open at the end of a line closes there and opens
+// again on the next one, so each line stands alone in its row.
+function hlLines(text, lang){
+  if (!lang || text.length > 600000) return text.split('\n').map(esc);
+  let html;
+  try { html = hljs.highlight(text, {language: lang, ignoreIllegals: true}).value; } catch { return text.split('\n').map(esc); }
+  const out = []; let open = []; let cur = '';
+  const re = /(<span[^>]*>)|(<\/span>)|(\n)|([^<\n]+)/g; let m;
+  while ((m = re.exec(html))){
+    if (m[1]){ open.push(m[1]); cur += m[1]; }
+    else if (m[2]){ open.pop(); cur += m[2]; }
+    else if (m[3]){ out.push(cur + '</span>'.repeat(open.length)); cur = open.join(''); }
+    else cur += m[4];
+  }
+  out.push(cur + '</span>'.repeat(open.length));
+  return out;
+}
+
+// Where the file is, short: in the session's folder → from there; else the home folder → ~.
+function shortPath(f){
+  const p = String(f.path || '');
+  let folder = String(f.folder || '').replace(/\/+$/, '');
+  if (folder.startsWith('~')) folder = (f.machine ? (p.match(/^\/(home|Users)\/[^/]+/) || [''])[0] : (f.home || '')) + folder.slice(1);
+  if (folder && p.startsWith(folder + '/')) return p.slice(folder.length + 1);
+  if (!p.startsWith('/')) return p;
+  if (f.machine) return p.replace(/^\/(home|Users)\/[^/]+/, '~');
+  return f.home && p.startsWith(f.home + '/') ? '~' + p.slice(f.home.length) : p;
+}
+
+let F = null;
+window.SB = {
+  setData(){},
+  setFile(f){ F = f; render(); }
+};
+
+function render(){
+  const top = $('#top'), code = $('#code'), warn = $('#warn');
+  if (!F){ top.innerHTML = ''; code.innerHTML = ''; warn.innerHTML = ''; return; }
+  const sp = shortPath(F);
+  const name = sp.split('/').pop() || sp;
+  const dir = sp.slice(0, sp.length - name.length);
+  const lines = F.start ? (F.end && F.end !== F.start ? `Lines ${num(F.start)}–${num(F.end)}` : `Line ${num(F.start)}`) : '';
+  top.innerHTML = `<span class="nm" title="${esc(F.path)}">${esc(name)}</span><span class="dir" title="${esc(F.path)}"><bdi>${esc(dir)}</bdi></span>`
+    + (F.machine ? `<span class="pill" title="The file is on ${esc(F.machine)}, where the session runs">on ${esc(F.machine)}</span>` : '')
+    + (lines && F.text != null ? `<button class="btn" data-act="line" title="Go to the line again">${lines}</button>` : (lines ? `<span class="pill">${lines}</span>` : ''));
+  warn.innerHTML = F.cut ? `<div class="warnbar">The file is very large: you see its first 3 MB.</div>` : '';
+  if (F.loading){ code.innerHTML = `<div class="empty"><span class="spin">◌</span> Reading ${esc(sp)}${F.machine ? ' on ' + esc(F.machine) : ''}…</div>`; return; }
+  if (F.error){ code.innerHTML = `<div class="empty"><b>${esc(name)}</b>${esc(F.error)}</div>`; return; }
+  const text = String(F.text || '');
+  const rows = hlLines(text.endsWith('\n') ? text.slice(0, -1) : text, langOf(F.path));
+  const a = F.start || 0, b = F.end || a;
+  let html = '<table>';
+  for (let i = 0; i < rows.length; i++){
+    const n = i + 1;
+    html += `<tr id="L${n}"${n >= a && n <= b && a ? ' class="on"' : ''}><td class="n">${n}</td><td class="t">${rows[i] || ' '}</td></tr>`;
+  }
+  code.innerHTML = html + '</table>';
+  if (a > rows.length) warn.innerHTML += `<div class="warnbar">The file has ${num(rows.length)} lines, so there is no line ${num(a)}.</div>`;
+  goLine();
+}
+
+// The first line the link names, a third of the way down the view.
+function goLine(){
+  const code = $('#code');
+  const row = F && F.start ? document.getElementById('L' + F.start) : null;
+  if (!row){ code.scrollTop = 0; return; }
+  code.scrollTop = Math.max(0, row.offsetTop - code.clientHeight / 3);
+  code.scrollLeft = 0;
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  if (b.dataset.act === 'line') goLine();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey){ e.preventDefault(); bridge('close'); }
+});
+bridge('ready');
+</script>
+</body></html>

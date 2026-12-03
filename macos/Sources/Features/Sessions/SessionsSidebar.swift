@@ -655,8 +655,8 @@ struct SessionsSidebarContainer<Content: View>: View {
                 WebBanner()
                 content
             }
-            // In this session (⌘I) or Changes: on the right, over the Doc while open.
-            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .session || kind == .diff {
+            // In this session (⌘I), Changes or File: on the right, over the Doc while open.
+            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .session || kind == .diff || kind == .file {
                 ResizeHandle { dx in
                     if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
                     paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))

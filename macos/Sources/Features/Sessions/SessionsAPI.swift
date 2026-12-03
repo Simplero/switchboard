@@ -993,6 +993,31 @@ final class SessionsAPI {
             }
             return (200, ["opened": SessionsLinkOpener.lastOpened, "selection": selection as Any? ?? NSNull(),
                           "pointer": "\(view.pointerStyle)", "cell": [cw, ch], "grid": [Int(size.columns), Int(size.rows)]])
+        case ("POST", "/sb/filelink"):
+            // For checks: a terminal link as a session clicked it ({"link", "osc8", "machine", "folder"});
+            // "machine" and "folder" stand for the session's. True when Switchboard opened it itself.
+            SessionsLinkOpener.lastOpened = []
+            guard let link = req.json["link"] as? String else { return (400, ["error": "no link"]) }
+            let osc8 = req.json["osc8"] as? Bool == true
+            var opened = false
+            if let folder = req.json["folder"] as? String {
+                let place = SBTermLinks.Place(machine: (req.json["machine"] as? String).map { SBMachines.named($0) ?? SBMachines.Machine(name: $0) }, folders: [folder], key: nil)
+                if let ref = SBTermLinks.fileRef(link, osc8: osc8) { SessionsDocPanes.shared.openFile(ref, place); opened = true }
+            } else {
+                opened = SBTermLinks.open(link, osc8: osc8, surface: surface(req.json["id"] as? String))
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            return (200, ["handled": opened, "opened": SessionsLinkOpener.lastOpened, "tool": SessionsDocPanes.shared.tool ?? ""])
+        case ("GET", "/sb/filepage"):
+            // For checks: what the File page shows (loading, path, start, end, text, error), and the
+            // links a test copy noted since the last click (a PR link opens after git answers).
+            // ?appearance=dark|light: the page's own look, for pictures of both (""/none: its window's).
+            if let a = req.query["appearance"] {
+                SessionsDocPanes.shared.toolPage(.file).webView.appearance = a == "dark" ? NSAppearance(named: .darkAqua) : a == "light" ? NSAppearance(named: .aqua) : nil
+            }
+            var f = SessionsDocPanes.shared.toolPage(.file).file ?? [:]
+            if let t = f["text"] as? String { f["text"] = String(t.prefix(400)); f["chars"] = t.count }
+            return (200, ["file": f, "tool": SessionsDocPanes.shared.tool ?? "", "opened": SessionsLinkOpener.lastOpened])
         case ("POST", "/sb/askcheck"):
             // For checks: which login Switchboard's own Claude calls use. {"usage": {login: {"h5": {"p": 40}, "wk": {"p": 100}}}}
             if let u = req.json["usage"] as? [String: Any] { SBBackground.setOwnUsage(u) }

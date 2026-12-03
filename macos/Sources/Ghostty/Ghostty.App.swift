@@ -733,6 +733,12 @@ extension Ghostty {
                 checkForUpdates(app)
 
             case GHOSTTY_ACTION_OPEN_URL:
+                // Switchboard: a file, pull request or Linear issue in a session's terminal.
+                let link = Ghostty.Action.OpenURL(c: action.action.open_url)
+                if link.kind == .osc8 || link.kind == .unknown, Thread.isMainThread {
+                    let view: SurfaceView? = target.tag == GHOSTTY_TARGET_SURFACE ? target.target.surface.flatMap { self.surfaceView(from: $0) } : nil
+                    if MainActor.assumeIsolated({ SBTermLinks.open(link.url, osc8: link.kind == .osc8, surface: view) }) { return true }
+                }
                 return openURL(action.action.open_url)
 
             case GHOSTTY_ACTION_UNDO:

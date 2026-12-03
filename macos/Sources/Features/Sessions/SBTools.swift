@@ -12,12 +12,13 @@ import WebKit
 ///
 /// - Changes (a click on the files chip in the panel): what the session changed, file by file,
 ///   as on GitHub: a file tree, the diff of each file, search.
+/// - File (a click on a file link in a terminal, SBTermLinks): one file, read-only, at its line.
 ///
 /// Each is one page (Pages/switchboard-board.html, switchboard-session.html) that moves into
 /// the window in front, like the sidebar. The same key again closes it.
 @MainActor
 final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    enum Kind: String { case board, session, diff }
+    enum Kind: String { case board, session, diff, file }
     let kind: Kind
     let webView: WKWebView
     private var loaded = false
@@ -36,7 +37,28 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
-    var title: String { kind == .board ? "Board" : kind == .diff ? "Changes" : "In this session" }
+    var title: String { kind == .board ? "Board" : kind == .diff ? "Changes" : kind == .file ? "File" : "In this session" }
+
+    /// The key that closes the page, for its header.
+    var closeKey: String { kind == .board ? "⌘⇧B" : kind == .diff || kind == .file ? "esc" : "⌘I" }
+
+    /// File: the file it shows (sent to the page when it is ready). A newer link wins over an
+    /// older one that is still being read.
+    private(set) var file: [String: Any]?
+    private var fileGen = 0
+
+    func nextFile() -> Int { fileGen += 1; return fileGen }
+
+    func setFile(_ f: [String: Any], gen: Int) {
+        guard gen == fileGen else { return }
+        file = f
+        sendFile()
+    }
+
+    private func sendFile() {
+        guard loaded, let f = file, let d = try? JSONSerialization.data(withJSONObject: f) else { return }
+        webView.evaluateJavaScript("window.SB && SB.setFile(\(String(decoding: d, as: UTF8.self)))")
+    }
 
     /// Changes: the session it shows, and its changes once read (sent to the page when it is ready).
     var changesKey: String?
@@ -80,6 +102,7 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             loaded = true
             push()
             if kind == .diff { if let changes { sendChanges(changes) } else { loadChanges() } }
+            if kind == .file { sendFile() }
         case "refresh":
             if kind == .diff { loadChanges() }
         case "editor":
@@ -396,7 +419,7 @@ struct ToolPaneView: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text(page.title).font(.system(size: 13, weight: .semibold))
-                Text(page.kind == .board ? "⌘⇧B" : page.kind == .diff ? "esc" : "⌘I").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Text(page.closeKey).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 Button(action: close) {
                     HStack(spacing: 5) {
@@ -406,7 +429,7 @@ struct ToolPaneView: View {
                     .padding(.horizontal, 9).frame(minHeight: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close (\(page.kind == .board ? "⌘⇧B" : page.kind == .diff ? "esc" : "⌘I"))")
+                .help("Close (\(page.closeKey))")
             }
             .padding(.horizontal, 12)
             .frame(height: 44)

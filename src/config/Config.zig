@@ -4098,6 +4098,15 @@ pub fn default(alloc_gpa: Allocator) Allocator.Error!Config {
         .highlight = .{ .hover_mods = inputpkg.ctrlOrSuper(.{}) },
     });
 
+    // Switchboard: "PR #43655" and "ENG-22373" open as links too. The macOS app
+    // makes their addresses (url.ref_regex). After the URL link, so a URL that
+    // holds one stays one link.
+    try result.link.links.append(alloc, .{
+        .regex = url.ref_regex,
+        .action = .{ .open = {} },
+        .highlight = .{ .hover_mods = inputpkg.ctrlOrSuper(.{}) },
+    });
+
     return result;
 }
 

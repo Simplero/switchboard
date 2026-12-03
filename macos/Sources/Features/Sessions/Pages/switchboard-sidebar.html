@@ -43,11 +43,14 @@ button{font:inherit;color:inherit;cursor:default}
 .newbtn[aria-pressed=true]{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
 .newbtn.big{padding:6px 12px;font-size:13px;border-radius:8px}
 .newbtn.big .plus{font-size:15px;line-height:1}
-/* The Deploy button (SBDeploy), in a row of its own under New session. Each state has its own
+/* The Deploy button (SBDeploy), right after New session on its line. Each state has its own
    icon and word, never color alone: ⬆ Deploy · 36 new, ◌ Deploying · 2:41, ◷ Queued · 0:20,
-   ✓ Deployed 1:14 PM, ✗ Deploy failed · log. */
-#deprow{gap:6px}
-.depbtn{max-width:100%;min-width:0}
+   ✓ Deployed 1:14 PM, ✗ Deploy failed · log. The two never wrap apart: a narrow sidebar cuts
+   the Deploy words with "…". The login cards wrap to the next line first. */
+#newdep{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:100%}
+#newdep > .newbtn.big{flex:none}
+#deprow{display:flex;align-items:center;gap:6px;min-width:0}
+.depbtn{max-width:100%;min-width:0;flex:0 1 auto;padding:6px 10px;font-size:13px;border-radius:8px}
 .depbtn .w{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .depbtn .tm{font-variant-numeric:tabular-nums}
 .depbtn .n{color:var(--muted)}
@@ -57,8 +60,8 @@ button{font:inherit;color:inherit;cursor:default}
 .depbtn .lg{text-decoration:underline;text-underline-offset:2px}
 .depbtn:disabled{opacity:.8}
 .depbtn:disabled:hover{background:var(--sunk)}
-#depform .dflist{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--ink2);min-width:0}
-#depform .dflist div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#depform .dflist{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--ink2);min-width:0;max-height:min(340px,calc(100vh - 220px));overflow-y:auto;overscroll-behavior:contain}
+#depform .dflist div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
 #depform .dflist .num{color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
 #depform .dflist .more{color:var(--muted2)}
 #depform .ft .newbtn{padding:5px 12px;font-size:12.5px}
@@ -369,7 +372,6 @@ svg{flex-shrink:0}
 <div id="app">
   <div id="top">
     <div id="newbtns" class="row"></div>
-    <div id="deprow" class="row" hidden></div>
     <div class="navrow">
     <span class="navbtns">
       <button id="navBack" disabled title="Back to the session before (⌘[)" aria-label="Back"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -1386,17 +1388,20 @@ function openDep(id){
   depOpen = id;
   const to = b.to ? ' to ' + b.to : '';
   $('#dfhead').textContent = b.n != null ? `${b.l} ${plural(b.n, 'commit')}${to}?` : b.to ? `${b.l}${to}?` : `Run “${b.l}”?`;
-  const c = (b.c || []).slice(0, 2);
+  // Every commit, newest first; a long list scrolls. GitHub lists at most the newest 250.
+  const c = b.c || [];
   $('#dflist').innerHTML = c.map(([n, t]) => `<div>${n ? `<span class="num">#${n}</span> ` : ''}${esc(t)}</div>`).join('')
-    + (b.n > c.length && c.length ? `<div class="more">… ${b.n - c.length} more</div>` : '');
+    + (b.n > c.length && c.length ? `<div class="more">… ${plural(b.n - c.length, 'older commit')} not listed</div>` : '');
   $('#dflist').hidden = !c.length;
   $('#dfhint').textContent = b.last && b.last.c !== 'success' ? `The last run ${b.last.c === 'cancelled' ? 'was canceled' : 'failed'}.` : '';
   $('#dfgo').textContent = b.l;
-  const r = $('#deprow').getBoundingClientRect();
+  const r = $('#newbtns').getBoundingClientRect();
   $('#depform').style.top = (r.bottom + 6) + 'px';
   $('#scrim').style.top = (r.bottom + 2) + 'px';
   $('#depform').hidden = false; $('#scrim').hidden = false;
-  $('#depform [data-df=cancel]').focus();
+  $('#depform [data-df=cancel]').focus({preventScroll: true});
+  // Newest first, from the top: set once the list shows (a hidden list keeps no scroll position).
+  $('#dflist').scrollTop = 0;
 }
 function closeDep(){
   if (!depOpen) return;
@@ -1415,12 +1420,11 @@ function renderNow(){
   if (!data) return;
   // Not while the mouse button is down: a row rebuilt under the mouse loses the click.
   if (drag || pressing){ renderLater = true; return; }
-  $('#newbtns').innerHTML = `<button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New Claude session (⌘N): pick the folder and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
+  const dep = data.dep || [];
+  $('#newbtns').innerHTML = `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New Claude session (⌘N): pick the folder and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
+    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + `</span>`
     + `<span id="subs"${LOGINS.length > 3 ? ' class="many"' : ''}>${LOGINS.map(subHTML).join('')}</span>`
     + ((data.ause || []).length ? `<span id="asubs">${data.ause.map(agentSubHTML).join('')}</span>` : '');
-  const dep = data.dep || [];
-  $('#deprow').hidden = !dep.length;
-  $('#deprow').innerHTML = dep.map(depHTML).join('');
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
   seg('#colseg', [[1,'1'],[2,'2']], cols, v => { cols = v; store.set('cols', v); render(); });

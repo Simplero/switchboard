@@ -204,8 +204,9 @@ final class SBDeploy {
             if r.code == 0, let runs = parseRuns(r.out) { l.runs = runs } else { l.error = message(r, "GitHub did not list the runs of \(b.workflow).") }
         } else { l.error = "gh did not answer." }
         if compare, let tag = b.tag {
-            // Only the count and the newest commits' first lines: the full answer lists every file.
-            let jq = "{ahead_by, msgs: [.commits[-3:][] | .commit.message | split(\"\\n\")[0]]}"
+            // Only the count and each commit's first line: the full answer lists every file. GitHub
+            // lists at most the newest 250 commits; the question says how many older ones it left out.
+            let jq = "{ahead_by, msgs: [.commits[] | .commit.message | split(\"\\n\")[0]]}"
             if let r = run(gh, ["api", "repos/\(b.repo)/compare/\(tag)...\(b.ref)", "--jq", jq], timeout: 20) {
                 if r.code == 0, let (n, msgs) = parseCompare(r.out) { l.count = n; l.commits = msgs.reversed().map(commitLine) }
                 else if l.error == nil { l.error = message(r, "GitHub did not compare \(tag) with \(b.ref).") }
@@ -235,7 +236,7 @@ final class SBDeploy {
               let n = (j["ahead_by"] as? NSNumber)?.intValue else { return nil }
         if let msgs = j["msgs"] as? [String] { return (n, msgs) }
         let commits = (j["commits"] as? [[String: Any]]) ?? []
-        let msgs = commits.suffix(3).compactMap { (($0["commit"] as? [String: Any])?["message"] as? String)?.split(separator: "\n").first.map(String.init) }
+        let msgs = commits.compactMap { (($0["commit"] as? [String: Any])?["message"] as? String)?.split(separator: "\n").first.map(String.init) }
         return (n, msgs)
     }
 

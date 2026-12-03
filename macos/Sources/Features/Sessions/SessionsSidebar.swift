@@ -220,6 +220,15 @@ final class SessionsStore: ObservableObject {
                 if !event.isARepeat { SessionsDocPanes.shared.toggle(.board) }
                 return nil
             }
+            // ⌃⌘S: show or hide the sessions sidebar (as Finder's sidebar). S by the character
+            // the layout types, not the key code.
+            if mods == [.command, .control], event.charactersIgnoringModifiers?.lowercased() == "s" {
+                if !event.isARepeat {
+                    let d = UserDefaults.standard, key = "sessions.sidebar.visible"
+                    d.set(!(d.object(forKey: key) as? Bool ?? true), forKey: key)
+                }
+                return nil
+            }
             // ⌥⌘N: a new session with a plain shell (no agent).
             if mods == [.command, .option], event.charactersIgnoringModifiers?.lowercased() == "n" {
                 if !event.isARepeat { self.newShellSession() }
@@ -633,7 +642,7 @@ struct SessionsSidebarContainer<Content: View>: View {
                             .padding(8)
                     }
                     .buttonStyle(.plain)
-                    .help("Hide the sessions sidebar")
+                    .help("Hide the sessions sidebar (⌃⌘S)")
                     .opacity(form.open ? 0 : 1)
                 }
                     .frame(width: width)
@@ -649,7 +658,7 @@ struct SessionsSidebarContainer<Content: View>: View {
                         .frame(width: 22).frame(maxHeight: .infinity, alignment: .top).padding(.top, 10)
                 }
                 .buttonStyle(.plain)
-                .help("Show the sessions sidebar")
+                .help("Show the sessions sidebar (⌃⌘S)")
             }
             VStack(spacing: 0) {
                 WebBanner()

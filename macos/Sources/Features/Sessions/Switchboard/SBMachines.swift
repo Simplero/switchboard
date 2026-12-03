@@ -325,6 +325,9 @@ if [ "$top" = "$main" ] && [ "$br" = "${def#origin/}" ]; then
   echo "ERR=It works in the shared checkout $top on $br, where its changes are mixed with other sessions' changes. Put its work in a slot first (simplero-slot)."; exit 0
 fi
 mkdir -p "$2"
+# Forget branches that are gone from origin (a merged PR's branch): their commits are not on
+# origin any more, so they go in the bundle, and the bundle does not lean on them.
+git fetch -q --prune origin 2>/dev/null
 n=$(git rev-list --count HEAD --not --remotes 2>/dev/null || echo 0)
 b=0
 if [ "$n" -gt 0 ]; then git bundle create "$2/commits.bundle" "refs/heads/$br" --not --remotes >/dev/null 2>&1 && b=1 || { echo "ERR=Could not pack its $n commits."; exit 0; }; fi

@@ -441,6 +441,13 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             }
         case "restartUpdate":
             SessionsVersion.shared.restart()
+        case "colsWidth":
+            // Columns 2 → 1 halves the sidebar; 1 → 2 doubles it (Calvin, 2026-12-02). The same
+            // limits as dragging its edge. SessionsSidebar reads this setting (@AppStorage).
+            guard let f = body["factor"] as? Double, f > 0 else { return }
+            let d = UserDefaults.standard, key = "sessions.sidebar.width"
+            let w = d.object(forKey: key) as? Double ?? 460
+            d.set(min(1000, max(300, (w * f).rounded())), forKey: key)
         case "selectTab":
             guard let id = body["id"] as? Int, let w = NSApp.window(withWindowNumber: id) else { return }
             SessionSwitchLog.because("a tab in the panel")

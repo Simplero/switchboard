@@ -203,17 +203,6 @@ html.wideform #newform textarea{min-height:132px}
 .pin small .w{font-weight:650}
 .pin kbd{margin-left:auto;flex:none;font:600 10.5px ui-monospace,SFMono-Regular,monospace;color:var(--muted2);border:1px solid var(--line2);border-radius:4px;padding:1px 4px}
 .pin.off b{color:var(--muted)}
-/* Turn off: a running pin stops (frees its memory) and stays pinned; a click starts it again. */
-.pin .poff{display:none;flex:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:5px;color:var(--muted);margin-left:auto}
-.pin .poff + kbd{margin-left:4px}
-.pin:hover .poff{display:inline-flex}
-.pin .poff:hover{background:var(--line2);color:var(--ink)}
-.pin.sel .poff{color:#E3E8FF}
-.pin.sel .poff:hover{background:rgba(255,255,255,.18);color:#fff}
-/* The first click only asks: the button says "Turn off?" in words. A second click turns it off. */
-.pin .poff.arm{display:inline-flex;width:auto;gap:3px;padding:0 6px;font-size:11px;font-weight:650;white-space:nowrap;background:var(--needs-soft);color:var(--needs);box-shadow:inset 0 0 0 1px var(--needs)}
-.pin .poff.arm:hover{background:var(--needs-soft);color:var(--needs)}
-.pin.sel .poff.arm,.pin.sel .poff.arm:hover{background:#fff;color:var(--sel);box-shadow:none}
 .pin.sel{background:var(--sel);border-color:var(--sel);color:var(--sel-ink)}
 .pin.sel small,.pin.sel kbd{color:#E3E8FF}
 .pin.sel kbd{border-color:rgba(255,255,255,.45)}
@@ -1134,26 +1123,8 @@ function pinTile(s, i){
   const small = (word ? `<span class="w" style="color:${front ? 'inherit' : `var(${color === '--faint' ? '--muted' : color})`}">${word}</span>` : '') + (word && rest ? ' · ' : '') + esc(rest);
   return `<button class="pin${front ? ' sel' : ''}${s.o ? '' : ' off'}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}" title="${esc(title)}">
     <span class="pi" style="color:${front ? 'inherit' : `var(${color})`}">${ic(icon, 14, 2.2, st === 'working' && s.o ? 'spin' : '')}</span>
-    <span class="pt"><b>${esc(s.n)}</b><small>${small || '&nbsp;'}</small></span>${s.o ? (offArm === s.k
-      ? `<span class="poff arm" data-pinoff="${esc(s.k)}" role="button" aria-label="Click again to turn off ${esc(s.n)}" title="Click again to turn it off. Move away or press Esc to keep it running.">${ic('power', 12, 2.2)}Turn off?</span>`
-      : `<span class="poff" data-pinoff="${esc(s.k)}" role="button" aria-label="Turn off ${esc(s.n)}" title="Turn off: it stops and frees its memory. The pin stays; click the pin to start it again. A dialog asks first.">${ic('power', 13, 2.2)}</span>`) : ''}${key && offArm !== s.k ? `<kbd>${key}</kbd>` : ''}</button>`;
+    <span class="pt"><b>${esc(s.n)}</b><small>${small || '&nbsp;'}</small></span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
 }
-// Turn off asks first: the first click arms the button ("Turn off?"), the second click turns it off.
-// Leaving the pin, Esc or 4 seconds puts it back.
-let offArm = null, offArmTimer = 0;
-function setOffArm(k){
-  clearTimeout(offArmTimer);
-  if (offArm === k) return;
-  offArm = k;
-  if (k) offArmTimer = setTimeout(() => setOffArm(null), 4000);
-  renderPins();
-}
-document.addEventListener('mouseout', e => {
-  if (!offArm) return;
-  const pin = e.target.closest && e.target.closest('#pins .pin[data-k]');
-  if (pin && pin.isConnected && pin.dataset.k === offArm && !pin.contains(e.relatedTarget)) setOffArm(null);
-});
-document.addEventListener('keydown', e => { if (offArm && e.key === 'Escape') setOffArm(null); });
 // Sessions that wait for your OK to run something (the agent's permission dialog).
 const asksOK = s => s.o && !s.el && s.st === 'permission';
 function renderApprove(){
@@ -1222,7 +1193,6 @@ function endPinDrag(){
   }
 }
 document.addEventListener('mousedown', e => {
-  if (e.target.closest('[data-pinoff]')) return;
   const t = e.button === 0 && e.target.closest('#pins .pin[data-k]');
   if (!t) return;
   pinDrag = {el: t, x0: e.clientX, y0: e.clientY, on: false, before: [...document.querySelectorAll('#pins .pin[data-k]')].map(x => x.dataset.k).join(',')};
@@ -1395,8 +1365,14 @@ function openDep(id){
   $('#dflist').hidden = !c.length;
   $('#dfhint').textContent = b.last && b.last.c !== 'success' ? `The last run ${b.last.c === 'cancelled' ? 'was canceled' : 'failed'}.` : '';
   $('#dfgo').textContent = b.l;
-  const r = $('#newbtns').getBoundingClientRect();
+  // Right under the Deploy button, from its left edge (as a menu opens from its button).
+  const btn = $(`[data-dep="${CSS.escape(id)}"]`) || $('#deprow');
+  const r = btn.getBoundingClientRect();
+  const w = Math.min(520, innerWidth - 20);
   $('#depform').style.top = (r.bottom + 6) + 'px';
+  $('#depform').style.left = Math.max(10, Math.min(r.left, innerWidth - 10 - w)) + 'px';
+  $('#depform').style.width = w + 'px';
+  $('#depform').style.right = 'auto';
   $('#scrim').style.top = (r.bottom + 2) + 'px';
   $('#depform').hidden = false; $('#scrim').hidden = false;
   $('#depform [data-df=cancel]').focus({preventScroll: true});
@@ -1427,7 +1403,7 @@ function renderNow(){
     + ((data.ause || []).length ? `<span id="asubs">${data.ause.map(agentSubHTML).join('')}</span>` : '');
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
-  seg('#colseg', [[1,'1'],[2,'2']], cols, v => { cols = v; store.set('cols', v); render(); });
+  seg('#colseg', [[1,'1'],[2,'2']], cols, v => { if (v !== cols) bridge('colsWidth', {factor: v / cols}); cols = v; store.set('cols', v); render(); });
   renderPins();
 
   const host = $('#cols');
@@ -1705,13 +1681,6 @@ window.addEventListener('blur', () => { if (pinDrag) endPinDrag(); if (drag) end
 // ---------- events ----------
 document.addEventListener('click', e => {
   const t = e.target;
-  const off = t.closest('[data-pinoff]');
-  if (off){
-    e.stopPropagation();
-    const k = off.dataset.pinoff;
-    setOffArm(null); op({op:'pin_off', k});  // Switchboard asks in a dialog first.
-    return;
-  }
   const ack = t.closest('[data-ack]'); if (ack){ e.stopPropagation(); op({op:'ack', k: ack.dataset.ack}); return; }
   const send = t.closest('[data-send]'); if (send){ op({op:'send', k: send.dataset.k, text: send.dataset.send}); return; }
   if (t.closest('#navBack')){ bridge('histBack'); return; }

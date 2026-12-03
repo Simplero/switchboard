@@ -1467,7 +1467,10 @@ link: RepeatableLink = .{},
 
 /// Enable URL matching. URLs are matched on hover with control (Linux) or
 /// command (macOS) pressed and open using the default system application for
-/// the linked URL.
+/// the linked URL. Switchboard: they also match with no modifier, so a plain
+/// click opens a URL (a drag still selects text). This also holds in a
+/// program that takes the mouse: a plain click on a link opens it, and a drag
+/// from it goes to the program.
 ///
 /// The URL matcher is always lowest priority of any configured links (see
 /// `link`). If you want to customize URL matching, use `link` and disable this.

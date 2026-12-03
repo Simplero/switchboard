@@ -1532,7 +1532,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     const vp = state.mouse.point orelse break :osc8 .empty;
 
                     // If the right mods aren't pressed, then we can't match.
-                    if (!state.mouse.mods.equal(inputpkg.ctrlOrSuper(.{})))
+                    // Switchboard: no modifier also matches (a plain click opens).
+                    if (!inputpkg.Link.hoverModsMatch(inputpkg.ctrlOrSuper(.{}), state.mouse.mods))
                         break :osc8 .empty;
 
                     break :osc8 self.terminal_state.linkCells(

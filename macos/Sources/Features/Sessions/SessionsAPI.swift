@@ -962,18 +962,37 @@ final class SessionsAPI {
                 RunLoop.current.run(until: Date().addingTimeInterval(1.0))
                 return (200, ["link": opened, "opened": SessionsLinkOpener.lastOpened])
             }
-            for type in [NSEvent.EventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-                guard let ev = NSEvent.mouseEvent(with: type, location: p, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+            // "drag": n drags n cells to the right before the release; "double": a double-click;
+            // "hover": only move the mouse there (the answer's "pointer" is the mouse pointer then).
+            let drag = Double(req.json["drag"] as? Int ?? 0)
+            let end = view.convert(NSPoint(x: local.x + drag * cw, y: local.y), to: nil)
+            var steps: [(NSEvent.EventType, NSPoint, Int)] = [(.mouseMoved, p, 1)]
+            if req.json["hover"] as? Bool != true {
+                steps.append((.leftMouseDown, p, 1))
+                if drag != 0 { steps.append((.leftMouseDragged, end, 1)) }
+                steps.append((.leftMouseUp, end, 1))
+                if req.json["double"] as? Bool == true { steps += [(.leftMouseDown, p, 2), (.leftMouseUp, p, 2)] }
+            }
+            for (type, at, clicks) in steps {
+                guard let ev = NSEvent.mouseEvent(with: type, location: at, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) else { continue }
                 switch type {
                 case .mouseMoved: view.mouseMoved(with: ev)
+                case .leftMouseDragged: view.mouseDragged(with: ev)
                 case .leftMouseDown: view.mouseDown(with: ev)
                 default: view.mouseUp(with: ev)
                 }
-                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            return (200, ["opened": SessionsLinkOpener.lastOpened, "cell": [cw, ch], "grid": [Int(size.columns), Int(size.rows)]])
+            let selection = view.surface.flatMap { s -> String? in
+                var text = ghostty_text_s()
+                guard ghostty_surface_read_selection(s, &text) else { return nil }
+                defer { ghostty_surface_free_text(s, &text) }
+                return String(cString: text.text)
+            }
+            return (200, ["opened": SessionsLinkOpener.lastOpened, "selection": selection as Any? ?? NSNull(),
+                          "pointer": "\(view.pointerStyle)", "cell": [cw, ch], "grid": [Int(size.columns), Int(size.rows)]])
         case ("POST", "/sb/askcheck"):
             // For checks: which login Switchboard's own Claude calls use. {"usage": {login: {"h5": {"p": 40}, "wk": {"p": 100}}}}
             if let u = req.json["usage"] as? [String: Any] { SBBackground.setOwnUsage(u) }

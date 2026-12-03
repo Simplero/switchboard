@@ -32,7 +32,7 @@ pub const Link = struct {
             .always => true,
             .always_mods => |v| mouse_mods.equal(v),
             .hover => mouse_viewport != null,
-            .hover_mods => |v| mouse_viewport != null and mouse_mods.equal(v),
+            .hover_mods => |v| mouse_viewport != null and inputpkg.Link.hoverModsMatch(v, mouse_mods),
         };
     }
 };

@@ -261,6 +261,10 @@ const Mouse = struct {
     /// only process link hover events when the mouse actually moves cells.
     link_point: ?terminal.point.Coordinate = null,
 
+    /// Switchboard: a plain left press on a link while a program takes the
+    /// mouse (see LinkPress).
+    link_press: LinkPress = .{},
+
     /// Return the left-click pin only if it still belongs to the active screen.
     fn activeLeftClickPin(self: *const Mouse, screens: *const terminal.ScreenSet) ?*terminal.Pin {
         return self.selection_gesture.validatedLeftClickPin(screens);
@@ -3596,6 +3600,13 @@ pub fn scrollCallback(
     // Always show the mouse again if it is hidden
     if (self.mouse.hidden) self.showMouse();
 
+    // Switchboard: a scroll sends a held link press first (see LinkPress).
+    if (self.mouse.link_press.take()) |held| {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        self.sendHeldLinkPress(held);
+    }
+
     const y: ScrollAmount = if (yoff == 0) .{} else y: {
         // We use cell_size to determine if we have accumulated enough to trigger a scroll
         const cell_size: f64 = @floatFromInt(self.size.cell.height);
@@ -3941,6 +3952,32 @@ pub fn mouseButtonCallback(
     // Update our modifiers if they changed
     self.modsChanged(mods);
 
+    // Switchboard: finish a held link press (see LinkPress).
+    if (self.mouse.link_press.held != null) {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        if (button == .left and action == .release) {
+            const pos = try self.rt_surface.getCursorPos();
+            switch (self.mouse.link_press.release(self.posToViewport(pos.x, pos.y))) {
+                .none => {},
+                .open => |held| {
+                    // Opened or not, the program never saw the press, so it
+                    // gets no release either. A repeat click keeps the
+                    // double-click window open for a third one.
+                    if (held.opens) {
+                        _ = self.openHeldLink(held);
+                    } else if (self.mouse.link_press.opened) |*o| {
+                        o.time = std.Io.Timestamp.now(global.io(), .awake);
+                    }
+                    return true;
+                },
+                .send_press => |held| self.sendHeldLinkPress(held),
+            }
+        } else if (self.mouse.link_press.take()) |held| {
+            self.sendHeldLinkPress(held);
+        }
+    }
+
     // This is set to true if the terminal is allowed to capture the shift
     // modifier. Note we can do this more efficiently probably with less
     // locking/unlocking but clicking isn't that frequent enough to be a
@@ -4033,7 +4070,14 @@ pub fn mouseButtonCallback(
         // Handle link clicking. We want to do this before we do mouse
         // reporting or any other mouse handling because a successfully
         // clicked link will swallow the event.
-        if (self.mouse.over_link and !self.mouse.selection_gesture.left_click_dragged) {
+        if (releaseOpensLink(.{
+            .over_link = self.mouse.over_link,
+            .dragged = self.mouse.selection_gesture.left_click_dragged,
+            .click_count = self.mouse.selection_gesture.left_click_count,
+            .mouse_reporting = self.isMouseReporting(),
+            .mods = mods,
+            .shift_capture = shift_capture,
+        })) {
             // We are holding the renderer lock, but this should just be
             // a cached value.
             const pos = release_pos orelse try self.rt_surface.getCursorPos();
@@ -4066,6 +4110,24 @@ pub fn mouseButtonCallback(
             // Switchboard: a Cmd-click on a link opens it (on release); the program does
             // not get the press either.
             if (mods.super and self.mouse.over_link) break :report;
+
+            // Switchboard: hold back a plain left press on a link (see LinkPress).
+            if (button == .left and action == .press) hold: {
+                const pos = try self.rt_surface.getCursorPos();
+                const vp = self.posToViewport(pos.x, pos.y);
+                const repeat = if (self.mouse.link_press.opened) |o|
+                    o.vp.eql(vp) and
+                        o.time.untilNow(global.io(), .awake).toNanoseconds() <= self.config.mouse_interval
+                else
+                    false;
+                const on_link = mods.binding().empty() and
+                    ((self.linkAtPos(pos) catch null) != null);
+                if (!LinkPress.holds(mods, on_link)) break :hold;
+                self.mouse.link_press.hold(pos, vp, self.mouse.mods, repeat);
+                try self.setSelection(null);
+                self.mouse.selection_gesture.reset(self.renderer_state.terminal);
+                return true;
+            }
 
             // In any other mouse button scenario without shift pressed we
             // clear the selection since the underlying application can handle
@@ -4466,8 +4528,9 @@ fn linkAtPos(
     const mouse_mods = self.mouseModsWithCapture(self.mouse.mods);
 
     // If we have the proper modifiers set then we can check for OSC8 links.
+    // Switchboard: no modifier also matches (a plain click opens).
     if (self.config.link_osc8 and
-        mouse_mods.equal(input.ctrlOrSuper(.{})))
+        input.Link.hoverModsMatch(input.ctrlOrSuper(.{}), mouse_mods))
     hyperlink: {
         const rac = mouse_pin.rowAndCell();
         const cell = rac.cell;
@@ -4561,7 +4624,8 @@ fn linkAtPinIn(
         // Skip highlight/mods check when mouse_mods is null (double-click mode)
         if (mouse_mods) |mods| switch (link.highlight) {
             .always, .hover => {},
-            .always_mods, .hover_mods => |v| if (!v.equal(mods)) continue,
+            .always_mods => |v| if (!v.equal(mods)) continue,
+            .hover_mods => |v| if (!input.Link.hoverModsMatch(v, mods)) continue,
         };
 
         var it = strmap.searchIterator(link.regex);
@@ -4691,7 +4755,8 @@ fn hardWrappedLinkAbove(
         for (links) |link| {
             if (mouse_mods) |mods| switch (link.highlight) {
                 .always, .hover => {},
-                .always_mods, .hover_mods => |v| if (!v.equal(mods)) continue,
+                .always_mods => |v| if (!v.equal(mods)) continue,
+                .hover_mods => |v| if (!input.Link.hoverModsMatch(v, mods)) continue,
             };
             var it = strmap.searchIterator(link.regex);
             while (true) {
@@ -4755,6 +4820,142 @@ fn mouseModsWithCapture(self: *Surface, mods: input.Mods) input.Mods {
     var final = mods;
     final.shift = false;
     return final;
+}
+
+/// Switchboard: whether a left-button release opens the link under the mouse.
+/// A plain click opens a link, as ⌘-click does (see input.Link.hoverModsMatch).
+/// Selecting text still works, so a release opens nothing when:
+/// - the press moved off its cell or made a selection (a drag),
+/// - it is the second or third click of a double/triple-click (those select
+///   the link; the first click of the sequence already opened it),
+/// - a program takes the mouse (mouse reporting) and neither ⌘ nor the
+///   shift that escapes mouse capture is held: the click is the program's.
+pub const ReleaseLinkState = struct {
+    over_link: bool,
+    dragged: bool,
+    click_count: u3,
+    mouse_reporting: bool,
+    mods: input.Mods,
+    shift_capture: bool,
+};
+
+pub fn releaseOpensLink(r: ReleaseLinkState) bool {
+    if (!r.over_link or r.dragged) return false;
+    if (r.click_count > 1) return false;
+    if (r.mouse_reporting and
+        !r.mods.super and
+        !(r.mods.shift and !r.shift_capture)) return false;
+    return true;
+}
+
+/// Switchboard: a plain click opens a link also while a program takes the
+/// mouse (Claude Code fullscreen, Codex, Grok). A plain left press on a link
+/// cell is held back: the program gets nothing yet.
+/// - Released on the same cell: the link opens (as ⌘-click), and the program
+///   gets neither the press nor the release, so it cannot open it again.
+/// - Moved off the cell: the held press goes to the program at its own
+///   place, then the motion, so the program's drag and selection work.
+/// - The second (and third) click of a double-click on the link it just
+///   opened is held the same way but opens nothing on release, and the
+///   program does not get it either: Claude Code opens a link on a plain
+///   click itself, so passing it on would open the link twice. A drag from
+///   it still goes to the program.
+/// Presses with modifiers, other buttons, scroll and presses off links go to
+/// the program as before.
+pub const LinkPress = struct {
+    held: ?Held = null,
+
+    /// The cell and time of the link the last held click opened.
+    opened: ?Opened = null,
+
+    pub const Held = struct {
+        pos: apprt.CursorPos,
+        vp: terminal.point.Coordinate,
+        mods: input.Mods,
+        /// False for a repeat click on the link just opened.
+        opens: bool = true,
+    };
+
+    pub const Opened = struct {
+        vp: terminal.point.Coordinate,
+        time: std.Io.Timestamp,
+    };
+
+    pub const Release = union(enum) {
+        /// Nothing is held: the release goes on as usual.
+        none,
+        /// Released on the held cell: open the link (if `opens`), report nothing.
+        open: Held,
+        /// Released elsewhere: report the held press, then the release.
+        send_press: Held,
+    };
+
+    /// Whether a left press is held back: a plain press on a link.
+    pub fn holds(mods: input.Mods, on_link: bool) bool {
+        return mods.binding().empty() and on_link;
+    }
+
+    /// The press to hold. `repeat` is true when it is on the cell of the
+    /// link the last held click opened, within the double-click interval.
+    pub fn hold(
+        self: *LinkPress,
+        pos: apprt.CursorPos,
+        vp: terminal.point.Coordinate,
+        mods: input.Mods,
+        repeat: bool,
+    ) void {
+        self.held = .{ .pos = pos, .vp = vp, .mods = mods, .opens = !repeat };
+    }
+
+    /// The mouse moved to `vp`: the held press to report now, if it left
+    /// the held cell.
+    pub fn motion(self: *LinkPress, vp: terminal.point.Coordinate) ?Held {
+        const held = self.held orelse return null;
+        if (held.vp.eql(vp)) return null;
+        self.held = null;
+        return held;
+    }
+
+    /// The left button went up at `vp`.
+    pub fn release(self: *LinkPress, vp: terminal.point.Coordinate) Release {
+        const held = self.held orelse return .none;
+        self.held = null;
+        return if (held.vp.eql(vp)) .{ .open = held } else .{ .send_press = held };
+    }
+
+    /// Any other button or scroll event: the held press to report first.
+    pub fn take(self: *LinkPress) ?Held {
+        const held = self.held orelse return null;
+        self.held = null;
+        return held;
+    }
+};
+
+/// Switchboard: report a held link press to the program (see LinkPress).
+///
+/// Requires the renderer state mutex is held.
+fn sendHeldLinkPress(self: *Surface, held: LinkPress.Held) void {
+    if (!self.isMouseReporting()) return;
+    self.mouseReport(.left, .press, held.mods, held.pos);
+}
+
+/// Switchboard: open the link of a held press (see LinkPress). The link was
+/// found with no modifier; check it again the same way.
+///
+/// Requires the renderer state mutex is held.
+fn openHeldLink(self: *Surface, held: LinkPress.Held) bool {
+    const saved = self.mouse.mods;
+    self.mouse.mods = .{};
+    defer self.mouse.mods = saved;
+    const opened = self.processLinks(held.pos) catch |err| {
+        log.warn("error processing links err={}", .{err});
+        return false;
+    };
+    if (opened) self.mouse.link_press.opened = .{
+        .vp = held.vp,
+        .time = std.Io.Timestamp.now(global.io(), .awake),
+    };
+    return opened;
 }
 
 /// Switchboard: open the link under the mouse as a ⌘-click would. The macOS app calls
@@ -4997,10 +5198,32 @@ pub fn cursorPosCallback(
         // If we were previously over a link, we always update. We do this so that if the text
         // changed underneath us, even if the mouse didn't move, we update the URL hints and state
         try self.mouseRefreshLinks(pos, pos_vp, over_link);
+    } else if (over_link) {
+        // Switchboard: plain hover shows links, so the mouse can be over one when a
+        // program takes the mouse. Give the pointer back to the program.
+        _ = try self.rt_app.performAction(
+            .{ .surface = self },
+            .mouse_shape,
+            self.io.terminal.mouse_shape,
+        );
+        _ = try self.rt_app.performAction(
+            .{ .surface = self },
+            .mouse_over_link,
+            .{ .url = "" },
+        );
+        try self.queueRender();
     }
 
     // Do a mouse report
     if (self.isMouseReporting()) report: {
+        // Switchboard: while a link press is held, motion on its cell goes
+        // nowhere; leaving the cell sends the press first (see LinkPress).
+        if (self.mouse.link_press.held) |held| {
+            if (held.vp.eql(pos_vp)) return;
+            _ = self.mouse.link_press.motion(pos_vp);
+            self.mouseReport(.left, .press, held.mods, held.pos);
+        }
+
         // Shift overrides mouse "grabbing" in the window, taken from Kitty.
         // This only applies if there is a mouse button pressed so that
         // movement reports are not affected.
@@ -7033,4 +7256,141 @@ test "OSC 8 link that a program cut short at a TLD with a digit" {
     // A label that is not a URL ("click here"): keep the OSC 8 link.
     const label = s.pages.pin(.{ .active = .{ .x = 2, .y = 1 } }).?;
     try testing.expect(try osc8CutShortLink(alloc, &s, &links, label, null, "https://example.com") == null);
+}
+
+test "releaseOpensLink: a plain click opens a link, a drag or selection does not" {
+    const testing = std.testing;
+    const click: ReleaseLinkState = .{
+        .over_link = true,
+        .dragged = false,
+        .click_count = 1,
+        .mouse_reporting = false,
+        .mods = .{},
+        .shift_capture = false,
+    };
+
+    // Plain press and release on a link cell opens it; so does ⌘-click.
+    try testing.expect(releaseOpensLink(click));
+    var cmd = click;
+    cmd.mods = input.ctrlOrSuper(.{});
+    try testing.expect(releaseOpensLink(cmd));
+
+    // Not over a link: nothing opens.
+    var off = click;
+    off.over_link = false;
+    try testing.expect(!releaseOpensLink(off));
+
+    // A drag (or a press that made a selection) opens nothing.
+    var drag = click;
+    drag.dragged = true;
+    try testing.expect(!releaseOpensLink(drag));
+
+    // The second and third click of a double/triple-click select; they do not open.
+    var double = click;
+    double.click_count = 2;
+    try testing.expect(!releaseOpensLink(double));
+    double.click_count = 3;
+    try testing.expect(!releaseOpensLink(double));
+
+    // A program that takes the mouse gets a plain click; ⌘-click still opens.
+    var tui = click;
+    tui.mouse_reporting = true;
+    try testing.expect(!releaseOpensLink(tui));
+    tui.mods = input.ctrlOrSuper(.{});
+    try testing.expect(releaseOpensLink(tui));
+    // Shift that escapes mouse capture acts as in a plain terminal.
+    tui.mods = .{ .shift = true };
+    try testing.expect(releaseOpensLink(tui));
+    tui.shift_capture = true;
+    try testing.expect(!releaseOpensLink(tui));
+}
+
+test "plain hover finds a ctrl/super link and its OSC 8 cut-short URL" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(configpkg.url.regex, .{}, oni.Encoding.utf8, oni.Syntax.default, null);
+    defer re.deinit();
+    // The default URL link: hover with ctrl/super.
+    var links = [_]DerivedConfig.Link{.{ .regex = re, .action = .{ .open = {} }, .highlight = .{ .hover_mods = input.ctrlOrSuper(.{}) } }};
+
+    var s = try terminal.Screen.init(testing.io, alloc, .{ .cols = 60, .rows = 4, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    try s.testWriteString("see https://us.simplero.om01/admin now\n");
+    const pin = s.pages.pin(.{ .active = .{ .x = 24, .y = 0 } }).?;
+
+    // No modifier and ⌘ both find the link; shift or alt do not.
+    try testing.expect(try linkAtPinIn(alloc, &s, &links, pin, .{}) != null);
+    try testing.expect(try linkAtPinIn(alloc, &s, &links, pin, input.ctrlOrSuper(.{})) != null);
+    try testing.expect(try linkAtPinIn(alloc, &s, &links, pin, .{ .shift = true }) == null);
+    try testing.expect(try linkAtPinIn(alloc, &s, &links, pin, .{ .alt = true }) == null);
+
+    // The OSC 8 cut-short fix works with a plain click too.
+    const link = (try osc8CutShortLink(alloc, &s, &links, pin, .{}, "https://us.simplero.om")) orelse return error.NoLink;
+    const str = try linkTextIn(alloc, &s, link.selection, false);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("https://us.simplero.om01/admin", str);
+}
+
+test "LinkPress: a held plain press on a link opens on release, a drag goes to the program" {
+    const testing = std.testing;
+    const pos: apprt.CursorPos = .{ .x = 10, .y = 10 };
+    const cell: terminal.point.Coordinate = .{ .x = 3, .y = 1 };
+    const next: terminal.point.Coordinate = .{ .x = 4, .y = 1 };
+
+    // Which presses are held: plain presses on a link, not the second click
+    // of a double-click on the link just opened, not presses with modifiers,
+    // not presses off links.
+    try testing.expect(LinkPress.holds(.{}, true));
+    try testing.expect(LinkPress.holds(.{ .caps_lock = true }, true));
+    try testing.expect(!LinkPress.holds(.{}, false));
+    try testing.expect(!LinkPress.holds(.{ .shift = true }, true));
+    try testing.expect(!LinkPress.holds(.{ .alt = true }, true));
+    try testing.expect(!LinkPress.holds(.{ .ctrl = true }, true));
+    try testing.expect(!LinkPress.holds(input.ctrlOrSuper(.{}), true));
+
+    // Nothing held: motion and release go on as usual.
+    var lp: LinkPress = .{};
+    try testing.expect(lp.motion(next) == null);
+    try testing.expect(lp.release(cell) == .none);
+
+    // Press and release on the same cell, with motion inside it: open.
+    lp.hold(pos, cell, .{}, false);
+    try testing.expect(lp.motion(cell) == null);
+    switch (lp.release(cell)) {
+        .open => |h| try testing.expect(h.vp.eql(cell) and h.opens),
+        else => return error.TestUnexpectedResult,
+    }
+    try testing.expect(lp.held == null);
+
+    // The second click of a double-click on that link: held, released on
+    // the cell, opens nothing (and the program does not get it).
+    lp.hold(pos, cell, .{}, true);
+    switch (lp.release(cell)) {
+        .open => |h| try testing.expect(!h.opens),
+        else => return error.TestUnexpectedResult,
+    }
+    // A drag from that second click still goes to the program.
+    lp.hold(pos, cell, .{}, true);
+    try testing.expect(lp.motion(next) != null);
+
+    // Moving off the cell sends the press (at the press place), once; the
+    // release then goes on as usual.
+    lp.held = .{ .pos = pos, .vp = cell, .mods = .{} };
+    const sent = lp.motion(next) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(pos.x, sent.pos.x);
+    try testing.expect(lp.motion(cell) == null);
+    try testing.expect(lp.release(cell) == .none);
+
+    // Released on another cell without a motion event: send the press first.
+    lp.held = .{ .pos = pos, .vp = cell, .mods = .{} };
+    switch (lp.release(next)) {
+        .send_press => |h| try testing.expect(h.vp.eql(cell)),
+        else => return error.TestUnexpectedResult,
+    }
+
+    // Another button or a scroll while held: the press goes out first.
+    lp.held = .{ .pos = pos, .vp = cell, .mods = .{} };
+    try testing.expect(lp.take() != null);
+    try testing.expect(lp.take() == null);
 }

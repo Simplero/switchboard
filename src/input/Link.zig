@@ -7,7 +7,8 @@ const Link = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const oni = @import("oniguruma");
-const Mods = @import("key.zig").Mods;
+const key = @import("key.zig");
+const Mods = key.Mods;
 
 /// The regular expression that will be used to match the link. Ownership
 /// of this memory is up to the caller. The link will never free this memory.
@@ -51,6 +52,18 @@ pub const Highlight = union(enum) {
     hover_mods: Mods,
 };
 
+/// Returns true if the mouse mods `have` match the mods `want` of a
+/// `hover_mods` link (or of an OSC 8 hyperlink, which uses ctrl/super).
+///
+/// Switchboard: a link that opens with ctrl (Linux) or super (macOS) also
+/// opens with no modifier. Plain hover underlines it and shows the pointer,
+/// and a plain click opens it. Selecting text still works: a press that
+/// drags opens nothing (see Surface.releaseOpensLink).
+pub fn hoverModsMatch(want: Mods, have: Mods) bool {
+    if (have.equal(want)) return true;
+    return have.empty() and want.equal(key.ctrlOrSuper(.{}));
+}
+
 /// Returns a new oni.Regex that can be used to match the link.
 pub fn oniRegex(self: *const Link) !oni.Regex {
     return try oni.Regex.init(
@@ -76,4 +89,18 @@ pub fn equal(self: *const Link, other: *const Link) bool {
     return std.meta.eql(self.action, other.action) and
         std.meta.eql(self.highlight, other.highlight) and
         std.mem.eql(u8, self.regex, other.regex);
+}
+
+test "hoverModsMatch: ctrl/super links also match no modifier" {
+    const testing = std.testing;
+    const link_mods = key.ctrlOrSuper(.{});
+    try testing.expect(hoverModsMatch(link_mods, link_mods));
+    try testing.expect(hoverModsMatch(link_mods, .{}));
+    try testing.expect(!hoverModsMatch(link_mods, .{ .shift = true }));
+    try testing.expect(!hoverModsMatch(link_mods, .{ .alt = true }));
+    try testing.expect(!hoverModsMatch(link_mods, key.ctrlOrSuper(.{ .shift = true })));
+
+    // Other mods still need exactly those mods.
+    try testing.expect(hoverModsMatch(.{ .shift = true }, .{ .shift = true }));
+    try testing.expect(!hoverModsMatch(.{ .shift = true }, .{}));
 }

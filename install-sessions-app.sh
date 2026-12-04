@@ -27,6 +27,11 @@ COMMIT=$(git -C "$(dirname "$0")" rev-parse --short HEAD)
 # kept showing the old app icon after the icon changed (b36 and b37 both said "1").
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$P"
 echo "Build b$BUILD ($COMMIT)"
+# The Phone Link sign-in comes back from your browser as simpleroswitchboard://oauth.
+/usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$P" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" \
+  -c "Add :CFBundleURLTypes:0:CFBundleURLName string com.simplero.switchboard.signin" \
+  -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string simpleroswitchboard" "$P"
 # Helpers sessions run (merge-pr: switchboard-close-when-away).
 mkdir -p "$HOME/.local/bin" && install -m 755 "$(dirname "$0")/scripts/switchboard-close-when-away" "$HOME/.local/bin/"
 # The switchboard command (sessions list, show, send into, start other sessions): here, and in the app,

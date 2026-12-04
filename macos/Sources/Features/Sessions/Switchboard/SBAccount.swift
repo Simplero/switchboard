@@ -1,5 +1,4 @@
 import AppKit
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import Security
@@ -36,7 +35,6 @@ final class SBAccount: NSObject, ObservableObject {
     /// The mobile API key, for the phone's server on another machine (SBServe).
     var currentKey: String? { apiKey }
     private var timer: Timer?
-    private var authSession: ASWebAuthenticationSession?
 
     static let clientID = "simplero-switchboard-app"
     static let callbackScheme = "simpleroswitchboard"
@@ -85,8 +83,14 @@ final class SBAccount: NSObject, ObservableObject {
 
     // MARK: Sign in and out
 
+    /// The sign-in that waits for the browser: its state and PKCE verifier.
+    private var pending: (state: String, verifier: String)?
+
+    /// Opens the sign-in page in your own browser (Link Router, else the default browser), not
+    /// in Safari. Simplero sends the browser back to simpleroswitchboard://oauth, which macOS
+    /// hands to Switchboard (CFBundleURLTypes, set by install-sessions-app.sh). Clicking again
+    /// while it waits starts a new attempt (a tab you closed, or a browser that did not open).
     func signIn() {
-        guard !signingIn else { return }
         problem = nil
         let verifier = Self.randomString()
         let state = Self.randomString()
@@ -101,28 +105,22 @@ final class SBAccount: NSObject, ObservableObject {
             URLQueryItem(name: "state", value: state),
         ]
         guard let url = c.url else { return }
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleGetURL(_:reply:)),
+                                                     forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+        pending = (state, verifier)
         signingIn = true
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: Self.callbackScheme) { callback, error in
-            Task { @MainActor in
-                let me = SBAccount.shared
-                me.authSession = nil
-                guard let callback else {
-                    me.signingIn = false
-                    if let e = error as? ASWebAuthenticationSessionError, e.code == .canceledLogin { return }
-                    me.problem = "The sign-in did not finish. Try again."
-                    return
-                }
-                await me.finish(callback: callback, state: state, verifier: verifier)
-            }
-        }
-        session.presentationContextProvider = self
-        session.prefersEphemeralWebBrowserSession = false   // your browser's Simplero login, passkeys and 2FA
-        authSession = session
-        if !session.start() {
-            signingIn = false
-            authSession = nil
-            problem = "Could not open the sign-in page."
-        }
+        SessionsLinkOpener.openInSystemBrowser(url)
+    }
+
+    /// The browser came back: simpleroswitchboard://oauth?code=…&state=….
+    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        guard let s = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              let url = URL(string: s), url.scheme?.lowercased() == Self.callbackScheme else { return }
+        guard let p = pending else { return }
+        pending = nil
+        NSApp.activate(ignoringOtherApps: true)
+        PhoneLinkWindow.show()
+        Task { await finish(callback: url, state: p.state, verifier: p.verifier) }
     }
 
     private func finish(callback: URL, state: String, verifier: String) async {
@@ -308,11 +306,6 @@ final class SBAccount: NSObject, ObservableObject {
     }
 }
 
-extension SBAccount: ASWebAuthenticationPresentationContextProviding {
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { PhoneLinkWindow.window ?? NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? NSWindow() }
-    }
-}
 
 // MARK: The Phone Link window (Switchboard menu › Phone Link…)
 
@@ -391,9 +384,8 @@ struct PhoneLinkView: View {
                 Spacer(minLength: 0)
                 HStack {
                     Spacer()
-                    Button(account.signingIn ? "Waiting for the browser…" : "Sign in with Simplero…") { account.signIn() }
+                    Button(account.signingIn ? "Open the sign-in page again" : "Sign in with Simplero…") { account.signIn() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(account.signingIn)
                 }
             }
         }

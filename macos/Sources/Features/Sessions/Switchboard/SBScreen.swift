@@ -4,24 +4,21 @@ import Foundation
 /// Reading a coding agent's terminal: is it working, asking for permission, or idle;
 /// what it is doing; the part of the screen that is the conversation.
 enum SBScreen {
-    private static func re(_ p: String, _ opts: NSRegularExpression.Options = []) -> NSRegularExpression {
-        // swiftlint:disable:next force_try
-        try! NSRegularExpression(pattern: p, options: opts.union(.anchorsMatchLines))
-    }
-
-    static let spinner = re(#"^\s*\S\s+[A-Z][\w'-]+…\s*\("#)
-    static let codexWorking = re(#"^\s*\S?\s*Working \(\d|Waiting for \d+ background agent"#, .caseInsensitive)
+    // The patterns are in switchboard-rules.json (SBRules): the Switchboard node on another
+    // machine reads the same file.
+    static let spinner = SBRules.screen("spinner")
+    static let codexWorking = SBRules.screen("codexWorking")
     /// Antigravity CLI (agy) while it works: "esc to cancel" under the prompt box, and a
     /// braille spinner in front of what it thinks. Newer versions put the mode and model on the
     /// same line ("esc to cancel   auto · Gemini 4 Neon · high").
-    static let agyWorking = re(#"^\s*esc to cancel(\s{2,}\S.*)?\s*$"#)
-    static let brailleSpinner = re(#"^\s*[\x{2801}-\x{28FF}]\s+\S"#)
-    static let permission = re(#"Do you want to (proceed|make this edit|create|run)|❯ 1\. Yes|Allow command\?|approve this|Do you trust the contents of this project\?"#)
-    static let noise = re(#"^[\s─━╭╰│▔▁]*$|⏵⏵|bypass permissions|shift\+tab|esc to interrupt|esc to cancel|\? for shortcuts|ctrl\+b to run|Tip:|/focus to show|disable recaps"#)
-    static let rule = re(#"^\s*[─━]{20,}"#)
-    static let footer = re(#"⏵⏵|bypass permissions|shift\+tab|esc to|Update installed|\? for shortcuts|ctrl\+|^\s*[⏺◯] (main|general-purpose)|^\s*\S\s+[A-Z][\w'-]+… \(|Tip:"#)
-    static let shellTitle = re(#"^[\w.-]+@[\w.-]+:|^(claude|zsh|bash|sh|-zsh|new session|terminal|switchboard)$"#, .caseInsensitive)
-    static let titleLead = re(#"^[^\w(\[]+"#)
+    static let agyWorking = SBRules.screen("agyWorking")
+    static let brailleSpinner = SBRules.screen("brailleSpinner")
+    static let permission = SBRules.screen("permission")
+    static let noise = SBRules.screen("noise")
+    static let rule = SBRules.screen("rule")
+    static let footer = SBRules.screen("footer")
+    static let shellTitle = SBRules.screen("shellTitle")
+    static let titleLead = SBRules.screen("titleLead")
 
     static func matches(_ r: NSRegularExpression, _ s: String) -> Bool {
         r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
@@ -84,7 +81,7 @@ enum SBScreen {
 
     /// Work that goes on after Claude's turn: its footer counts background shells, monitors
     /// and agents ("· 2 shells", "· 1 monitor"), and a running agent's row starts with ◯.
-    static let backgroundWork = re(#"·\s*\d+\s+(shells?|background tasks?|monitors?|agents?)\b|^\s*◯ "#)
+    static let backgroundWork = SBRules.screen("backgroundWork")
 
     static func backgroundBusy(_ screen: String) -> Bool {
         lines(screen).filter { !strip($0).isEmpty }.suffix(5).contains { matches(backgroundWork, $0) }
@@ -119,7 +116,7 @@ enum SBScreen {
     /// "Not logged in · Please run /login". The words must start a line (after Claude's ⎿ or ⏺),
     /// or, for the status line, come after "·" or a wide gap. A conversation that only talks
     /// about the error does not count.
-    static let loginError = re(#"^\s*(?:[⎿⏺●✗]\s*)?(?:please run /login|not logged in\b|api error: 401\b.*oauth access token has expired)|(?:\s{2,}|·\s*)not logged in · (?:please )?run /login"#, .caseInsensitive)
+    static let loginError = SBRules.screen("loginError")
 
     /// Claude's sign-in stopped working: its error is in the last lines of the screen.
     static func loginFailed(_ screen: String) -> Bool {
@@ -127,7 +124,7 @@ enum SBScreen {
     }
 
     /// The prompt line of Codex (›), Grok (│ ❯) or Antigravity (│ >): the agent waits for input.
-    static let agentPromptLine = re(#"^\s*(?:│\s*)?[›❯>](?:\s|$)"#)
+    static let agentPromptLine = SBRules.screen("agentPromptLine")
 
     /// Codex, Grok or Antigravity shows its prompt and does not work: it reads what you type now.
     /// `ignore`: the command typed into the shell (a shell prompt can look like an agent's prompt).

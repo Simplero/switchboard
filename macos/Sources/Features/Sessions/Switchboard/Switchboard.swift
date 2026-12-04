@@ -391,9 +391,11 @@ final class Switchboard {
         let started = await SBServe.startedThere(m, home: home)
         for sid in unknown {
             guard let info = started[sid] else { continue }
-            let k = "claude:" + sid
+            // The node starts Codex, Grok and Antigravity too (started.json says which).
+            let agent = (info["agent"] as? String).flatMap { SBConversation.kinds.contains($0) ? $0 : nil } ?? "claude"
+            let k = agent + ":" + sid
             guard reg.sessions[k] == nil else { continue }
-            var e = SBEntry(key: k, agent: "claude")
+            var e = SBEntry(key: k, agent: agent)
             e.session_id = sid
             e.machine = m.name
             let folder = info["cwd"] as? String ?? "~"

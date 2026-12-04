@@ -470,42 +470,8 @@ enum SBBackground {
         return q
     }()
 
-    static let prompt = """
-    You read the end of a coding-agent terminal session. Calvin owns it. He runs many agents and
-    only wants to hear about things that ONLY HE can do. Agents and SDev (his build system) do all the
-    rest by themselves: screenshots, tests, changelogs, CI, PRs, merges after green CI, Linear issues,
-    fixing review findings, pulling master, research. Never tell Calvin to do any of that.
-
-    Things only Calvin does: decide what to build or which option (product, visual taste, copy),
-    approve a merge of money/auth/data-migration/security work, physical or account steps (hardware,
-    logins, payments, API credits), and give feedback on a design or a page the agent asked him to look at.
-
-    Read only the agent's LAST message (after the last line starting with ❯). Earlier text is history.
-    Only steps Calvin can take RIGHT NOW count. If the agent says it will still do something first
-    ("I will send you a URL", "once CI passes", "after I fix it"), that is not his step yet: next_step is empty.
-
-    Return ONLY a JSON object, no prose, with these keys:
-    "title": what this session is about, max 7 words, plain words.
-    "said": what the agent last told Calvin, one plain sentence, max 30 words.
-    "next_step": the one thing only Calvin can do now, starting with a verb, max 20 words.
-      Empty string when the agent's last message needs nothing from him (a report, a done task,
-      a step the agent or SDev will take, a heads-up he can ignore).
-    "kind": "question" (he must pick or answer), "review" (he must look at or try something),
-      "heads_up" (a warning that needs HIS decision), "done" (finished, nothing for him),
-      "info" (an answer or status, nothing for him). Use done or info whenever next_step is empty.
-    "urgent": true only when Calvin must act soon AND money, customer data, production, or a merge of
-      wrong code is at stake. A pending agent task is never urgent.
-    "replies": the choices the agent itself offered Calvin, as objects {"label": "...", "send": "..."}, max 3.
-      Only when the agent asked him a direct question with explicit answers (yes/no, labelled options A/B/C)
-      or the screen ends with a numbered menu (like "1: Learn more  2: Knew this already  0: Dismiss" or "1. Yes").
-      label = what the button says, max 6 words; send = the exact text typed into the terminal.
-      For a numbered menu, send is just the number and label is "1 · Learn more". For a lettered choice, send "A".
-      Never invent requests or follow-up work for the agent (like "check X" or "do Y next").
-      [] in every other case, including a report that lists things not yet checked.
-
-    Terminal:
-
-    """
+    /// The summary prompt: in switchboard-rules.json, which the Switchboard node on another machine reads too.
+    static var prompt: String { SBRules.summaryPrompt }
 
     /// Environment for programs we start: the app's, without terminal-session variables,
     /// with the usual tool folders on PATH.

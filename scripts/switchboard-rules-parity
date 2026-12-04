@@ -1,0 +1,48 @@
+#!/bin/sh
+# switchboard-rules-parity SCREENS.json
+# Checks that Switchboard on the Mac (SBScreen.swift) and the Switchboard node (switchboard-serve.py)
+# read terminal screens the same way from switchboard-rules.json: state, working line, summary key,
+# the summary's tail, sign-in error and plan limit, for every screen in SCREENS.json ({"name": "screen text"}).
+# Screens are private: keep the file outside the repository.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+sw=$here/macos/Sources/Features/Sessions/Switchboard
+pages=$here/macos/Sources/Features/Sessions/Pages
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/main.swift" <<'SWIFT'
+import Foundation
+let d = try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+let screens = try! JSONSerialization.jsonObject(with: d) as! [String: String]
+var out: [String: [String: Any]] = [:]
+for (k, s) in screens {
+    out[k] = ["state": SBScreen.state(s), "working": SBScreen.workingLine(s), "key": SBScreen.summaryKey(s),
+              "tail": SBScreen.cleanTail(s), "login": SBScreen.loginFailed(s), "limit": SBScreen.hitLimit(s)]
+}
+print(String(decoding: try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]), as: UTF8.self))
+SWIFT
+xcrun swiftc -O -o "$tmp/parity" "$sw/SBRules.swift" "$sw/SBScreen.swift" "$tmp/main.swift" 2>&1 | grep -v warning || true
+SWITCHBOARD_RULES="$pages/switchboard-rules.json" "$tmp/parity" "$1" > "$tmp/swift.json"
+python3 - "$pages/switchboard-serve.py" "$pages/switchboard-rules.json" "$1" "$tmp/swift.json" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("node", sys.argv[1])
+node = importlib.util.module_from_spec(spec)
+sys.argv_saved = sys.argv
+spec.loader.exec_module(node)
+node.R = node.Rules(sys.argv[2])
+screens = json.load(open(sys.argv[3]))
+swift = json.load(open(sys.argv[4]))
+bad = 0
+for k, s in screens.items():
+    py = {"state": node.screen_state(s), "working": node.working_line(s), "key": node.summary_key(s),
+          "tail": node.clean_tail(s), "login": node.login_failed(s), "limit": node.hit_limit(s)}
+    for f, v in py.items():
+        if swift[k][f] != v:
+            bad += 1
+            print(f"DIFF {k} {f}: swift={str(swift[k][f])[:80]!r} python={str(v)[:80]!r}")
+states = {}
+for k in screens:
+    states[swift[k]["state"]] = states.get(swift[k]["state"], 0) + 1
+print(f"{len(screens)} screens, {bad} differences; states: {states}")
+sys.exit(1 if bad else 0)
+PY

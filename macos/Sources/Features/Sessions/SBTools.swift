@@ -138,6 +138,20 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             SessionsLinkOpener.open(url)
         case "close":
             SessionsDocPanes.shared.tool = nil
+        case "topic":
+            // In this session: Calvin's state for a topic (right-click, drag), or a topic's turns
+            // (a click on its card).
+            guard let k = body["k"] as? String, let id = body["i"] as? String else { return }
+            let sb = Switchboard.shared
+            if body["op"] as? String == "set" {
+                sb.setTopicState(k, id, body["s"] as? String)
+            } else if body["op"] as? String == "turns" {
+                Task {
+                    let r = await sb.topicTurns(k, id)
+                    guard let d = try? JSONSerialization.data(withJSONObject: r) else { return }
+                    _ = try? await self.webView.evaluateJavaScript("window.SB && SB.setTurns(\(String(decoding: d, as: UTF8.self)))")
+                }
+            }
         default:
             break
         }

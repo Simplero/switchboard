@@ -47,8 +47,16 @@ struct SBBrief: Codable, Equatable {
     var later: [String]? = nil
     /// The latest messages moved to a topic its Doc does not cover.
     var drift: Bool? = nil
-    /// The prompt it was read with (2: topics at the level of pieces of work, with a status).
+    /// The prompt it was read with (2: topics at the level of pieces of work, with a status;
+    /// 3: topics that stay, with ids, where they came up, and work sent to other sessions).
     var v: Int? = nil
+    /// v3: the topics, in the order they came up (none is ever taken out), and the ids given so far.
+    var items: [SBTopic]? = nil
+    var seq: Int? = nil
+    /// v3: work sent to other sessions (found in the transcript).
+    var moves: [SBMove]? = nil
+    /// v3: how many messages the log had at this reading (the next one reads at least those after).
+    var seen: Int? = nil
     /// The transcript size it read, and when.
     var size: Int
     var at: Double
@@ -429,172 +437,67 @@ enum SBLinks {
         if let d = try? JSONEncoder().encode(b) { SBFiles.writeAtomic(d, briefsPath) }
     }
 
+    static let topicStatesPath = SBPaths.data + "/topic-states-v1.json"
+
+    /// The states Calvin gave topics: session key → topic id → state.
+    static func loadTopicStates() -> [String: [String: String]] {
+        (try? JSONDecoder().decode([String: [String: String]].self, from: FileManager.default.contents(atPath: topicStatesPath) ?? Data())) ?? [:]
+    }
+
+    static func saveTopicStates(_ s: [String: [String: String]]) {
+        if let d = try? JSONEncoder().encode(s) { SBFiles.writeAtomic(d, topicStatesPath) }
+    }
+
     static func transcriptSize(_ sid: String) -> Int? {
         SBBackground.transcriptPath(sid).map(fileSize)
     }
 
-    static let briefPrompt = """
-    You read a log of a coding-agent session: Calvin's messages and the agent's replies (tool
-    calls are left out). Calvin runs many sessions at once. He starts something, forgets it, and
-    later cannot remember what the session was about or what was never finished. Help him remember.
-
-    Return ONLY a JSON object, no prose:
-    {"goal": "...", "open": [{"who": "you", "text": "..."}, {"who": "agent", "text": "..."}],
-     "now": "...", "check": {"text": "...", "url": "..."},
-     "topics": [{"title": "...", "state": "working", "status": "...", "links": ["https://..."]}],
-     "later": ["..."], "drift": false}
-
-    "goal": what this session works on now, max 12 words, plain words. Say the thing itself
-      ("Show doc and dev links in the Switchboard panel"), not "Calvin wants…".
-    "open": what was raised in this session and is not finished, most important first, max 5,
-      each max 14 words.
-      who "you": it waits for Calvin: a question the agent asked him, a choice, something to look
-        at or try, a step only he can do.
-      who "agent": work Calvin asked for or the agent promised that is not done, was put off for
-        later, or was dropped without a word.
-      Leave out what is done, what Calvin rejected or said to skip, and routine steps agents do by
-      themselves (tests, CI, screenshots) unless they are stuck. [] when nothing is open.
-    "now": where the session stands right now, one sentence, max 16 words ("PR #431 is merged; the
-      deploy is running"). For Calvin, who asks "status?" a lot.
-    "check": the one thing Calvin should look at next, max 14 words, that makes sense without
-      the log (what to look at and why), with the link to look at it (a URL from the log: a Doc,
-      a PR, a dev page); null when nothing waits for him or there is no link for it.
-    "topics": the pieces of work this session has done or is doing, in the order they came up,
-      1 to 6. A topic is a piece of work at the level Calvin plans at: "Replace Selectize",
-      "API for custom objects", "Split the integration screen". Never a step, a check, a test, a
-      question or a to-do inside a piece of work. Each:
-      "title" max 6 words, the piece of work itself;
-      "state": "working" (the agent is on it), "you" (it waits for Calvin), "done" (finished, or
-        shipped) or "later" (put off);
-      "status": where it stands, one sentence, max 22 words, that makes sense to Calvin without
-        the log. If it waits for him, say the decision or the thing to look at itself and where
-        it is (for example "Pick how refunds work for partial payments: three options in the
-        Custom objects Doc"), never "answer Q5 to Q7" or "run the steps". Leave out routine
-        steps the agent does by itself.
-      "links": at most 2 URLs from the log for this piece of work (its Simplero Doc first, then
-        its PR), [] when none.
-    "later": pieces of work put off for later, at the same level as topics, max 4, each max
-      12 words; [] when none.
-    "drift": true when the latest messages work on something none of the earlier topics covers,
-      so it may need its own Doc or session; else false.
-    Write each item like a task title: short and plain, no "I", "me", "my" or "your", no markdown.
-    If the log ends with a new message from Calvin, the agent has not answered it yet: it is open
-    work for the agent, not for him.
-
-    Log:
-
-    """
-
-    /// Read the conversation and ask the model. nil when it did not answer.
-    static func brief(_ sid: String) -> SBBrief? {
+    /// Read the conversation with the topics it already has (`prev`), and ask the model what is
+    /// new. Topics stay; `fixed` are the states Calvin set (topic id → state), which the model is
+    /// told and never changes; `names` are the session names Switchboard knows. nil when the
+    /// model did not answer.
+    static func brief(_ sid: String, prev: SBBrief? = nil, fixed: [String: String] = [:], names: [String] = []) -> SBBrief? {
         guard let f = SBBackground.transcriptPath(sid) else { return nil }
         let size = fileSize(f)
-        guard let log = condensed(f), !log.isEmpty else { return nil }
-        guard let out = SBBackground.ask("sonnet", briefPrompt + log, timeout: 180),
+        guard let scan = SBTopics.scan(f), !scan.msgs.isEmpty else { return nil }
+        let old = prev?.v == 3 ? (prev?.items ?? []) : SBTopics.migrate(prev)
+        let seq = prev?.v == 3 ? (prev?.seq ?? old.count) : old.count
+        var moves = scan.moves
+        let prevMoves = prev?.v == 3 ? (prev?.moves ?? []) : []
+        for i in moves.indices { moves[i].topic = prevMoves.first(where: { $0.id == moves[i].id })?.topic }
+        // The first reading of a session takes more of it, so the earlier topics are in the list.
+        let first = prev?.v != 3
+        let input = SBTopics.input(old, fixed: fixed, moves: moves, names: names, s: scan,
+                                   since: prev?.v == 3 ? (prev?.seen ?? 0) : 0, budget: first ? 100_000 : 40_000)
+        guard let out = SBBackground.ask("sonnet", input, timeout: 240),
               let open = out.firstIndex(of: "{"), let close = out.lastIndex(of: "}"), open < close,
               let j = try? JSONSerialization.jsonObject(with: Data(out[open...close].utf8)) as? [String: Any] else { return nil }
         let goal = (j["goal"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let items: [SBBrief.Item] = ((j["open"] as? [Any]) ?? []).compactMap { x in
-            if let s = x as? String { return SBBrief.Item(who: nil, text: s) }
-            guard let d = x as? [String: Any], let t = d["text"] as? String, !t.isEmpty else { return nil }
-            return SBBrief.Item(who: d["who"] as? String, text: t)
-        }
-        func item(_ x: Any) -> SBBrief.Item? {
             if let s = x as? String { return s.isEmpty ? nil : SBBrief.Item(who: nil, text: s) }
             guard let d = x as? [String: Any], let t = d["text"] as? String, !t.isEmpty else { return nil }
             return SBBrief.Item(who: d["who"] as? String, text: t)
         }
-        let strings: (Any?) -> [String] = { ($0 as? [Any] ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty } }
-        let topics: [SBBrief.Topic] = ((j["topics"] as? [Any]) ?? []).compactMap { x in
-            guard let d = x as? [String: Any], let title = d["title"] as? String, !title.isEmpty else { return nil }
-            let links = strings(d["links"]).filter { $0.hasPrefix("http") }
-            var t = SBBrief.Topic(title: title, state: d["state"] as? String ?? "working", done: [], open: [], links: Array(links.prefix(2)))
-            t.status = (d["status"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            return t
-        }
+        let r = SBTopics.apply(j, topics: old, seq: seq, fixed: fixed, moves: scan.moves, prevMoves: prevMoves,
+                               names: names, s: scan, now: Date().timeIntervalSince1970)
         let check = j["check"] as? [String: Any]
         var b = SBBrief(goal: goal, open: Array(items.prefix(5)), size: size, at: Date().timeIntervalSince1970)
         b.now = (j["now"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         b.check = (check?["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         b.checkURL = (check?["url"] as? String).flatMap { $0.hasPrefix("http") ? $0 : nil }
-        b.topics = Array(topics.prefix(6))
-        b.v = 2
-        b.later = Array(strings(j["later"]).prefix(4))
+        // The older fields, for what still reads them (the Board): the topics as they are now.
+        b.topics = r.topics.map { t in
+            var o = SBBrief.Topic(title: t.title, state: t.state, done: [], open: [], links: t.links)
+            o.status = t.status
+            return o
+        }
+        b.later = []
         b.drift = j["drift"] as? Bool
+        b.v = 3
+        b.items = r.topics
+        b.seq = r.seq
+        b.moves = r.moves
+        b.seen = scan.msgs.count
         return b
-    }
-
-    /// The conversation as plain text: the first ask, the summary Claude wrote when it
-    /// compacted, and as many of the latest messages as fit.
-    static func condensed(_ path: String, budget: Int = 40_000) -> String? {
-        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
-        defer { try? fh.close() }
-        var msgs: [(who: String, text: String)] = []
-        var summary: String?
-        var carry = Data()
-        func handle(_ line: String) {
-            let assistant = line.contains("\"type\":\"assistant\"")
-            guard assistant || line.contains("\"type\":\"user\"") else { return }
-            if !assistant && line.contains("\"tool_result\"") { return }
-            if assistant && !line.contains("\"type\":\"text\"") { return }
-            if line.contains("\"isMeta\":true") { return }
-            guard let j = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  let msg = j["message"] as? [String: Any] else { return }
-            var text = ""
-            if let s = msg["content"] as? String { text = s }
-            else if let parts = msg["content"] as? [[String: Any]] {
-                text = parts.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            }
-            if j["isCompactSummary"] as? Bool == true {
-                summary = reminderRE.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
-                    .replacingOccurrences(of: "<artifact-content-authored-by-others/>", with: "")
-                return
-            }
-            if !assistant {
-                if text.contains("<system-reminder>") {
-                    text = reminderRE.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
-                }
-                let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if t.isEmpty || t.hasPrefix("<command-") || t.hasPrefix("<local-command") || t.hasPrefix("Caveat:")
-                    || t.hasPrefix("[Request interrupted") { return }
-                text = t
-            }
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return }
-            let who = assistant ? "Agent" : "Calvin"
-            if let last = msgs.last, last.who == who, assistant { msgs[msgs.count - 1].text += "\n" + text } else { msgs.append((who, text)) }
-        }
-        while true {
-            let chunk = fh.readData(ofLength: 4 << 20)
-            if chunk.isEmpty { break }
-            carry.append(chunk)
-            var start = carry.startIndex
-            while let nl = carry[start...].firstIndex(of: 0x0A) {
-                if nl > start { handle(String(decoding: carry[start..<nl], as: UTF8.self)) }
-                start = carry.index(after: nl)
-            }
-            carry = Data(carry[start...])
-        }
-        if !carry.isEmpty { handle(String(decoding: carry, as: UTF8.self)) }
-        guard !msgs.isEmpty else { return nil }
-        func cut(_ s: String, _ n: Int) -> String {
-            guard s.count > n else { return s }
-            return String(s.prefix(n * 2 / 5)) + " […] " + String(s.suffix(n * 3 / 5))
-        }
-        let lines = msgs.map { "\($0.who): " + cut($0.text, $0.who == "Calvin" ? 2000 : 1500) }
-        var tail: [String] = []
-        var used = 0
-        for l in lines.reversed() {
-            if used + l.count > budget { break }
-            tail.insert(l, at: 0)
-            used += l.count + 2
-        }
-        var head: [String] = []
-        if let s = summary { head.append("Summary of the earlier part (written when the log was compacted):\n" + cut(s, 6000)) }
-        if tail.count < lines.count, let firstAsk = lines.first(where: { $0.hasPrefix("Calvin: ") }) {
-            head.append("First message:\n" + firstAsk)
-            head.append("[…]")
-        }
-        return (head + tail).joined(separator: "\n\n")
     }
 }

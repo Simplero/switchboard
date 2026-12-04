@@ -79,6 +79,9 @@ final class Switchboard {
     private var linksRunning = false
     /// What each session works on and what is still open in it, by conversation id.
     private var briefs: [String: SBBrief] = [:]
+    /// The states Calvin gave topics in the panel (right-click, drag): session key → topic id →
+    /// "working", "you", "later", "done" or "hidden". A new reading never changes them.
+    private var topicStates: [String: [String: String]] = [:]
     private var pendingBriefs = Set<String>()
     private var failedBriefs: [String: Double] = [:]
     private var transcriptSizes: [String: Int] = [:]
@@ -177,6 +180,7 @@ final class Switchboard {
         // are still being handed over, and their sessions must not count as running elsewhere.
         elsewhereAt = now + 15
         briefs = SBLinks.loadBriefs()
+        topicStates = SBLinks.loadTopicStates()
         loaded = true
         seedPins()
         save()
@@ -624,7 +628,7 @@ final class Switchboard {
                   let size = transcriptSizes[sid], size > 0 else { continue }
             if e.state == "working" || e.screen == "working" { continue }
             if now - (failedBriefs[sid] ?? 0) < 300 { continue }
-            if let b = briefs[sid], b.v == 2 {   // one read with an older prompt: read it again
+            if let b = briefs[sid], b.v == 3 {   // one read with an older prompt: read it again
                 let focused = e.surface_id != nil && e.surface_id == focusedSF
                 if size - b.size < 2000 || now - b.at < (focused ? 90 : 900) { continue }
             }
@@ -635,8 +639,13 @@ final class Switchboard {
     private func requestBrief(_ sid: String) {
         pendingBriefs.insert(sid)
         publish()
+        let prev = briefs[sid]
+        let key = reg.sessions.values.first(where: { $0.session_id == sid })?.key
+        let fixed = key.flatMap { topicStates[$0] } ?? [:]
+        // The names of the sessions (the model may say one of them took a topic over).
+        let names = Array(Set(reg.sessions.values.compactMap { $0.name }.filter { !$0.isEmpty && $0 != "untitled" }))
         Task.detached(priority: .utility) {
-            let b = SBLinks.brief(sid)
+            let b = SBLinks.brief(sid, prev: prev, fixed: fixed, names: names)
             await MainActor.run {
                 let sb = Switchboard.shared
                 sb.pendingBriefs.remove(sid)
@@ -1141,6 +1150,88 @@ final class Switchboard {
         publish()
     }
 
+    // MARK: Topics (In this session)
+
+    /// The session's topics for the pages, in the order they came up: "s" is the state shown
+    /// (Calvin's own first, then "moved" for work sent to another session, then the model's),
+    /// "mv" the sessions it went to ([name, key or ""]), "o" Calvin's state, "fa"/"la" when it
+    /// came up and its latest turn.
+    private func topicsJSON(_ e: SBEntry, _ br: SBBrief?) -> [[String: Any]] {
+        guard let br else { return [] }
+        guard br.v == 3, let items = br.items else {
+            return (br.topics ?? []).map { t in ["t": t.title, "s": t.state, "x": t.status ?? "", "l": t.links] as [String: Any] }
+        }
+        let mine = topicStates[e.key] ?? [:]
+        let moves = br.moves ?? []
+        return items.map { t in
+            var names: [String] = []
+            for m in moves where m.topic == t.id && !names.contains(m.name) { names.append(m.name) }
+            for n in t.to ?? [] where !names.contains(n) { names.append(n) }
+            let mv: [[String]] = names.map { [$0, sessionKey(named: $0) ?? ""] }
+            let st = mine[t.id] ?? (names.isEmpty ? t.state : "moved")
+            var o: [String: Any] = ["i": t.id, "t": t.title, "s": st, "ms": t.state, "x": t.status ?? "", "l": t.links,
+                                    "mv": mv, "fa": Int(t.first?.at ?? 0), "la": Int(t.last?.at ?? 0)]
+            if let m = mine[t.id] { o["o"] = m }
+            if t.first != nil { o["f"] = true }
+            return o
+        }
+    }
+
+    /// The session a name in a transcript means (as `switchboard send` finds it): its name, else
+    /// a key or the start of one. The open one first, then the newest.
+    func sessionKey(named n: String) -> String? {
+        let low = n.lowercased()
+        let all = reg.sessions.values
+        let hits = all.filter { ($0.name ?? "").lowercased() == low }
+        let pick = hits.isEmpty ? all.filter { n.count >= 6 && ($0.key.hasPrefix(n) || $0.key.split(separator: ":").last.map { $0.hasPrefix(n) } == true) } : hits
+        return pick.sorted { a, b in a.isOpen != b.isOpen ? a.isOpen : (a.last_activity ?? 0) > (b.last_activity ?? 0) }.first?.key
+    }
+
+    /// Calvin's state for a topic (nil: Switchboard's reading again).
+    func setTopicState(_ k: String, _ id: String, _ state: String?) {
+        guard ["working", "you", "later", "done", "hidden", nil].contains(state) else { return }
+        var m = topicStates[k] ?? [:]
+        m[id] = state
+        topicStates[k] = m.isEmpty ? nil : m
+        let all = topicStates
+        SBFiles.queue.async { SBLinks.saveTopicStates(all) }
+        publish()
+    }
+
+    /// The turns of a topic (where it came up, and its latest), read from the transcript, for the panel.
+    func topicTurns(_ k: String, _ id: String) async -> [String: Any] {
+        guard let e = reg.sessions[k], let sid = e.session_id, let t = briefs[sid]?.items?.first(where: { $0.id == id }) else {
+            return ["k": k, "i": id, "turns": []]
+        }
+        return await Task.detached(priority: .userInitiated) { Self.turns(sid: sid, k: k, t) }.value
+    }
+
+    nonisolated static func turns(sid: String, k: String, _ t: SBTopic) -> [String: Any] {
+        guard let path = SBBackground.transcriptPath(sid) else { return ["k": k, "i": t.id, "turns": [], "none": true] }
+        var turns: [[String: Any]] = []
+        var seen = Set<String>()
+        for (n, r) in [t.first, t.last].compactMap({ $0 }).enumerated() where seen.insert(r.u).inserted {
+            if var d = SBTopics.turn(path, r, title: t.title, status: t.status ?? "") {
+                d["w"] = n == 0 ? "first" : "last"
+                turns.append(d)
+            }
+        }
+        return ["k": k, "i": t.id, "turns": turns]
+    }
+
+    /// For checks: a session's topics as the pages get them (open or not); with `brief`, that
+    /// brief first (a JSON SBBrief); with `turns`, a topic's turns.
+    func topicCheck(_ k: String, brief: Any?, turns id: String?) -> [String: Any] {
+        guard let e = reg.sessions[k], let sid = e.session_id else { return ["error": "no session"] }
+        if let brief, let d = try? JSONSerialization.data(withJSONObject: brief), let b = try? JSONDecoder().decode(SBBrief.self, from: d) {
+            briefs[sid] = b
+            publish()
+        }
+        var out: [String: Any] = ["k": k, "bt": topicsJSON(e, briefs[sid]), "v": briefs[sid]?.v ?? 0, "states": topicStates[k] ?? [:]]
+        if let id, let t = briefs[sid]?.items?.first(where: { $0.id == id }) { out["turns"] = Self.turns(sid: sid, k: k, t) }
+        return out
+    }
+
     // MARK: Feeding the pages
 
     private func compact(_ e: SBEntry) -> [String: Any] {
@@ -1196,10 +1287,8 @@ final class Switchboard {
             "bp": sid.map { pendingBriefs.contains($0) } ?? false,
             // In this session (⌘I) and the panel: where it stands, what to check, its topics.
             "bn": br?.now ?? "", "bc": br?.check.map { [$0, br?.checkURL ?? ""] as Any } ?? NSNull(),
-            "bt": (br?.topics ?? []).map { t in
-                ["t": t.title, "s": t.state, "x": t.status ?? "", "l": t.links] as [String: Any]
-            },
-            "bl": br?.later ?? [], "bd": br?.drift == true, "ba": Int(br?.at ?? 0), "pr": prs,
+            "bt": topicsJSON(e, br),
+            "bl": br?.v == 3 ? [] : br?.later ?? [], "bd": br?.drift == true, "ba": Int(br?.at ?? 0), "pr": prs,
             // A Claude login belongs to Claude sessions only: Codex, Grok and Antigravity show their own
             // name there, and a login card's filter does not list them.
             "lg": e.agent == "shell" ? NSNull() as Any : (e.agent == "claude" || e.agent == nil ? SBLogins.short(e.login_dir) : Self.otherAgents[e.agent!]?.name ?? e.agent!) as Any,

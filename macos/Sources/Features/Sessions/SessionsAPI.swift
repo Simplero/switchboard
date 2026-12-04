@@ -763,6 +763,14 @@ final class SessionsAPI {
                 title: req.json["title"] as? String)
             else { return (500, ["error": "no terminal"]) }
             return (200, ["id": made.id, "tab": made.tab, "ws": made.ws])
+        case ("POST", "/sb/topics"):
+            // For checks: a session's topics ({"k"}), with {"brief": {...}} put in first, {"set": [id, state|null]}
+            // as a right-click does, {"turns": id} as a click on a card does.
+            guard let k = req.json["k"] as? String else { return (400, ["error": "k"]) }
+            if let set = req.json["set"] as? [Any], let id = set.first as? String {
+                Switchboard.shared.setTopicState(k, id, set.count > 1 ? set[1] as? String : nil)
+            }
+            return (200, Switchboard.shared.topicCheck(k, brief: req.json["brief"], turns: req.json["turns"] as? String))
         case ("GET", "/sb/payload"):
             // For checks: what the sidebar gets now.
             return (200, Switchboard.shared.payloadObject())

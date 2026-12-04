@@ -69,11 +69,22 @@ final class SBDeploy {
         }
     }
 
+    /// One commit that goes out: its PR number (0: none in the message), the message's first
+    /// line without the PR number and the ENG- prefix, and who wrote it. `login` is the GitHub
+    /// user of the commit's author; for a squash merge that is the PR's author (also when SDev
+    /// merges it). `name` is the git author name ("Owais"), for the list.
+    struct Commit: Sendable {
+        let n: Int
+        let title: String
+        let login: String
+        let name: String
+    }
+
     /// What one look at GitHub found.
     struct Look: Sendable {
         var runs: [Run]? = nil
         var count: Int? = nil
-        var commits: [(Int, String)]? = nil
+        var commits: [Commit]? = nil
         var error: String? = nil
     }
 
@@ -81,7 +92,7 @@ final class SBDeploy {
         /// The newest runs (newest first), from the last look that worked.
         var runs: [Run] = []
         var count: Int?
-        var commits: [(Int, String)] = []
+        var commits: [Commit] = []
         var error: String?
         var lookedAt: Double = 0
         var comparedAt: Double = 0
@@ -127,7 +138,10 @@ final class SBDeploy {
             var o: [String: Any] = [
                 "id": b.id, "l": b.label, "to": b.to ?? "", "rw": b.running, "dw": b.done, "fw": b.failed,
                 "n": s.count.map { $0 as Any } ?? NSNull(),
-                "c": s.commits.map { [$0.0, $0.1] as [Any] },
+                // [number, title, who, mine]: mine (1) is a commit by your own GitHub login.
+                "c": s.commits.map { [$0.n, $0.title, Self.who($0), self.isMine($0) ? 1 : 0] as [Any] },
+                "repo": b.repo,
+                "me": me != nil,
                 "act": active.map { $0.json(["me": me != nil && $0.by == me]) } ?? NSNull(),
                 "last": last.map { $0.json() } ?? NSNull(),
                 "okAt": ok.map { Int($0.updated) as Any } ?? NSNull(),
@@ -138,6 +152,24 @@ final class SBDeploy {
             if b.tag == nil { o["n"] = NSNull() }
             return o
         }
+    }
+
+    private func isMine(_ c: Commit) -> Bool {
+        guard let me, !me.isEmpty else { return false }
+        return c.login.caseInsensitiveCompare(me) == .orderedSame
+    }
+
+    /// The name the list shows for a commit's author: the git name, else the login. A bot shows
+    /// as its app ("simplero-sdev-bot[bot]" → "SDev").
+    nonisolated static func who(_ c: Commit) -> String {
+        let bot = c.login.hasSuffix("[bot]") || c.name.hasSuffix("[bot]")
+        if bot {
+            let l = (c.login.isEmpty ? c.name : c.login).replacingOccurrences(of: "[bot]", with: "")
+            if l.lowercased().contains("sdev") { return "SDev" }
+            return l.replacingOccurrences(of: "-bot", with: "")
+        }
+        let n = c.name.trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? c.login : n
     }
 
     private var cardsJSON: Data? { try? JSONSerialization.data(withJSONObject: cards, options: [.sortedKeys]) }
@@ -204,11 +236,13 @@ final class SBDeploy {
             if r.code == 0, let runs = parseRuns(r.out) { l.runs = runs } else { l.error = message(r, "GitHub did not list the runs of \(b.workflow).") }
         } else { l.error = "gh did not answer." }
         if compare, let tag = b.tag {
-            // Only the count and each commit's first line: the full answer lists every file. GitHub
-            // lists at most the newest 250 commits; the question says how many older ones it left out.
-            let jq = "{ahead_by, msgs: [.commits[] | .commit.message | split(\"\\n\")[0]]}"
+            // Only the count and each commit's first line and author: the full answer lists every
+            // file. GitHub lists at most the newest 250 commits; the question says how many older
+            // ones it left out. The commit's author is the PR's author (squash merges), so no
+            // lookup per PR.
+            let jq = "{ahead_by, cs: [.commits[] | {m: (.commit.message | split(\"\\n\")[0]), l: (.author.login // \"\"), a: (.commit.author.name // \"\")}]}"
             if let r = run(gh, ["api", "repos/\(b.repo)/compare/\(tag)...\(b.ref)", "--jq", jq], timeout: 20) {
-                if r.code == 0, let (n, msgs) = parseCompare(r.out) { l.count = n; l.commits = msgs.reversed().map(commitLine) }
+                if r.code == 0, let (n, cs) = parseCompare(r.out) { l.count = n; l.commits = cs.reversed() }
                 else if l.error == nil { l.error = message(r, "GitHub did not compare \(tag) with \(b.ref).") }
             }
         }
@@ -231,13 +265,25 @@ final class SBDeploy {
         }
     }
 
-    nonisolated static func parseCompare(_ out: String) -> (Int, [String])? {
+    /// The count and the commits, oldest first: from the jq answer (`cs`), an older one (`msgs`,
+    /// first lines only) or GitHub's full answer (`commits`).
+    nonisolated static func parseCompare(_ out: String) -> (Int, [Commit])? {
         guard let j = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
               let n = (j["ahead_by"] as? NSNumber)?.intValue else { return nil }
-        if let msgs = j["msgs"] as? [String] { return (n, msgs) }
+        func commit(_ msg: String, _ login: String, _ name: String) -> Commit {
+            let (num, title) = commitLine(msg)
+            return Commit(n: num, title: title, login: login, name: name)
+        }
+        if let cs = j["cs"] as? [[String: Any]] {
+            return (n, cs.map { commit($0["m"] as? String ?? "", $0["l"] as? String ?? "", $0["a"] as? String ?? "") })
+        }
+        if let msgs = j["msgs"] as? [String] { return (n, msgs.map { commit($0, "", "") }) }
         let commits = (j["commits"] as? [[String: Any]]) ?? []
-        let msgs = commits.compactMap { (($0["commit"] as? [String: Any])?["message"] as? String)?.split(separator: "\n").first.map(String.init) }
-        return (n, msgs)
+        return (n, commits.compactMap { o in
+            let c = o["commit"] as? [String: Any]
+            guard let msg = (c?["message"] as? String)?.split(separator: "\n").first.map(String.init) else { return nil }
+            return commit(msg, (o["author"] as? [String: Any])?["login"] as? String ?? "", (c?["author"] as? [String: Any])?["name"] as? String ?? "")
+        })
     }
 
     /// "ENG-47825: Release skill: first Play submission (#44222)" → (44222, "Release skill: first Play submission").

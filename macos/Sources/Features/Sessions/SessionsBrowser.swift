@@ -1472,9 +1472,10 @@ private struct BrowserToolbar: View {
         GeometryReader { g in
             let f = fit(g.size.width)
             HStack(spacing: 6) {
-                icon("chevron.left", "Back") { page.goBack() }.disabled(!page.canGoBack)
-                icon("chevron.right", "Forward") { page.goForward() }.disabled(!page.canGoForward)
-                icon(page.loading ? "xmark" : "arrow.clockwise", page.loading ? "Stop loading" : "Reload this page") {
+                icon("chevron.left", "Back", key: "⌘←") { page.goBack() }.disabled(!page.canGoBack)
+                icon("chevron.right", "Forward", key: "⌘→") { page.goForward() }.disabled(!page.canGoForward)
+                icon(page.loading ? "xmark" : "arrow.clockwise", page.loading ? "Stop loading" : "Reload this page",
+                     key: page.loading ? "⌘." : "⌘R") {
                     if page.loading { page.stopLoading() } else { page.reloadPage() }
                 }
                 let shown = fitting(g.size.width, f)
@@ -1493,13 +1494,14 @@ private struct BrowserToolbar: View {
         .overlay(alignment: .bottom) { Rectangle().fill(BP.line).frame(height: 1) }
     }
 
-    private func icon(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+    /// An icon button: its tooltip says what it does and its key.
+    private func icon(_ symbol: String, _ help: String, key: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
                 .frame(width: 30, height: 30).contentShape(Rectangle())
         }
         .buttonStyle(IconButtonStyle())
-        .help(help)
+        .help("\(help) (\(key))")
         .accessibilityLabel(help)
     }
 

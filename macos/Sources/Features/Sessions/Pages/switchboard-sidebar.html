@@ -60,10 +60,22 @@ button{font:inherit;color:inherit;cursor:default}
 .depbtn .lg{text-decoration:underline;text-underline-offset:2px}
 .depbtn:disabled{opacity:.8}
 .depbtn:disabled:hover{background:var(--sunk)}
-#depform .dflist{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--ink2);min-width:0;max-height:min(340px,calc(100vh - 220px));overflow-y:auto;overscroll-behavior:contain}
-#depform .dflist div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
-#depform .dflist .num{color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
-#depform .dflist .more{color:var(--muted2)}
+/* What goes out, as on the SDev kiosk: "#44434" (a link to the PR: monospace, bold, accent) then
+   the title (up to two lines; all of it on hover), a rule between rows, who wrote it on the right.
+   Yours first: bold title, a tinted band and a bar at its left edge (never color alone), then Others. */
+#depform .dflist{display:flex;flex-direction:column;font-size:13.5px;line-height:1.38;color:var(--ink);min-width:0;max-height:min(360px,calc(100vh - 220px));overflow-y:auto;overscroll-behavior:contain;margin:0 -4px}
+#depform .dflist .grp{flex:none;display:flex;align-items:baseline;gap:6px;padding:8px 8px 4px;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+#depform .dflist .grp:first-child{padding-top:0}
+#depform .dflist .grp .ct{font-weight:600;letter-spacing:0;text-transform:none;color:var(--muted2);font-size:11px}
+#depform .dflist .pr{flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:9px;align-items:baseline;padding:6px 8px;border-top:1px solid var(--line)}
+#depform .dflist .grp + .pr{border-top-color:transparent}
+#depform .dflist .pr .num{font:600 12.5px/1.38 "SF Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:var(--accent);text-decoration:none;cursor:default;border-radius:3px;outline-offset:2px}
+#depform .dflist .pr .num:hover{text-decoration:underline;text-underline-offset:2px}
+#depform .dflist .pr .t{min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+#depform .dflist .pr .by{font-size:12px;color:var(--muted);white-space:nowrap;max-width:110px;overflow:hidden;text-overflow:ellipsis}
+#depform .dflist .pr.mine{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent);border-top-color:transparent;border-radius:6px;margin-top:2px}
+#depform .dflist .pr.mine .t{font-weight:700}
+#depform .dflist .more{flex:none;padding:6px 8px;color:var(--muted2);font-size:12px;border-top:1px solid var(--line)}
 #depform .ft .newbtn{padding:5px 12px;font-size:12.5px}
 /* Your Claude subscriptions, next to New session: how much of the week is left, and how the
    week has gone. A click shows only that login's sessions. Room on the right for the sidebar button. */
@@ -1358,9 +1370,18 @@ function openDep(id){
   depOpen = id;
   const to = b.to ? ' to ' + b.to : '';
   $('#dfhead').textContent = b.n != null ? `${b.l} ${plural(b.n, 'commit')}${to}?` : b.to ? `${b.l}${to}?` : `Run “${b.l}”?`;
-  // Every commit, newest first; a long list scrolls. GitHub lists at most the newest 250.
-  const c = b.c || [];
-  $('#dflist').innerHTML = c.map(([n, t]) => `<div>${n ? `<span class="num">#${n}</span> ` : ''}${esc(t)}</div>`).join('')
+  // Every commit, newest first: yours (your GitHub login wrote it), then everyone else's. A long
+  // list scrolls. GitHub lists at most the newest 250.
+  const c = b.c || [], mine = c.filter(x => x[3]), others = c.filter(x => !x[3]);
+  const row = ([n, t, who, me]) => {
+    const url = n && b.repo ? `https://github.com/${b.repo}/pull/${n}` : '';
+    return `<div class="pr${me ? ' mine' : ''}" title="${esc(t)}">`
+      + (url ? `<a class="num" href="${esc(url)}" data-prurl="${esc(url)}" title="Open #${n} on GitHub">#${n}</a>` : '<span></span>')
+      + `<span class="t">${esc(t)}</span><span class="by">${me ? '' : esc(who || '')}</span></div>`;
+  };
+  const grp = (word, list) => `<div class="grp">${word}<span class="ct">${list.length}</span></div>` + list.map(row).join('');
+  // Your login not known yet (gh did not say): one list, no headings.
+  $('#dflist').innerHTML = (mine.length ? grp('Yours', mine) : '') + (others.length ? (b.me || mine.length ? grp('Others', others) : others.map(row).join('')) : '')
     + (b.n > c.length && c.length ? `<div class="more">… ${plural(b.n - c.length, 'older commit')} not listed</div>` : '');
   $('#dflist').hidden = !c.length;
   $('#dfhint').textContent = b.last && b.last.c !== 'success' ? `The last run ${b.last.c === 'cancelled' ? 'was canceled' : 'failed'}.` : '';
@@ -1689,6 +1710,7 @@ document.addEventListener('click', e => {
   if (t.closest('#scrim')){ closeDep(); closeNew(); return; }
   const df = t.closest('[data-df]');
   if (df){ if (df.dataset.df === 'go' && depOpen) op({op: 'deploy', id: depOpen}); closeDep(); return; }
+  const pu = t.closest('#depform [data-prurl]'); if (pu){ e.preventDefault(); bridge('openLink', {url: pu.dataset.prurl}); return; }
   if (t.closest('#depform')) return;
   const du = t.closest('[data-depurl]'); if (du){ if (du.dataset.depurl) bridge('openLink', {url: du.dataset.depurl}); return; }
   const db = t.closest('[data-dep]'); if (db){ openDep(db.dataset.dep); return; }

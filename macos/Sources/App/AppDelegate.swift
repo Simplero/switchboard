@@ -226,6 +226,11 @@ class AppDelegate: NSObject,
             // Manual autofill via the `Edit => AutoFill` menu item still work as expected.
             "NSAutoFillHeuristicControllerEnabled": false,
         ])
+        // Switchboard: a tooltip shows after half a second at rest. AppKit's own wait (about 1.7 s
+        // without any movement for SwiftUI's .help) is so long that the tooltips seemed missing
+        // (Calvin, 2026-12-03: "I would love some tool tips on the buttons in the browser").
+        // A registered default: `defaults write … NSInitialToolTipDelay` still wins.
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

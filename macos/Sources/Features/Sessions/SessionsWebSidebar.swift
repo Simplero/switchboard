@@ -169,6 +169,13 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         webView.evaluateJavaScript("window.Sessions && Sessions.loginMoved && Sessions.loginMoved(...\(json))")
     }
 
+    /// A usage card's menu: hide that card (on false), show it again, or show every hidden card (nil).
+    func setCardShown(_ id: String?, _ on: Bool) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [id.map { $0 as Any } ?? NSNull(), on]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.Sessions && Sessions.setCardShown && Sessions.setCardShown(...\(json))")
+    }
+
     func setFolder(_ path: String) {
         guard let data = try? JSONSerialization.data(withJSONObject: [path]),
               let json = String(data: data, encoding: .utf8) else { return }
@@ -357,9 +364,15 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             guard let k = body["k"] as? String, let s = store.payload?.s.first(where: { $0.k == k }) else { return }
             showMenu(for: s)
         case "subMenu":
-            // Right-click a login card at the top: Move all to.
-            guard let d = body["d"] as? String else { return }
-            let menu = loginCardMenu(for: d)
+            // Right-click a usage card at the top: Move all to (a Claude login), Hide this card, and
+            // Show <name> for each card you hid.
+            let d = body["d"] as? String
+            guard let card = body["card"] as? String ?? d else { return }
+            let menu: NSMenu
+            if let d = d { menu = loginCardMenu(for: d) } else { menuActions = []; menu = NSMenu() }
+            addCardItems(menu, card: card, last: body["last"] as? Bool == true,
+                         hidden: (body["hidden"] as? [[String]] ?? []).filter { $0.count == 2 })
+            guard !menu.items.isEmpty else { return }
             let point = webView.convert(webView.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
             menu.popUp(positioning: nil, at: point, in: webView)
         case "loginMenu":
@@ -653,6 +666,17 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             menu.addItem(item(waiting == 1 ? "Don’t move the 1 waiting session" : "Don’t move the \(waiting) waiting sessions") { sb.cancelLoginMoves(from: d) })
         }
         return menu
+    }
+
+    /// A usage card's own items: hide it, and bring back each card you hid. The page keeps the
+    /// list (`hidden`: id and name); the last card you see cannot hide, so one is always there.
+    private func addCardItems(_ menu: NSMenu, card: String, last: Bool, hidden: [[String]]) {
+        var items: [NSMenuItem] = []
+        if !last { items.append(item("Hide this card") { [weak self] in self?.setCardShown(card, false) }) }
+        for h in hidden { items.append(item("Show \(h[1])") { [weak self] in self?.setCardShown(h[0], true) }) }
+        if hidden.count > 1 { items.append(item("Show all hidden cards") { [weak self] in self?.setCardShown(nil, true) }) }
+        if !items.isEmpty && !menu.items.isEmpty { menu.addItem(.separator()) }
+        items.forEach { menu.addItem($0) }
     }
 
     private func showMenu(for s: SessionItem) {

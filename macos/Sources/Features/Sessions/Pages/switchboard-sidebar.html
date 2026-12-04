@@ -392,7 +392,7 @@ svg{flex-shrink:0}
   </div>
   <div id="cols"></div>
   <div id="scrim" hidden></div>
-  <div id="newform" hidden role="dialog" aria-label="New Claude session">
+  <div id="newform" hidden role="dialog" aria-label="New session">
     <div class="hd"><span id="nfhead"></span><button class="x" data-nf="cancel" title="Close (esc). What you wrote stays for next time.">×</button></div>
     <div class="pick" id="nfmachrow" hidden><span class="lbl">Machine</span><span class="logins" id="nfmachines"></span></div>
     <div class="pick"><span class="lbl">Folder</span><button id="dirbtn" class="dirbtn" data-nf="folder" title="The folder this session starts in. Click to pick another one. The next session starts in ~/Simplero again."></button></div>
@@ -578,6 +578,8 @@ window.Sessions = {
   // The app sends the sessions whenever something changes.
   setData(d){ data = d; LOGINS = loginList().map(l => l[0]); noteNeeds(); render(); },
   // Move all to: the list stops showing only one login, so the moved sessions do not look stopped.
+  // A usage card's menu: Hide this card (on false), Show <name> or Show all hidden cards (id null).
+  setCardShown(id, on){ setCardShown(id, on); },
   loginMoved(from, to){ if (loginFilter){ loginFilter = null; store.set('loginFilter', null); render(); } },
   setFocus(sf){
     noteNeeds();   // the session you leave keeps its place for another 30 s from now
@@ -1288,7 +1290,7 @@ function subHTML(d){
     ...(!out && LOGINS.some(leaving) && room === d ? ['Claude sessions of a login that is almost out or signed out move here: its week resets first.'] : []),
     ...((data.lmw || {})[d] ? [`${data.lmw[d]} of its sessions move to another login when their turn is over.`] : []),
     on ? 'Click to show the sessions of every login.' : `Click to show only the ${name} sessions.`,
-    'Right-click to move all its sessions to another login.'].join('\n');
+    'Right-click to move all its sessions to another login, or to hide this card.'].join('\n');
   return `<button class="subbtn${used != null && used >= 90 ? ' hi' : ''}" data-sub="${d}" aria-pressed="${on}" title="${esc(tip)}">`
     + `<span class="ln"><span class="nm">${on ? ic('check', 9, 3) : ''}${esc(name)}</span>`
     + (si ? `<span class="rs so${si.out ? '' : ' soon'}" aria-label="${si.out ? 'signed out' : 'sign-in can end ' + endWords(si.left)}">${ic('warn', 10, 2.6)}</span>` : '')
@@ -1314,7 +1316,8 @@ function agentSubHTML(a){
     used == null ? 'Usage not known yet.' : `${used}% of this ${per} used${reset ? ', resets in ' + inShort(reset) + ' (' + when(reset) + ')' : ''}.`,
     ...(a.h5 && a.h5.p != null ? [`${a.h5.p}% of the 5-hour window used.`] : []),
     ...(a.at && now - a.at > 1500 ? [`Last read ${ago(a.at)} ago.`] : []),
-    on ? 'Click to show the sessions of every login.' : `Click to show only the ${a.pr} sessions.`].join('\n');
+    on ? 'Click to show the sessions of every login.' : `Click to show only the ${a.pr} sessions.`,
+    'Right-click to hide this card.'].join('\n');
   return `<button class="subbtn${used != null && used >= 90 ? ' hi' : ''}" data-asub="${esc(f)}" aria-pressed="${on}" title="${esc(tip)}">`
     + `<span class="ln"><span class="nm">${on ? ic('check', 9, 3) : ''}<span class="nt">${esc(a.n || a.pr)}</span></span>`
     + (end ? `<span class="rs so" aria-label="${end.why === 'expired' ? 'sign-in token ran out' : 'signed out'}">${ic('warn', 10, 2.6)}</span>` : '')
@@ -1409,6 +1412,30 @@ function closeDep(){
 setInterval(() => document.querySelectorAll('#deprow .tm[data-since]').forEach(el => { el.textContent = mss(Date.now() / 1000 - +el.dataset.since); }), 1000);
 document.addEventListener('keydown', e => { if (depOpen && e.key === 'Escape'){ e.preventDefault(); closeDep(); } });
 
+// ---------- usage cards you hid ----------
+// Right-click a card › Hide this card. The page remembers them; a right-click on any card
+// shows them again (Show <name>). The last card you see cannot hide, so one is always there.
+let hiddenCards = store.get('hiddenCards', []);
+const shownLogins = () => LOGINS.filter(d => !hiddenCards.includes(d));
+const shownAgents = () => (data?.ause || []).filter(a => !hiddenCards.includes('agent:' + a.id));
+const cardName = id => {
+  if (!id.startsWith('agent:')) return loginName(id);
+  const a = (data?.ause || []).find(x => 'agent:' + x.id === id);
+  return a ? a.n || a.pr : id.slice(6);
+};
+// The hidden cards that still exist (a login or account that went away is not offered).
+const hiddenNow = () => hiddenCards.filter(id => LOGINS.includes(id) || (data?.ause || []).some(a => 'agent:' + a.id === id));
+function setCardShown(id, on){
+  if (on) hiddenCards = id == null ? [] : hiddenCards.filter(x => x !== id);
+  else if (id && !hiddenCards.includes(id)){
+    hiddenCards.push(id);
+    // The list showed only this card's sessions: with the card gone, show every login again.
+    if (loginFilter === id){ loginFilter = null; store.set('loginFilter', null); }
+  }
+  store.set('hiddenCards', hiddenCards);
+  render();
+}
+
 function render(){
   renderNow();
   if (awaySig !== null && rowSig() !== awaySig){ awaySig = null; bridge('movedAway'); }
@@ -1418,10 +1445,10 @@ function renderNow(){
   // Not while the mouse button is down: a row rebuilt under the mouse loses the click.
   if (drag || pressing){ renderLater = true; return; }
   const dep = data.dep || [];
-  $('#newbtns').innerHTML = `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New Claude session (⌘N): pick the folder and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
+  $('#newbtns').innerHTML = `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
     + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + `</span>`
-    + `<span id="subs"${LOGINS.length > 3 ? ' class="many"' : ''}>${LOGINS.map(subHTML).join('')}</span>`
-    + ((data.ause || []).length ? `<span id="asubs">${data.ause.map(agentSubHTML).join('')}</span>` : '');
+    + `<span id="subs"${shownLogins().length > 3 ? ' class="many"' : ''}>${shownLogins().map(subHTML).join('')}</span>`
+    + (shownAgents().length ? `<span id="asubs">${shownAgents().map(agentSubHTML).join('')}</span>` : '');
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
   seg('#colseg', [[1,'1'],[2,'2']], cols, v => { if (v !== cols) bridge('colsWidth', {factor: v / cols}); cols = v; store.set('cols', v); render(); });
@@ -1501,7 +1528,7 @@ const baseName = p => p.split('/').filter(Boolean).pop() || p;
 function nfStatus(){
   const lg = loginName(nf.login);
   const other = nf.agent !== 'claude';
-  $('#nfhead').innerHTML = `${ic('plus', 13, 2.4)} New ${esc(agentName(nf.agent))} session`;
+  $('#nfhead').innerHTML = `${ic('plus', 13, 2.4)} New session`;
   $('#nfagents').innerHTML = NEW_AGENTS.map(([a, n]) =>
     `<button class="newbtn" data-nf="agent" data-agent="${a}" aria-pressed="${nf.agent === a}" title="${a === 'claude' ? 'Claude Code' : `${n}, with no approval prompts (like your shell alias).`}">${esc(n)}${nf.agent === a ? ' ' + ic('check', 10, 2.8) : ''}</button>`).join('');
   $('#nfloginrow').hidden = other;
@@ -1551,7 +1578,8 @@ function openNew(login){
   nf.open = true; nf.login = login || (was ? nf.login : '') || lastLogin();
   if (!was){ nf.machine = lastMachine(); nf.agent = login ? 'claude' : lastAgent(); nf.tmux = store.get('newTmux', false) === true; }
   login = nf.login;
-  const r = $('#newbtns').getBoundingClientRect();
+  // Right under the New session button (the usage cards next to or under it are covered).
+  const r = $('#newdep > [data-new]').getBoundingClientRect();
   // The app draws the page wider while the form is open: the sidebar keeps the width it has now.
   if (!was){ document.documentElement.style.setProperty('--sbw', innerWidth + 'px'); document.documentElement.classList.add('wideform'); }
   $('#newform').style.top = (r.bottom + 6) + 'px';
@@ -1713,7 +1741,8 @@ document.addEventListener('click', e => {
   const pu = t.closest('#depform [data-prurl]'); if (pu){ e.preventDefault(); bridge('openLink', {url: pu.dataset.prurl}); return; }
   if (t.closest('#depform')) return;
   const du = t.closest('[data-depurl]'); if (du){ if (du.dataset.depurl) bridge('openLink', {url: du.dataset.depurl}); return; }
-  const db = t.closest('[data-dep]'); if (db){ openDep(db.dataset.dep); return; }
+  // A second click on the Deploy button closes its question.
+  const db = t.closest('[data-dep]'); if (db){ if (depOpen === db.dataset.dep) closeDep(); else openDep(db.dataset.dep); return; }
   const nfb = t.closest('[data-nf]');
   if (nfb){
     if (nfb.dataset.nf === 'go') submitNew();
@@ -1745,7 +1774,8 @@ document.addEventListener('click', e => {
     return;
   }
   if (t.closest('#newform')) return;
-  const nb = t.closest('[data-new]'); if (nb){ openNew(nb.dataset.new); return; }
+  // A second click on New session closes the form (its draft stays).
+  const nb = t.closest('[data-new]'); if (nb){ if (nf.open && nb.closest('#newdep')) closeNew(true); else openNew(nb.dataset.new); return; }
   if (t.closest('[data-newq]')){ newFromQuery(); return; }
   const si = t.closest('[data-signin]');
   if (si){ op({op: 'signin', login: si.dataset.signin}); return; }
@@ -1796,8 +1826,15 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('contextmenu', e => {
   // A login card: Move all to (its sessions go to another login).
-  const sub = e.target.closest('.subbtn[data-sub]');
-  if (sub){ e.preventDefault(); bridge('subMenu', {d: sub.dataset.sub}); return; }
+  // Any usage card: Hide this card, and Show <name> for each card you hid.
+  const sub = e.target.closest('.subbtn[data-sub], .subbtn[data-asub]');
+  if (sub){
+    e.preventDefault();
+    const id = sub.dataset.sub || sub.dataset.asub;
+    bridge('subMenu', {d: sub.dataset.sub || null, card: id, last: shownLogins().length + shownAgents().length <= 1,
+                       hidden: hiddenNow().map(h => [h, cardName(h)])});
+    return;
+  }
   const row = e.target.closest('[data-k]');
   if (row && (row.dataset.k.startsWith('conv:') || row.dataset.k === '__deep' || row.dataset.k === '__new')){ e.preventDefault(); return; }
   if (row){ e.preventDefault(); bridge('menu', {k: row.dataset.k}); }

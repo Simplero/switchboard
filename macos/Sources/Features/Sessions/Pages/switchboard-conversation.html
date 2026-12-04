@@ -233,7 +233,7 @@ function foot(){
   const bits = [];
   if (r) bits.push(esc(agentName(r)) + (r.a === 'claude' || !r.a ? (r.lg ? ' · ' + esc(r.lg) : '') : ''));
   if (err) bits.push(`<span class="err">✕ ${esc(err)}</span>`);
-  bits.push(`<button data-act="terminal">Terminal</button> <kbd>⌘⇧J</kbd>`);
+  bits.push(`<button data-act="terminal">Terminal</button> <kbd>⌘J</kbd>`);
   $('#foot').innerHTML = bits.join(' · ');
 }
 

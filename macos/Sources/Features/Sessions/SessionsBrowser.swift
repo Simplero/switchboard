@@ -9,7 +9,7 @@ import WebKit
 //
 // - Tabs: web pages on the left, Simplero Docs on the right (amber, with a page sign ▤).
 // - Toolbar: back, forward, reload, the address (a web address, or words to search for),
-//   Note (⌘J), Bigger (⌘\), Pop out.
+//   Note (⌘⇧J), Bigger (⌘\), Pop out.
 // - The sticky note: the session's text, then yours ("You"). A small note over the window that
 //   takes no room of its own. It starts over the right edge of the terminal, just left of the
 //   page, so it does not cover the page; drag it by its top bar to any place (also over the
@@ -534,7 +534,7 @@ final class SessionBrowser: ObservableObject {
         return parts.joined(separator: " — ")
     }
 
-    /// ⌘J: the note shows and takes the keyboard; again (while it has the keyboard) it hides.
+    /// ⌘⇧J: the note shows and takes the keyboard; again (while it has the keyboard) it hides.
     func toggleNote() {
         if noteShown && !noteFolded && noteHasKeyboard {
             noteShown = false
@@ -664,7 +664,7 @@ final class SessionBrowser: ObservableObject {
 ///   ⌘⇧← ⌘⇧→ and ⌃⇧⇥ ⌃⇥ the tab before, after (⌘⇧← ⌘⇧→ select text in a text field instead)
 ///   ⌥⌘I the page's developer tools (Chrome's DevTools, Safari's Web Inspector)
 /// ⌘[ ⌘] stay the sessions' back and forward, ⌘⇧[ ⌘⇧] stay Ghostty's, ⌘1…⌘9 stay Switchboard's
-/// (the session's terminal tabs) (Calvin, 2026-11-29: "keep cmd-[] for the sessions"). ⌘F ⌘G
+/// (⌘1 ⌘2 the sidebar's columns) (Calvin, 2026-11-29: "keep cmd-[] for the sessions"). ⌘F ⌘G
 /// ⇧⌘G find (SessionsSidebar).
 @MainActor
 enum BrowserKeys {
@@ -884,7 +884,7 @@ extension SessionsDocPanes {
     /// Dvorak the keys sit elsewhere). True when the key was the browser's.
     ///   ⌘L   open the browser, the keyboard in the address field
     ///   ⌘\   Bigger / Smaller
-    ///   ⌘J   show the note with the keyboard in it; again, hide it
+    ///   ⌘⇧J  show the note with the keyboard in it; again, hide it (⌘J is Conversation | Terminal)
     ///   ⌘⇧O  open the page in front in your own browser (its tab stays)
     ///   ⌘⇧M  the tab in front as on a phone (iPhone 16), or full width again
     ///   ⌘B   hide the browser, or show it again (its tabs and all stay); no tabs yet: as ⌘L.
@@ -919,6 +919,11 @@ extension SessionsDocPanes {
                 if !event.isARepeat { f.setPhone(!f.phone) }
                 return true
             }
+            // ⌘⇧J: the note shows with the keyboard in it; again, it hides (while the browser shows).
+            if ch == "j", let b, b.isOpen {
+                if !event.isARepeat { b.toggleNote() }
+                return true
+            }
             guard ch == "t", inBrowser, let b else { return false }
             if !event.isARepeat { b.reopenClosed() }
             return true
@@ -943,10 +948,6 @@ extension SessionsDocPanes {
         case "\\":
             guard let b, b.isOpen, !b.popped else { return false }
             if !event.isARepeat { b.setBig(!b.big) }
-            return true
-        case "j":
-            guard let b, b.isOpen else { return false }
-            if !event.isARepeat { b.toggleNote() }
             return true
         case "t":
             guard inBrowser, let b else { return false }
@@ -1409,7 +1410,7 @@ private struct BrowserToolbar: View {
                                 help: "1Password: open the 1Password extension (fill, save, sign in)", primary: false) { OnePasswordPopover.show() })
             }
         }
-        out.append(Pill(symbol: "pencil", word: "Note", key: "⌘J", help: "Note: show the sticky note, with the keyboard in it (⌘J)", primary: false) { browser.toggleNote() })
+        out.append(Pill(symbol: "pencil", word: "Note", key: "⌘⇧J", help: "Note: show the sticky note, with the keyboard in it (⌘⇧J)", primary: false) { browser.toggleNote() })
         // Phone: on, it is filled and has a check mark (not only another color).
         out.append(Pill(symbol: page.phone ? "checkmark" : "iphone", word: "Phone", key: "⌘⇧M",
                         help: page.phone ? "Phone is on: the page shows as on an iPhone. Click to show it full width again (⌘⇧M)"
@@ -2013,7 +2014,7 @@ final class PhoneBezel: NSView {
 }
 
 /// The sticky note: the session's text, then yours. Drag it by its top bar; – folds it,
-/// ✕ hides it (⌘J shows it again).
+/// ✕ hides it (⌘⇧J shows it again).
 struct StickyNoteView: View {
     @ObservedObject var browser: SessionBrowser
     /// A drag: where the mouse and the note were when it started.
@@ -2124,7 +2125,7 @@ struct StickyNoteView: View {
             }
             .noteZone("close")
             .buttonStyle(.plain)
-            .help("Hide the note (⌘J shows it again)")
+            .help("Hide the note (⌘⇧J shows it again)")
             .accessibilityLabel("Hide the note")
         }
         .font(.system(size: 12))

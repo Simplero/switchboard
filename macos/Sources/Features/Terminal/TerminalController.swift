@@ -8,7 +8,7 @@ import GhosttyKit
 class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Controller {
     /// Switchboard: all sessions are tabs of one window (the macOS tab bar is hidden).
     /// The tabs of one session share this id; the panel above the terminal shows
-    /// them, and tab keys (next, previous, ⌘1…9) stay inside the session.
+    /// them, and tab keys (next, previous, goto_tab) stay inside the session.
     var sessionsWorkspace = UUID().uuidString
 
     /// Switchboard: a spare (SBSpares): Claude started ahead of time in a window that is

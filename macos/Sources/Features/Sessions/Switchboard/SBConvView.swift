@@ -6,7 +6,7 @@ import Foundation
 /// transcript (SBConversation), not its screen. What you type goes into the terminal.
 ///
 /// It is per session, and the terminal is the default: a session shows it only after you flip
-/// its switch (the panel's Conversation | Terminal, or ⌘⇧J). The terminal keeps running under it.
+/// its switch (the panel's Conversation | Terminal, or ⌘J). The terminal keeps running under it.
 @MainActor
 final class SBConvView: ObservableObject {
     static let shared = SBConvView()

@@ -272,9 +272,9 @@ function stageHTML(s){
 // Conversation | Terminal: the session's conversation drawn like the Claude app, or its terminal (the default).
 function convSeg(s){
   const on = (ctx.conv || []).includes(s.k);
-  return `<span class="seg" role="group" aria-label="Show the conversation or the terminal (⌘⇧J)">`
-    + `<button data-act="conv" data-k="${esc(s.k)}" data-on="1" aria-pressed="${on}" title="Show the conversation, like the Claude app (⌘⇧J). The terminal keeps running under it.">${ic('chat',11,2.2)} Conversation</button>`
-    + `<button data-act="conv" data-k="${esc(s.k)}" data-on="0" aria-pressed="${!on}" title="Show the terminal (⌘⇧J)">${ic('term',11,2.4)} Terminal</button></span>`;
+  return `<span class="seg" role="group" aria-label="Show the conversation or the terminal (⌘J)">`
+    + `<button data-act="conv" data-k="${esc(s.k)}" data-on="1" aria-pressed="${on}" title="Show the conversation, like the Claude app (⌘J). The terminal keeps running under it.">${ic('chat',11,2.2)} Conversation</button>`
+    + `<button data-act="conv" data-k="${esc(s.k)}" data-on="0" aria-pressed="${!on}" title="Show the terminal (⌘J)">${ic('term',11,2.4)} Terminal</button></span>`;
 }
 
 function render(){

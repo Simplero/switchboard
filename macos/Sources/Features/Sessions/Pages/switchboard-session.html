@@ -198,7 +198,7 @@ function turnsOf(r, t){
   if (!(got.turns || []).length) return `<div class="turns"><div class="reading">This part of the conversation is not in its file any more.</div></div>`;
   const body = got.turns.map(x => `<div class="turn">
       <h4>${x.w === 'first' ? 'Came up' : 'Latest'} <span>· ${esc(when(x.at))}${x.tools ? ` · ${x.tools} tool call${x.tools === 1 ? '' : 's'}` : ''}</span>
-        <button class="toconv" data-conv="${esc(x.u || '')}" data-at="${x.at || 0}" data-topic-i="${esc(t.i)}" title="Open the conversation view of this session at this message. The panel's Terminal button (or ⌘⇧J) shows the terminal again.">Show in conversation ›</button></h4>
+        <button class="toconv" data-conv="${esc(x.u || '')}" data-at="${x.at || 0}" data-topic-i="${esc(t.i)}" title="Open the conversation view of this session at this message. The panel's Terminal button (or ⌘J) shows the terminal again.">Show in conversation ›</button></h4>
       <div class="you">${esc(x.ask)}</div>
       ${x.answer ? `<div class="ans">${md(x.answer)}</div>` : '<div class="reading">No answer in this turn yet.</div>'}
     </div>`).join('');

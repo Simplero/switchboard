@@ -388,7 +388,7 @@ svg{flex-shrink:0}
     <div id="signin" class="oklist" hidden></div>
     <div id="approve" class="oklist" hidden></div>
     <div id="pins" class="pins" hidden></div>
-    <div class="row"><span class="cap">Columns</span><span class="seg" id="colseg"></span></div>
+    <div class="row" title="One column (⌘1) or two (⌘2)"><span class="cap">Columns</span><span class="seg" id="colseg"></span></div>
   </div>
   <div id="cols"></div>
   <div id="scrim" hidden></div>
@@ -623,6 +623,8 @@ window.Sessions = {
   focusSearch(){ cur = null; q.focus(); q.select(); if (!cur) cur = initialCursor(); applyCursor(true); },
   // ⌘N: the New session form.
   openNewForm(){ if (query){ clearSearch(); render(); } openNew(); },
+  // ⌘1 ⌘2: one column or two.
+  setCols(n){ setCols(n); },
   // The app moved the page to the window the cursor just brought to the front.
   refocus(){ clearTimeout(blurTimer); q.focus(); setKbd(true); },
 };
@@ -1017,6 +1019,8 @@ function deepHTML(){
     ${!deepBusy && ix ? `<div class="ixnote">${ic('dots',11,2.4)}<span>Reading your conversations${ixState.todo ? ` (${ixState.done.toLocaleString()} of ${ixState.todo.toLocaleString()})` : ''}. Some do not show yet.</span></div>` : ''}`;
 }
 
+// One column or two (the 1 | 2 switch, or ⌘1 ⌘2): 2 → 1 halves the sidebar, 1 → 2 doubles it.
+function setCols(v){ if (v !== cols) bridge('colsWidth', {factor: v / cols}); cols = v; store.set('cols', v); render(); }
 function seg(id, options, value, onPick){
   const el = $(id);
   el.innerHTML = options.map(([v, label]) => `<button aria-pressed="${v===value}" data-v="${v}">${label}</button>`).join('');
@@ -1451,7 +1455,7 @@ function renderNow(){
     + (shownAgents().length ? `<span id="asubs">${shownAgents().map(agentSubHTML).join('')}</span>` : '');
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
-  seg('#colseg', [[1,'1'],[2,'2']], cols, v => { if (v !== cols) bridge('colsWidth', {factor: v / cols}); cols = v; store.set('cols', v); render(); });
+  seg('#colseg', [[1,'1'],[2,'2']], cols, setCols);
   renderPins();
 
   const host = $('#cols');

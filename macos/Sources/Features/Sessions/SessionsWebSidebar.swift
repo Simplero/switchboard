@@ -231,6 +231,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         webView.evaluateJavaScript("window.Sessions && Sessions.openNewForm && Sessions.openNewForm()")
     }
 
+    /// ⌘1 ⌘2: one column or two, as a click on the sidebar's 1 | 2 switch.
+    func setColumns(_ n: Int) {
+        webView.evaluateJavaScript("window.Sessions && Sessions.setCols && Sessions.setCols(\(n))")
+    }
+
     func focusSearch(tries: Int = 10) {
         // Just shown (⌘P with the sidebar hidden): the page joins the window a moment later.
         guard let w = webView.window, w.isKeyWindow || tries == 0 else {

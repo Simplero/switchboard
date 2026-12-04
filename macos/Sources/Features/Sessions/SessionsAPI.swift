@@ -1731,7 +1731,7 @@ final class SessionsAPI {
         }
     }
 
-    /// ⌘1…⌘9: tab n of this session (⌘9: its last tab).
+    /// Tab n of this session (9: its last tab), for the local API's "tab" route.
     static func gotoSessionTab(_ n: Int, from controller: TerminalController) {
         let tabs = controller.sessionTabWindows
         guard let target = n == 9 ? tabs.last : (n >= 1 && n <= tabs.count ? tabs[n - 1] : nil),

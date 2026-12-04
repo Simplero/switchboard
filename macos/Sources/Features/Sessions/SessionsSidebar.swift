@@ -152,7 +152,7 @@ final class SessionsStore: ObservableObject {
                r === page || r.isDescendant(of: page) {
                 return event
             }
-            // The browser's keys: ⌘L, ⌘\, ⌘J, and ⌘T ⌘W ⌘⇧T while the browser has the keyboard.
+            // The browser's keys: ⌘L, ⌘\, ⌘⇧J, and ⌘T ⌘W ⌘⇧T while the browser has the keyboard.
             if SessionsDocPanes.shared.handleKey(event) { return nil }
             // ⌘F ⌘G ⇧⌘G while the pane's page has you (the page or its find field has the keyboard,
             // or you last clicked there): find on that page, not in the terminal. After you were in
@@ -220,16 +220,26 @@ final class SessionsStore: ObservableObject {
                 if !event.isARepeat { SessionsDocPanes.shared.toggle(.board) }
                 return nil
             }
-            // ⌘⇧J: Conversation | Terminal for the session in front. J by the character the layout
-            // types, not the key code.
-            if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "j" {
+            // ⌘J: Conversation | Terminal for the session in front (also while the browser is
+            // open: its note is ⌘⇧J). J by the character the layout types, not the key code.
+            // (Calvin, 2026-12-04: "Why not just command j? Make all the keyboard commands as
+            // simple as possible.")
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "j" {
                 if !event.isARepeat, let sf = SessionsStore.shared.focusedSurfaceID,
                    let k = SBConvView.key(surfaces: [sf]) { SBConvView.shared.toggle(k) }
                 return nil
             }
-            // ⌃⌘S: show or hide the sessions sidebar (as Finder's sidebar). S by the character
-            // the layout types, not the key code.
-            if mods == [.command, .control], event.charactersIgnoringModifiers?.lowercased() == "s" {
+            // ⌘⇧J with no browser open (with one, it is the browser's note, SessionsDocPanes):
+            // nothing. Ghostty's own ⌘⇧J would paste the screen's text as a file into the terminal.
+            if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "j" {
+                return nil
+            }
+            // ⌘S: show or hide the sessions sidebar. S by the character the layout types, not the
+            // key code. While a page in the browser has the keyboard, ⌘S is the page's (a web
+            // editor's Save, such as Simplero's inline editor).
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "s" {
+                let r = (event.window ?? NSApp.keyWindow)?.firstResponder as? NSView
+                if SessionsDocPanes.shared.pages.values.contains(where: { $0.hasPage(r) }) { return event }
                 if !event.isARepeat {
                     let d = UserDefaults.standard, key = "sessions.sidebar.visible"
                     d.set(!(d.object(forKey: key) as? Bool ?? true), forKey: key)
@@ -271,11 +281,17 @@ final class SessionsStore: ObservableObject {
                         SessionsWeb.shared.openNewForm()
                     }
                     return nil
-                case let c? where c.count == 1 && "123456789".contains(c):
-                    // ⌘1…⌘9: tabs of this session only (macOS would count every session's
-                    // tabs, since they are all tabs of the one window). ⌘9 is the last one.
-                    guard let controller = (event.window ?? NSApp.keyWindow)?.windowController as? TerminalController else { break }
-                    SessionsAPI.gotoSessionTab(Int(c) ?? 1, from: controller)
+                case "1", "2":
+                    // ⌘1 ⌘2: the sidebar shows one column or two, as its 1 | 2 switch (the
+                    // same width change, the same stored value). A hidden sidebar shows.
+                    if !event.isARepeat {
+                        UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                        SessionsWeb.shared.setColumns(event.charactersIgnoringModifiers == "1" ? 1 : 2)
+                    }
+                    return nil
+                case let c? where c.count == 1 && "3456789".contains(c):
+                    // ⌘3…⌘9: nothing. They were the session's tabs; tabs keep ⌃⇥ ⌃⇧⇥ and
+                    // ⌘⇧← ⌘⇧→. Taken here so Ghostty's goto_tab (and the tab bar's ⌘n) do not fire.
                     return nil
                 default: break
                 }
@@ -650,7 +666,7 @@ struct SessionsSidebarContainer<Content: View>: View {
                             .padding(8)
                     }
                     .buttonStyle(.plain)
-                    .help("Hide the sessions sidebar (⌃⌘S)")
+                    .help("Hide the sessions sidebar (⌘S)")
                     .opacity(form.open ? 0 : 1)
                 }
                     .frame(width: width)
@@ -666,7 +682,7 @@ struct SessionsSidebarContainer<Content: View>: View {
                         .frame(width: 22).frame(maxHeight: .infinity, alignment: .top).padding(.top, 10)
                 }
                 .buttonStyle(.plain)
-                .help("Show the sessions sidebar (⌃⌘S)")
+                .help("Show the sessions sidebar (⌘S)")
             }
             VStack(spacing: 0) {
                 WebBanner()

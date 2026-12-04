@@ -199,7 +199,8 @@ final class SessionsAPI {
                     if req.method == "POST", req.path == "/sb/eval", req.headers["x-token"] == self.token {
                         // For checks: run JavaScript in the sidebar or the panel page (or, with "pane":
                         // <terminal id>, the page next to that terminal's session) and return its result.
-                        let page = req.json["page"] as? String == "banner" ? SessionsWeb.banner : SessionsWeb.shared
+                        let pg = req.json["page"] as? String
+                        let page = pg == "banner" ? SessionsWeb.banner : pg == "conv" ? SessionsWeb.conv : SessionsWeb.shared
                         let web: WKWebView = page.webView
                         if let pid = req.json["pane"] as? String, let view = SessionsAPI.surface(id: pid),
                            let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
@@ -331,7 +332,7 @@ final class SessionsAPI {
                     if req.method == "GET", req.path == "/sb/snap", req.headers["x-token"] == self.token {
                         // For checks: a picture of the sidebar or the panel page (window pictures leave web views blank).
                         // ?page=board / session: that tool page.
-                        let page = req.query["page"] == "banner" ? SessionsWeb.banner : SessionsWeb.shared
+                        let page = req.query["page"] == "banner" ? SessionsWeb.banner : req.query["page"] == "conv" ? SessionsWeb.conv : SessionsWeb.shared
                         var web: WKWebView = page.webView
                         if let t = req.query["page"].flatMap(SBToolPage.Kind.init(rawValue:)) { web = SessionsDocPanes.shared.toolPage(t).webView }
                         // ?pane=<terminal id>: the page next to that terminal's session (either engine).
@@ -763,6 +764,14 @@ final class SessionsAPI {
                 title: req.json["title"] as? String)
             else { return (500, ["error": "no terminal"]) }
             return (200, ["id": made.id, "tab": made.tab, "ws": made.ws])
+        case ("POST", "/sb/convview"):
+            // For checks: the conversation view of a session ({"k"}): {"on": true|false} flips it,
+            // {"at": message id} opens it there (as Show in conversation does).
+            guard let k = req.json["k"] as? String else { return (400, ["error": "k"]) }
+            if let at = req.json["at"] as? String { SBConvView.shared.show(k, at: at) }
+            else if let on = req.json["on"] as? Bool { SBConvView.shared.set(k, on) }
+            return (200, ["on": Array(SBConvView.shared.on).sorted(), "shown": SessionsWeb.conv.convKey ?? NSNull(),
+                          "inWindow": SessionsWeb.conv.webView.window != nil])
         case ("POST", "/sb/topics"):
             // For checks: a session's topics ({"k"}), with {"brief": {...}} put in first, {"set": [id, state|null]}
             // as a right-click does, {"turns": id} as a click on a card does.

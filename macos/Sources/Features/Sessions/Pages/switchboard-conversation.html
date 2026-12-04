@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Conversation</title>
+<style>
+/* The conversation view (to try out): a session's conversation drawn like the Claude app, the
+   same for Claude, Codex, Grok and Antigravity. It reads the agent's transcript; what you type
+   goes into the terminal under it. Switchboard's own colors, light and dark. Color is never the
+   only signal: a failed tool has ✕ and the word "failed", running has ↻ and "running". */
+:root{
+  color-scheme: light dark;
+  --bg:#F6F6F4; --surface:#FFFFFF; --sunk:#EFEEEA; --line:#E2E1DC; --line2:#D2D1CB;
+  --ink:#17171A; --ink2:#3A3A42; --muted:#5A5A62; --faint:#8A8A92;
+  --accent:#2D5BE3; --accent-soft:#E7EDFD;
+  --needs:#C25A12; --needs-soft:#FCEFE4; --work:#2D5BE3; --done:#1E7A4C;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#16161A; --surface:#1E1E23; --sunk:#26262C; --line:#2C2C33; --line2:#3A3A42;
+    --ink:#EDEDF0; --ink2:#C9C9CF; --muted:#A3A3AA; --faint:#74747C;
+    --accent:#7FA2FF; --accent-soft:#232B45;
+    --needs:#F2A15C; --needs-soft:#3A2618; --work:#7FA2FF; --done:#5BC98E;
+  }
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);
+  font:15px/1.65 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:default}
+#app{position:absolute;inset:0;display:flex;flex-direction:column}
+#scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;position:relative}
+.conv{max-width:760px;margin:0 auto;padding:18px 32px 24px}
+.earlier{display:block;margin:0 auto 10px;border:1px solid var(--line2);background:var(--surface);border-radius:8px;padding:3px 12px;font-size:12.5px;color:var(--ink2)}
+.empty{color:var(--muted);text-align:center;margin-top:18vh;font-size:14px}
+/* Your message: a bubble at the right. */
+.you{display:flex;flex-direction:column;align-items:flex-end;margin:22px 0 16px}
+.bub{background:var(--sunk);border-radius:18px;padding:8px 16px;max-width:80%;white-space:pre-wrap;word-wrap:break-word;user-select:text;-webkit-user-select:text}
+.at{font-size:11.5px;color:var(--faint);margin-top:3px}
+.note{text-align:center;font-size:12px;color:var(--faint);margin:14px 0}
+.note span{border:1px solid var(--line);border-radius:999px;padding:2px 10px}
+/* The answer: proportional text with real lists and code blocks. */
+.ai{margin:0 0 6px;user-select:text;-webkit-user-select:text;word-wrap:break-word}
+.ai p{margin:0 0 12px}
+.ai ul,.ai ol{margin:0 0 14px;padding-left:24px}.ai li{margin:3px 0}
+.ai strong{font-weight:650}
+.ai h1,.ai h2,.ai h3,.ai h4{font-size:16px;line-height:1.4;margin:18px 0 6px}
+.ai h1{font-size:18px}.ai h2{font-size:17px}
+.ai a{color:var(--accent);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.ai code{font:13px "SF Mono",ui-monospace,Menlo,monospace;background:var(--sunk);border-radius:5px;padding:1px 5px}
+.ai pre{font:13px/1.55 "SF Mono",ui-monospace,Menlo,monospace;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:9px 14px;margin:0 0 12px;white-space:pre-wrap;word-break:break-all}
+.ai pre code{background:none;padding:0}
+.ai blockquote{margin:0 0 12px;padding:2px 0 2px 12px;border-left:3px solid var(--line2);color:var(--ink2)}
+.ai table{border-collapse:collapse;margin:0 0 14px;font-size:13.5px;line-height:1.45}
+.ai th,.ai td{border:1px solid var(--line);padding:4px 9px;text-align:left;vertical-align:top}
+.ai th{background:var(--sunk);font-weight:650}
+.ai hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+/* Tool calls: one quiet line per run. A click lists them. */
+.tools{margin:2px 0 12px}
+.tline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:0;background:transparent;padding:4px 0;font-size:13.5px;color:var(--muted);text-align:left}
+.tline:hover .sum{color:var(--ink)}
+.tline .chev{color:var(--faint);transition:transform .12s}
+.tools.open .tline .chev{transform:rotate(90deg)}
+.fail{display:inline-flex;align-items:center;gap:3px;color:var(--needs);font-weight:650}
+.run{display:inline-flex;align-items:center;gap:4px;color:var(--work);font-weight:650}
+.dur{color:var(--faint)}
+.tlist{margin:4px 0 0 6px;padding-left:14px;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:3px}
+.ti{font-size:12.5px;line-height:1.45;color:var(--ink2);display:flex;gap:7px;align-items:baseline;min-width:0}
+.ti .sg{width:12px;flex:none;text-align:center;color:var(--faint)}
+.ti.bad .sg{color:var(--needs);font-weight:700}
+.ti .tn{font-weight:650;flex:none}
+.ti .td{font:12px "SF Mono",ui-monospace,Menlo,monospace;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;user-select:text;-webkit-user-select:text}
+.tlist .out{display:block;font:11.5px/1.45 "SF Mono",ui-monospace,Menlo,monospace;color:var(--needs);white-space:pre-wrap;margin:1px 0 3px 19px}
+/* Where Show in conversation landed. */
+.here{position:relative;border-radius:10px;outline:2px solid var(--accent);outline-offset:6px;transition:outline-color 1.5s}
+.here.fade{outline-color:transparent}
+.herelabel{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--accent);margin:0 0 4px}
+/* Now: what the agent does, or a prompt that only the terminal can show. */
+.now{display:flex;align-items:center;gap:8px;margin:8px 0 4px;font-size:13.5px;color:var(--work)}
+.now .w{font-weight:700}
+.now .what{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.spin{animation:spin 1s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+.askc{border:2px solid var(--needs);background:color-mix(in srgb,var(--needs) 7%,var(--surface));border-radius:14px;padding:12px 16px;margin:10px 0 4px}
+.askh{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--needs)}
+.askt{font-size:14.5px;margin:6px 0 10px;color:var(--ink2)}
+.btn{border:1px solid var(--line2);background:var(--surface);border-radius:8px;padding:4px 12px;font-size:13.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
+.btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+/* The reply box. */
+.comp{flex:none;padding:6px 32px 10px;max-width:824px;width:100%;margin:0 auto}
+.box{background:var(--surface);border:1px solid var(--line2);border-radius:16px;padding:10px 12px 8px 14px;box-shadow:0 2px 10px rgba(0,0,0,.05);display:flex;align-items:flex-end;gap:8px}
+.box:focus-within{border-color:var(--accent)}
+textarea{flex:1;border:0;outline:0;background:transparent;color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;resize:none;min-height:24px;max-height:40vh;padding:2px 0}
+textarea::placeholder{color:var(--faint)}
+.send{border:0;background:var(--ink);color:var(--bg);width:30px;height:30px;border-radius:50%;display:grid;place-items:center;flex:none}
+.send:disabled{opacity:.3}
+.cfoot{font-size:11.5px;color:var(--faint);text-align:center;margin-top:6px;display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.cfoot .err{color:var(--needs);font-weight:600}
+.cfoot kbd{font:inherit;border:1px solid var(--line2);border-radius:4px;padding:0 4px}
+.cfoot button{border:0;background:none;padding:0;color:var(--accent);text-decoration:underline;font-size:11.5px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="scroll"><div class="conv" id="conv"></div></div>
+  <div class="comp">
+    <div class="box">
+      <textarea id="input" rows="1" placeholder="Reply…" aria-label="Reply to this session"></textarea>
+      <button class="send" id="send" disabled title="Send (Return). Shift-Return: a new line." aria-label="Send">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>
+      </button>
+    </div>
+    <div class="cfoot" id="foot"></div>
+  </div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bridge = (type, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({type, ...d}); } catch (e) {} };
+const ask = async (type, d = {}) => { try { return await window.webkit.messageHandlers.sessionsReply.postMessage({type, ...d}); } catch (e) { return null; } };
+
+let data = null;          // the sessions (Switchboard's payload)
+let k = null;             // the session shown
+let items = [];           // its conversation, in order
+let byId = new Map();
+let from = 0;             // the first item drawn ("Show earlier" moves it back)
+let jump = null;          // {u, at}: a message to show once
+let none = '';
+let sent = '';            // what you sent, until the transcript has it
+let err = '';
+let open = new Set();     // tool runs you opened
+const PAGE = 400;
+
+const row = () => data && k ? (data.s || []).find(x => x.k === k) : null;
+const AGENT = {claude: 'Claude', codex: 'Codex', grok: 'Grok', agy: 'Antigravity'};
+const agentName = r => AGENT[(r && r.a) || 'claude'] || (r && r.lg) || 'The agent';
+
+window.Conv = {
+  setData(d){ data = d; renderNow(); foot(); },
+  show(o){
+    const nk = o && o.k;
+    if (o && o.jump){ const [u, at] = String(o.jump).split('@'); jump = {u, at: +at || 0}; }
+    if (nk !== k){ k = nk; items = []; byId = new Map(); from = 0; none = ''; sent = ''; err = ''; open = new Set(); $('#conv').innerHTML = ''; load(true); }
+    else if (jump) { place(); render(); }
+    foot();
+    $('#input').placeholder = 'Reply to ' + ((row() || {}).n || 'this session') + '…';
+  },
+};
+
+// ---- Reading -------------------------------------------------------------------------------
+
+let busy = false;
+async function load(fresh){
+  if (!k || busy) return;
+  busy = true;
+  const want = k;
+  const r = await ask('conv', {k: want, fresh});
+  busy = false;
+  if (!r || want !== k) return;
+  if (r.none && !(r.items || []).length){ none = r.none; render(); return; }
+  none = '';
+  const got = r.items || [];
+  if (!got.length && !fresh) return;
+  if (fresh){ items = got; byId = new Map(items.map((x, i) => [x.id, i])); from = Math.max(0, items.length - PAGE); }
+  else for (const x of got){
+    if (byId.has(x.id)) items[byId.get(x.id)] = x;
+    else { byId.set(x.id, items.length); items.push(x); }
+  }
+  if (sent && items.slice(-6).some(x => x.r === 'you' && x.x.trim() === sent.trim())) sent = '';
+  place();
+  render();
+}
+setInterval(() => load(false), 2000);
+
+// The message to show: its item (Claude's ids are the transcript's uuids), else the first after its time.
+function place(){
+  if (!jump || !items.length) return;
+  let i = items.findIndex(x => x.id === jump.u || x.id.startsWith(jump.u + '#'));
+  if (i < 0 && jump.at) i = items.findIndex(x => x.at >= jump.at - 1);
+  if (i < 0) return;
+  jump.i = i;
+  if (i < from) from = Math.max(0, i - 10);
+}
+
+// ---- Drawing -------------------------------------------------------------------------------
+
+function render(){
+  const conv = $('#conv'), sc = $('#scroll');
+  const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80;
+  if (none){ conv.innerHTML = `<div class="empty">${esc(none)}</div>`; return; }
+  if (!items.length){ conv.innerHTML = `<div class="empty">Reading the conversation…</div>`; return; }
+  let h = from > 0 ? `<button class="earlier" data-act="earlier">Show earlier messages (${from})</button>` : '';
+  const target = jump && jump.i != null ? jump.i : -1;
+  let run = [];
+  const flush = () => { if (run.length){ h += toolsHTML(run); run = []; } };
+  for (let i = from; i < items.length; i++){
+    const x = items[i];
+    if (x.r === 'tool'){ run.push(x); continue; }
+    flush();
+    const mark = i === target ? ' here" data-here="1' : '';
+    if (x.r === 'you') h += `<div class="you${mark}" data-id="${esc(x.id)}">${i === target ? '<span class="herelabel">From In this session</span>' : ''}<div class="bub">${esc(said(x.x))}</div><div class="at">${esc(time(x.at))}</div></div>`;
+    else if (x.r === 'note') h += `<div class="note${mark}" data-id="${esc(x.id)}"><span>${esc(x.x)}</span></div>`;
+    else h += `<div class="ai${mark}" data-id="${esc(x.id)}">${i === target ? '<span class="herelabel">From In this session</span>' : ''}${md(x.x)}</div>`;
+  }
+  flush();
+  h += `<div id="now"></div>`;
+  if (sent) h += `<div class="you"><div class="bub" style="opacity:.6">${esc(sent)}</div><div class="at">Sent to the terminal</div></div>`;
+  conv.innerHTML = h;
+  renderNow();
+  if (target >= 0){
+    const el = conv.querySelector('[data-here]');
+    if (el){ sc.scrollTop = Math.max(0, el.offsetTop - 24); setTimeout(() => el.classList.add('fade'), 2500); }
+    jump = null;
+  } else if (atBottom || !render.drawn) sc.scrollTop = sc.scrollHeight;
+  render.drawn = true;
+}
+
+// What the agent does now, or a prompt the reader cannot draw (it is in the terminal).
+function renderNow(){
+  const el = document.getElementById('now'); if (!el) return;
+  const r = row(); if (!r){ el.innerHTML = ''; return; }
+  if (r.st === 'permission' || r.st === 'question'){
+    el.innerHTML = `<div class="askc"><div class="askh">⚠ ${esc(agentName(r))} asks you</div>
+      <div class="askt">${esc(sentence(r.ns) || (r.st === 'permission' ? 'It wants to run a tool and waits for your answer.' : 'It asked a question and waits for your answer.'))} The choices are in the terminal.</div>
+      <button class="btn pri" data-act="terminal">Show the terminal to answer</button></div>`;
+  } else if (r.st === 'working'){
+    el.innerHTML = `<div class="now"><span class="spin">↻</span><span class="w">Working</span><span class="what">${esc(r.wl || r.ns || '')}</span></div>`;
+  } else el.innerHTML = '';
+}
+
+function foot(){
+  const r = row();
+  const bits = [];
+  if (r) bits.push(esc(agentName(r)) + (r.a === 'claude' || !r.a ? (r.lg ? ' · ' + esc(r.lg) : '') : ''));
+  if (err) bits.push(`<span class="err">✕ ${esc(err)}</span>`);
+  bits.push(`<button data-act="terminal">Terminal</button> <kbd>⌘⇧J</kbd>`);
+  $('#foot').innerHTML = bits.join(' · ');
+}
+
+const VERB = [
+  [['Edit','Write','MultiEdit','NotebookEdit'], 'edited', 'file', true],
+  [['Read','View image'], 'read', 'file', true],
+  [['Bash'], 'ran', 'command'],
+  [['Grep','Glob','List','ToolSearch'], 'searched', 'time'],
+  [['WebSearch'], 'searched the web', 'time'],
+  [['WebFetch'], 'opened', 'web page'],
+  [['Task','Agent'], 'started', 'agent'],
+];
+function toolsHTML(run){
+  const id = run[0].id;
+  const counts = [];
+  const seen = new Set();
+  let other = 0;
+  for (const [names, verb, noun, uniq] of VERB){
+    const xs = run.filter(x => names.includes(x.tn));
+    xs.forEach(x => seen.add(x.id));
+    const n = uniq ? new Set(xs.map(x => x.td || x.id)).size : xs.length;
+    if (n) counts.push(`${verb} ${n} ${noun}${n === 1 ? '' : 's'}`);
+  }
+  other = run.filter(x => !seen.has(x.id)).length;
+  if (other) counts.push(`used ${other} other tool${other === 1 ? '' : 's'}`);
+  let sum = counts.join(', '); sum = sum.charAt(0).toUpperCase() + sum.slice(1);
+  const failed = run.filter(x => x.te).length;
+  const running = run.some(x => !x.tok) && run[run.length - 1] === items[items.length - 1];
+  const t0 = run[0].at, t1 = run[run.length - 1].at;
+  const mins = Math.round((t1 - t0) / 60);
+  const isOpen = open.has(id);
+  let h = `<div class="tools${isOpen ? ' open' : ''}"><button class="tline" data-run="${esc(id)}" aria-expanded="${isOpen}">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+    <span class="sum">${esc(sum)}</span>
+    ${failed ? `<span class="fail">✕ ${failed} failed</span>` : ''}
+    ${running ? `<span class="run"><span class="spin">↻</span> running</span>` : ''}
+    ${mins >= 1 ? `<span class="dur">${mins} min</span>` : ''}
+    <span class="chev">›</span></button>`;
+  if (isOpen){
+    h += `<div class="tlist">` + run.map(x => {
+      const bad = x.te, sg = bad ? '✕' : x.tok ? '✓' : '↻';
+      const out = bad && x.to ? `<span class="out">${esc(String(x.to).split('\n').slice(0, 4).join('\n'))}</span>` : '';
+      return `<div><div class="ti${bad ? ' bad' : ''}"><span class="sg" title="${bad ? 'Failed' : x.tok ? 'Done' : 'Running'}">${sg}</span><span class="tn">${esc(x.tn || 'Tool')}${bad ? ' (failed)' : ''}</span><span class="td">${esc(x.td || '')}</span></div>${out}</div>`;
+    }).join('') + `</div>`;
+  }
+  return h + `</div>`;
+}
+
+// What you typed, without the tags Claude Code puts around a paste.
+const said = t => String(t || '').replace(/<\/?pasted_content[^>]*>/g, '').trim();
+const sentence = t => { t = String(t || '').trim(); return !t ? '' : /[.!?:]$/.test(t) ? t : t + '.'; };
+const time = t => t ? new Date(t * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '';
+
+// Markdown, enough for agents' answers: headings, lists, code blocks, tables, quotes, links.
+function inline(s){
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0001${codes.length - 1}\u0001`; });
+  s = esc(s);
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, u) => `<a data-url="${u}">${t}</a>`);
+  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, (_, p, u) => `${p}<a data-url="${u}">${u}</a>`);
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>');
+  return s.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+}
+function md(text){
+  const lines = String(text || '').split('\n');
+  const out = [];
+  let para = [], list = null, code = null, table = null;
+  const flushP = () => { if (para.length){ out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; } };
+  // A list: its items, each with the items indented under it (one level).
+  const li = x => `<li>${inline(x.text)}${x.sub.length ? `<${x.st}>${x.sub.map(y => `<li>${inline(y)}</li>`).join('')}</${x.st}>` : ''}</li>`;
+  const flushL = () => { if (list){ out.push(`<${list.t}>${list.items.map(li).join('')}</${list.t}>`); list = null; } };
+  const addItem = (t, indent, text) => {
+    const last = list && list.items[list.items.length - 1];
+    if (last && indent >= 2){ last.st = last.sub.length ? last.st : t; last.sub.push(text); return; }
+    if (!list || list.t !== t){ flushL(); list = {t, items: []}; }
+    list.items.push({text, sub: [], st: 'ul'});
+  };
+  const flushT = () => { if (table){
+      const rows = table.filter(r => !/^\s*\|?\s*:?-{2,}/.test(r)).map(r => r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim()));
+      out.push(`<table>${rows.map((r, i) => `<tr>${r.map(c => i === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</table>`);
+      table = null; } };
+  for (const line of lines){
+    if (code !== null){
+      if (/^\s*```/.test(line)){ out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`); code = null; } else code.push(line);
+      continue;
+    }
+    if (/^\s*```/.test(line)){ flushP(); flushL(); flushT(); code = []; continue; }
+    if (/^\s*\|.*\|\s*$/.test(line)){ flushP(); flushL(); (table = table || []).push(line); continue; }
+    flushT();
+    let m;
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))){ flushP(); flushL(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); continue; }
+    if (/^\s*(---|\*\*\*)\s*$/.test(line)){ flushP(); flushL(); out.push('<hr>'); continue; }
+    if ((m = line.match(/^(\s*)[-*•]\s+(.*)$/))){ flushP(); addItem('ul', m[1].length, m[2]); continue; }
+    if ((m = line.match(/^(\s*)\d+[.)]\s+(.*)$/))){ flushP(); addItem('ol', m[1].length, m[2]); continue; }
+    if ((m = line.match(/^\s*>\s?(.*)$/))){ flushP(); flushL(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); continue; }
+    // A blank line inside a list does not end it when the list goes on after it.
+    if (!line.trim()){ flushP(); continue; }
+    if (list && /^\s{2,}\S/.test(line)){ const it = list.items[list.items.length - 1]; if (it.sub.length) it.sub[it.sub.length - 1] += ' ' + line.trim(); else it.text += ' ' + line.trim(); continue; }
+    flushL(); para.push(line);
+  }
+  if (code !== null) out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+  flushP(); flushL(); flushT();
+  return out.join('');
+}
+
+// ---- Acting --------------------------------------------------------------------------------
+
+document.addEventListener('click', e => {
+  const t = e.target;
+  const a = t.closest('[data-url]'); if (a){ e.preventDefault(); bridge('openLink', {url: a.dataset.url}); return; }
+  const run = t.closest('[data-run]');
+  if (run){ const id = run.dataset.run; open.has(id) ? open.delete(id) : open.add(id); const sc = $('#scroll'), y = sc.scrollTop; render(); sc.scrollTop = y; return; }
+  const act = t.closest('[data-act]')?.dataset.act;
+  if (act === 'terminal' && k){ bridge('convView', {k, on: false}); return; }
+  if (act === 'earlier'){ const sc = $('#scroll'), h0 = sc.scrollHeight; from = Math.max(0, from - PAGE); render(); sc.scrollTop = sc.scrollHeight - h0; return; }
+});
+
+const input = $('#input'), sendB = $('#send');
+function grow(){ input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + 'px'; sendB.disabled = !input.value.trim(); }
+input.addEventListener('input', grow);
+input.addEventListener('mousedown', () => bridge('convFocus'));
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); send(); }
+});
+sendB.addEventListener('click', send);
+async function send(){
+  const text = input.value.trim();
+  if (!text || !k) return;
+  const r = await ask('convSend', {k, text});
+  if (r && r.ok){ input.value = ''; grow(); err = ''; sent = text; render(); $('#scroll').scrollTop = $('#scroll').scrollHeight; }
+  else err = (r && r.message) || 'It did not get to the terminal.';
+  foot();
+}
+
+bridge('ready');
+</script>
+</body>
+</html>

@@ -57,6 +57,9 @@ details.done .timeline{padding:8px}
 .turn{display:flex;flex-direction:column;gap:6px}
 .turn h4{margin:0;font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
 .turn h4 span{font-weight:600;text-transform:none;letter-spacing:0;color:var(--faint)}
+.turn h4{display:flex;align-items:center;gap:4px}
+.toconv{margin-left:auto;border:1px solid var(--line2);background:var(--surface);border-radius:6px;padding:1px 8px;font-size:11px;font-weight:600;text-transform:none;letter-spacing:0;color:var(--ink2);cursor:pointer}
+.toconv:hover{border-color:var(--accent);color:var(--accent)}
 .you{align-self:flex-end;max-width:92%;background:var(--sunk);border-radius:12px;padding:7px 11px;font-size:12.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
 .ans{font-size:12.5px;line-height:1.5;color:var(--ink2);word-break:break-word}
 .ans p{margin:0 0 6px}
@@ -194,7 +197,8 @@ function turnsOf(r, t){
   if (!got) return `<div class="turns"><div class="reading">Reading the conversation…</div></div>`;
   if (!(got.turns || []).length) return `<div class="turns"><div class="reading">This part of the conversation is not in its file any more.</div></div>`;
   const body = got.turns.map(x => `<div class="turn">
-      <h4>${x.w === 'first' ? 'Came up' : 'Latest'} <span>· ${esc(when(x.at))}${x.tools ? ` · ${x.tools} tool call${x.tools === 1 ? '' : 's'}` : ''}</span></h4>
+      <h4>${x.w === 'first' ? 'Came up' : 'Latest'} <span>· ${esc(when(x.at))}${x.tools ? ` · ${x.tools} tool call${x.tools === 1 ? '' : 's'}` : ''}</span>
+        <button class="toconv" data-conv="${esc(x.u || '')}" data-at="${x.at || 0}" data-topic-i="${esc(t.i)}" title="Open the conversation view of this session at this message. The panel's Terminal button (or ⌘⇧J) shows the terminal again.">Show in conversation ›</button></h4>
       <div class="you">${esc(x.ask)}</div>
       ${x.answer ? `<div class="ans">${md(x.answer)}</div>` : '<div class="reading">No answer in this turn yet.</div>'}
     </div>`).join('');
@@ -353,6 +357,7 @@ document.addEventListener('drop', e => {
 
 document.addEventListener('click', e => {
   if (menuEl && !e.target.closest('.menu')) closeMenu();
+  const tc = e.target.closest('[data-conv]'); if (tc){ e.preventDefault(); e.stopPropagation(); const r = current(); if (r) bridge('topic', {op: 'show', k: r.k, i: tc.dataset.topicI, u: tc.dataset.conv, at: +tc.dataset.at}); return; }
   const op = e.target.closest('[data-open]'); if (op){ e.preventDefault(); e.stopPropagation(); bridge('open', {k: op.dataset.open}); return; }
   const ln = e.target.closest('[data-link]'); if (ln){ e.preventDefault(); bridge('link', {url: ln.dataset.link}); return; }
   const a = e.target.closest('[data-ask]');

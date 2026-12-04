@@ -145,6 +145,11 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             let sb = Switchboard.shared
             if body["op"] as? String == "set" {
                 sb.setTopicState(k, id, body["s"] as? String)
+            } else if body["op"] as? String == "show" {
+                // Show in conversation: the session's conversation view, at that message.
+                let u = body["u"] as? String ?? ""
+                let at = (body["at"] as? NSNumber)?.intValue ?? 0
+                SBConvView.shared.show(k, at: "\(u)@\(at)")
             } else if body["op"] as? String == "turns" {
                 Task {
                     let r = await sb.topicTurns(k, id)

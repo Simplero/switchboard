@@ -1417,6 +1417,7 @@ final class Switchboard {
         let json = String(decoding: data, as: UTF8.self)
         SessionsWeb.shared.setData(json)
         SessionsWeb.banner.setData(json)
+        SessionsWeb.conv.setData(json)
         SessionsDocPanes.shared.pushTools()
     }
 
@@ -1715,6 +1716,13 @@ final class Switchboard {
     }
 
     func entry(_ k: String) -> SBEntry? { reg.sessions[k] }
+
+    /// The open agent session (not a shell) on one of these terminals.
+    func agentKey(onSurfaces ids: [String]) -> String? {
+        guard !ids.isEmpty else { return nil }
+        let set = Set(ids)
+        return reg.sessions.values.first { $0.isOpen && $0.agent != "shell" && $0.surface_id.map(set.contains) == true }?.key
+    }
 
     private func update(_ k: String, _ body: (inout SBEntry) -> Void) {
         guard var e = reg.sessions[k] else { return }

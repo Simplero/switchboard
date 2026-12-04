@@ -16,6 +16,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     static let shared = SessionsWeb(path: "sidebar")
     /// The banner above the terminal: this session, its login, what it needs, and its tabs.
     static let banner = SessionsWeb(path: "banner")
+    /// The conversation view (to try out), in place of a session's terminal (SBConvView).
+    static let conv = SessionsWeb(path: "conv")
 
     let webView: WKWebView
     let path: String
@@ -49,7 +51,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     /// serve it from, so what the page remembers (row order, folded groups, column
     /// settings: its localStorage) carries over.
     private func load() {
-        let file = path == "sidebar" ? "switchboard-sidebar" : "switchboard-panel"
+        let file = path == "sidebar" ? "switchboard-sidebar" : path == "conv" ? "switchboard-conversation" : "switchboard-panel"
         guard let url = Bundle.main.url(forResource: file, withExtension: "html"),
               let html = try? String(contentsOf: url, encoding: .utf8) else { return }
         webView.loadHTMLString(html, baseURL: URL(string: "http://127.0.0.1:4477/\(path)"))
@@ -66,7 +68,38 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         if path == "sidebar" {
             setFocus(SessionsStore.shared.focusedSurfaceID)
             setHistory(back: SessionHistory.shared.canGoBack, forward: SessionHistory.shared.canGoForward)
+        } else if path == "conv" {
+            if let k = convKey { show(k) }
         } else { pushBannerContext() }
+    }
+
+    // MARK: The conversation view
+
+    /// The session the conversation page shows.
+    private(set) var convKey: String?
+
+    /// Show this session's conversation (and the message to jump to, once).
+    func show(_ k: String) {
+        guard path == "conv" else { return }
+        convKey = k
+        loadIfNeeded()
+        let jump = SBConvView.shared.takeJump(k)
+        guard let data = try? JSONSerialization.data(withJSONObject: ["k": k, "jump": jump as Any? ?? NSNull()] as [String: Any]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.Conv && Conv.show(\(json))")
+        // The reply box gets the keyboard, not the terminal under the view (after the session
+        // switch, which gives its terminal the keyboard).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.convKey == k, let w = self.webView.window, w.isKeyWindow else { return }
+            w.makeFirstResponder(self.webView)
+            self.webView.evaluateJavaScript("document.getElementById('input') && document.getElementById('input').focus()")
+        }
+    }
+
+    /// The panel's switch follows the view: its context again, now.
+    func refreshContext() {
+        lastContext = ""
+        pushBannerContext()
     }
 
     /// Whether the ‹ and › buttons can go anywhere.
@@ -83,7 +116,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
 
     /// The sessions (the tracker's JSON), whenever they change.
     func setData(_ json: String) {
-        let fn = path == "sidebar" ? "Sessions" : "Banner"
+        let fn = path == "sidebar" ? "Sessions" : path == "conv" ? "Conv" : "Banner"
         webView.evaluateJavaScript("window.\(fn) && \(fn).setData && \(fn).setData(\(json))")
     }
 
@@ -118,7 +151,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                 tabs.append(["id": w.windowNumber, "title": title, "selected": w === selected])
             }
         }
-        var ctx: [String: Any] = ["surfaces": surfaces, "tabs": tabs, "board": SBBoard.shared.summary]
+        var ctx: [String: Any] = ["surfaces": surfaces, "tabs": tabs, "board": SBBoard.shared.summary,
+                                  "conv": Array(SBConvView.shared.on).sorted()]
         // The session's browser while it is hidden (⌘B): the panel offers it again, with its tab count.
         if let ws = (shown?.windowController as? TerminalController)?.sessionsWorkspace,
            let b = SessionsDocPanes.shared.browsers[ws], b.isOpen, b.hidden {
@@ -218,6 +252,18 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             replyHandler(["paths": SessionsAttachments.fromPasteboard(.general)], nil)
             return
         }
+        if body["type"] as? String == "conv", let k = body["k"] as? String {
+            // The conversation page asks for its items: all, or what is new.
+            let fresh = body["fresh"] as? Bool == true
+            Task { @MainActor in replyHandler(await SBConvView.shared.items(k, fresh: fresh), nil) }
+            return
+        }
+        if body["type"] as? String == "convSend", let k = body["k"] as? String, let text = body["text"] as? String {
+            // The conversation page's reply box: typed into the session's terminal, with Return.
+            let (ok, msg) = Switchboard.shared.send(k, text)
+            replyHandler(["ok": ok, "message": msg], nil)
+            return
+        }
         guard body["type"] as? String == "search" else { replyHandler(nil, nil); return }
         let q = (body["q"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         if body["deep"] as? Bool == true {
@@ -245,6 +291,13 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         switch type {
         case "ready":
             pageReady()
+        case "convView":
+            // Conversation | Terminal (the panel's switch, or the conversation page's).
+            guard let k = body["k"] as? String else { return }
+            if let on = body["on"] as? Bool { SBConvView.shared.set(k, on) } else { SBConvView.shared.toggle(k) }
+        case "convFocus":
+            // The composer was clicked: the page takes the keyboard from the terminal under it.
+            webView.window?.makeFirstResponder(webView)
         case "histBack":
             SessionHistory.shared.goBack("the ‹ button")
         case "histForward":
@@ -980,6 +1033,8 @@ enum SessionsAttachments {
 final class SessionsWebHolder: NSView {
     private var observer: Any?
     var page: SessionsWeb = .shared
+    /// The conversation page: the session it shows here.
+    var convKey: String?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -989,13 +1044,15 @@ final class SessionsWebHolder: NSView {
         observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.adopt() }
         }
-        if window.isKeyWindow || page.webView.superview == nil { adopt() }
+        // Also when the page shows in no window now (its last holder left the window).
+        if window.isKeyWindow || page.webView.superview == nil || page.webView.window == nil { adopt() }
     }
 
     @MainActor func adopt() {
         let web = page.webView
         page.loadIfNeeded()
         if page.path == "banner" { page.pushBannerContext() }
+        if page.path == "conv", let convKey, convKey != page.convKey || web.superview !== self { page.show(convKey) }
         guard web.superview !== self else { return }
         web.removeFromSuperview()
         web.frame = bounds
@@ -1010,12 +1067,18 @@ final class SessionsWebHolder: NSView {
 
 struct SessionsWebSidebar: NSViewRepresentable {
     var page: SessionsWeb = .shared
+    var convKey: String? = nil
     func makeNSView(context: Context) -> SessionsWebHolder {
         let h = SessionsWebHolder()
         h.page = page
+        h.convKey = convKey
         return h
     }
-    func updateNSView(_ nsView: SessionsWebHolder, context: Context) {}
+    func updateNSView(_ nsView: SessionsWebHolder, context: Context) {
+        guard nsView.convKey != convKey else { return }
+        nsView.convKey = convKey
+        if nsView.window != nil { nsView.adopt() }
+    }
 }
 
 

@@ -220,6 +220,13 @@ final class SessionsStore: ObservableObject {
                 if !event.isARepeat { SessionsDocPanes.shared.toggle(.board) }
                 return nil
             }
+            // ⌘⇧J: Conversation | Terminal for the session in front. J by the character the layout
+            // types, not the key code.
+            if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "j" {
+                if !event.isARepeat, let sf = SessionsStore.shared.focusedSurfaceID,
+                   let k = SBConvView.key(surfaces: [sf]) { SBConvView.shared.toggle(k) }
+                return nil
+            }
             // ⌃⌘S: show or hide the sessions sidebar (as Finder's sidebar). S by the character
             // the layout types, not the key code.
             if mods == [.command, .control], event.charactersIgnoringModifiers?.lowercased() == "s" {
@@ -558,6 +565,7 @@ struct SessionsSidebarContainer<Content: View>: View {
     @State private var bigDragStart: Double?
     @ObservedObject private var panes = SessionsDocPanes.shared
     @ObservedObject private var form = SessionsFormState.shared
+    @ObservedObject private var conv = SBConvView.shared
     let surfaceIDs: [String]
     /// Off for the quick terminal: the sidebar and panel belong to the session window.
     let enabled: Bool
@@ -662,7 +670,15 @@ struct SessionsSidebarContainer<Content: View>: View {
             }
             VStack(spacing: 0) {
                 WebBanner()
-                content
+                // The conversation view (Conversation | Terminal): over this tab's terminal, which
+                // keeps running under it. Off (the default): only the terminal.
+                ZStack {
+                    content
+                    if let k = convKey {
+                        SessionsWebSidebar(page: SessionsWeb.conv, convKey: k)
+                            .background(Color(nsColor: .windowBackgroundColor))
+                    }
+                }
             }
             // In this session (⌘I), Changes or File: on the right, over the Doc while open.
             if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .session || kind == .diff || kind == .file {
@@ -692,6 +708,12 @@ struct SessionsSidebarContainer<Content: View>: View {
                 }
             }
         }
+    }
+
+    /// This tab's agent session, when it shows the conversation view.
+    private var convKey: String? {
+        guard !conv.on.isEmpty, let k = SBConvView.key(surfaces: surfaceIDs), conv.on.contains(k) else { return nil }
+        return k
     }
 
     /// The session this window belongs to.

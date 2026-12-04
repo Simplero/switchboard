@@ -3013,9 +3013,12 @@ final class Switchboard {
                 // (Claude's own prompt box, /resume and the transcript), then the first message.
                 let first = { if !prompt.isEmpty { self.typeWhenReady(made.id, prompt, since: self.now, seenAt: nil) } }
                 if let label {
-                    typeWhenReady(made.id, "/rename " + label, since: now, seenAt: nil) {
+                    // `then:` by name: as a bare trailing closure, Swift 5 gives it to the last
+                    // closure parameter (`failed:`), and the first message was sent only when
+                    // /rename failed (named sessions lost their first message since 11-30).
+                    typeWhenReady(made.id, "/rename " + label, since: now, seenAt: nil, then: {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { MainActor.assumeIsolated { first() } }
-                    }
+                    })
                 } else { first() }
                 return (true, "Started.", made.id)
             }

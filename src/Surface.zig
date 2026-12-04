@@ -4535,6 +4535,13 @@ fn linkAtPos(
         const rac = mouse_pin.rowAndCell();
         const cell = rac.cell;
         if (!cell.hyperlink) break :hyperlink;
+        if (try osc8SplitLink(
+            self.alloc,
+            screen,
+            self.config.links,
+            mouse_pin,
+            mouse_mods,
+        )) |link| return link;
         if (self.osc8URI(mouse_pin)) |uri| {
             if (try osc8CutShortLink(
                 self.alloc,
@@ -4549,8 +4556,194 @@ fn linkAtPos(
         return .{ .action = ._open_osc8, .selection = sel };
     }
 
+    // Switchboard: plain text right after a cut-short OSC 8 link (the
+    // "01:3117/…" in "https://us.simplero.om" + "01:3117/…").
+    if (self.config.link_osc8 and
+        input.Link.hoverModsMatch(input.ctrlOrSuper(.{}), mouse_mods))
+    {
+        if (try osc8SplitLink(
+            self.alloc,
+            screen,
+            self.config.links,
+            mouse_pin,
+            mouse_mods,
+        )) |link| return link;
+    }
+
     // Fall back to configured links
     return try self.linkAtPin(mouse_pin, mouse_mods);
+}
+
+/// The OSC 8 URI of the cell at the pin, or null when it has none.
+fn pinOsc8URI(pin: terminal.Pin) ?[]const u8 {
+    const cell = pin.rowAndCell().cell;
+    if (!cell.hyperlink) return null;
+    const page = pin.node.page();
+    const id = page.lookupHyperlink(cell) orelse return null;
+    const entry = page.hyperlink_set.get(page.memory, id);
+    return entry.uri.slice(page.memory);
+}
+
+/// The next text cell after the pin: the cell to its right, or, when the pin
+/// is the last text on its row, the first text on the next row after a short
+/// indent. Null when a blank cell comes first.
+fn osc8StepRight(pin: terminal.Pin) ?terminal.Pin {
+    const cells = pin.cells(.all);
+    if (pin.x + 1 < cells.len and !hardWrapCellBlank(cells[pin.x + 1])) {
+        var p = pin;
+        p.x += 1;
+        return p;
+    }
+    const last = hardWrapLastText(cells) orelse return null;
+    if (last != pin.x) return null;
+    var next = pin.down(1) orelse return null;
+    const first = hardWrapFirstText(next.cells(.all)) orelse return null;
+    if (first > hard_wrap_max_indent) return null;
+    next.x = @intCast(first);
+    return next;
+}
+
+/// The text cell before the pin, the reverse of osc8StepRight.
+fn osc8StepLeft(pin: terminal.Pin) ?terminal.Pin {
+    const cells = pin.cells(.all);
+    if (pin.x > 0 and !hardWrapCellBlank(cells[pin.x - 1])) {
+        var p = pin;
+        p.x -= 1;
+        return p;
+    }
+    const first = hardWrapFirstText(cells) orelse return null;
+    if (first != pin.x or first > hard_wrap_max_indent) return null;
+    var prev = pin.up(1) orelse return null;
+    const last = hardWrapLastText(prev.cells(.all)) orelse return null;
+    prev.x = @intCast(last);
+    return prev;
+}
+
+/// A URL character cell with the given OSC 8 URI (null: no OSC 8 link).
+fn osc8SpanCell(pin: terminal.Pin, uri: ?[]const u8) bool {
+    const c = pin.rowAndCell().cell;
+    if (hardWrapCellBlank(c) or c.hasGrapheme() or !hardWrapUrlChar(c.codepoint())) return false;
+    const cell_uri = pinOsc8URI(pin);
+    if (uri) |u| return cell_uri != null and std.mem.eql(u8, cell_uri.?, u);
+    return cell_uri == null;
+}
+
+/// Switchboard: a program's linkifier can cut a URL short, and its word
+/// wrapper can then break the link into lines. Antigravity (goldmark linkify)
+/// allows only letters in a TLD, so `https://coach.simplero.om01:3117/x`
+/// becomes an OSC 8 link to `https://coach.simplero.om` and plain text
+/// `01:3117/x` after it. When it breaks the line early (not at the right
+/// edge), the screen shows:
+///
+///     • Picker: https://coach.simplero.        <- OSC 8
+///     om01:3117/186532?autologin_user=1        <- "om" OSC 8, the rest plain
+///
+/// This finds the whole on-screen span of the OSC 8 link (cells with the same
+/// URI; it goes on to the next row only when the row's text ends with the
+/// link and the next row starts with the same link after a short indent),
+/// checks that its text is the URI itself, and joins the plain URL text right
+/// after it on the same row. When the URL regex on that text matches from the
+/// start and goes past the URI, it returns that (regex) link for the whole URL.
+/// The mouse can be on the OSC 8 part or on the plain part. In every other
+/// case (a label like "click here", a link that is not cut short, a space
+/// after the link) it returns null.
+fn osc8SplitLink(
+    alloc: Allocator,
+    screen: *terminal.Screen,
+    links: []const DerivedConfig.Link,
+    mouse_pin: terminal.Pin,
+    mouse_mods: ?input.Mods,
+) !?Link {
+    if (links.len == 0) return null;
+
+    // The OSC 8 cell to start from: the mouse cell, or for plain URL text
+    // the OSC 8 cell that the run of URL characters starts right after.
+    const anchor: terminal.Pin = anchor: {
+        if (pinOsc8URI(mouse_pin) != null) break :anchor mouse_pin;
+        if (!osc8SpanCell(mouse_pin, null)) return null;
+        var p = mouse_pin;
+        while (p.x > 0) {
+            p.x -= 1;
+            if (pinOsc8URI(p) != null) break :anchor p;
+            if (!osc8SpanCell(p, null)) return null;
+        }
+        return null;
+    };
+    const uri = pinOsc8URI(anchor).?;
+    if (!osc8SpanCell(anchor, uri)) return null;
+
+    // The span's first cell.
+    var start = anchor;
+    var n: usize = 0;
+    while (n < uri.len) : (n += 1) {
+        const prev = osc8StepLeft(start) orelse break;
+        if (!osc8SpanCell(prev, uri)) break;
+        start = prev;
+    }
+
+    // The span's text, and the cell of each character.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(alloc);
+    var pins: std.ArrayList(terminal.Pin) = .empty;
+    defer pins.deinit(alloc);
+    var p = start;
+    while (true) {
+        try text.append(alloc, @intCast(p.rowAndCell().cell.codepoint()));
+        try pins.append(alloc, p);
+        if (text.items.len > uri.len) return null;
+        const next = osc8StepRight(p) orelse break;
+        if (!osc8SpanCell(next, uri)) break;
+        p = next;
+    }
+    // The link's label must be the URI itself, not a word like "here".
+    if (!std.mem.eql(u8, text.items, uri)) return null;
+
+    // Plain URL text right after it on the same row.
+    const cells = p.cells(.all);
+    while (p.x + 1 < cells.len) {
+        var next = p;
+        next.x += 1;
+        if (!osc8SpanCell(next, null)) break;
+        try text.append(alloc, @intCast(next.rowAndCell().cell.codepoint()));
+        try pins.append(alloc, next);
+        p = next;
+    }
+    if (text.items.len == uri.len) return null;
+
+    for (links) |link| {
+        if (link.action != .open) continue;
+        if (mouse_mods) |mods| switch (link.highlight) {
+            .always, .hover => {},
+            .always_mods => |v| if (!v.equal(mods)) continue,
+            .hover_mods => |v| if (!input.Link.hoverModsMatch(v, mods)) continue,
+        };
+        var regex = link.regex;
+        var region = regex.search(text.items, .{}) catch |err| switch (err) {
+            error.Mismatch => continue,
+            else => return err,
+        };
+        defer region.deinit();
+        if (region.starts()[0] != 0) continue;
+        const end: usize = @intCast(region.ends()[0]);
+        if (end <= uri.len) continue;
+        // The part after the URI has a letter or digit: not only "**" or ":".
+        const extra = text.items[uri.len..end];
+        var has_alnum = false;
+        for (extra) |ch| {
+            if (std.ascii.isAlphanumeric(ch)) has_alnum = true;
+        }
+        if (!has_alnum) continue;
+        // The mouse is on the URL.
+        const on_url = for (pins.items[0..end]) |pin| {
+            if (pin.eql(mouse_pin)) break true;
+        } else false;
+        if (!on_url) return null;
+        var sel = terminal.Selection.init(pins.items[0], pins.items[end - 1], false);
+        // The plain part may go on below when it ends at the right edge.
+        if (end == pins.items.len) sel = extendHardWrappedLink(screen, sel);
+        return .{ .action = link.action, .selection = sel };
+    }
+    return null;
 }
 
 /// Switchboard: a program's linkifier can cut a URL short. Antigravity
@@ -7256,6 +7449,124 @@ test "OSC 8 link that a program cut short at a TLD with a digit" {
     // A label that is not a URL ("click here"): keep the OSC 8 link.
     const label = s.pages.pin(.{ .active = .{ .x = 2, .y = 1 } }).?;
     try testing.expect(try osc8CutShortLink(alloc, &s, &links, label, null, "https://example.com") == null);
+}
+
+test "OSC 8 link cut short at a TLD with a digit and broken into lines" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(configpkg.url.regex, .{}, oni.Encoding.utf8, oni.Syntax.default, null);
+    defer re.deinit();
+    var links = [_]DerivedConfig.Link{.{ .regex = re, .action = .{ .open = {} }, .highlight = .{ .hover = {} } }};
+
+    // As Antigravity draws it (84 columns): the program's word wrapper breaks
+    // the line early, and carries its OSC 8 link ("om") over the break.
+    var s = try terminal.Screen.init(testing.io, alloc, .{ .cols = 84, .rows = 12, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    const coach = "https://coach.simplero.om";
+    try s.testWriteString("  * Coach Projects & People Picker: ");
+    try s.startHyperlink(coach, null);
+    try s.testWriteString("https://coach.simplero.");
+    s.endHyperlink();
+    try s.testWriteString("\n  ");
+    try s.startHyperlink(coach, null);
+    try s.testWriteString("om");
+    s.endHyperlink();
+    try s.testWriteString("01:3117/186532?autologin_user=1 (click the members strip in the right Project\n");
+    const doc = "https://doc.simplero.me.om";
+    try s.testWriteString("  * Docs Share (Doc host): ");
+    try s.startHyperlink(doc, null);
+    try s.testWriteString("https://doc.simplero.me.");
+    s.endHyperlink();
+    try s.testWriteString("\n  ");
+    try s.startHyperlink(doc, null);
+    try s.testWriteString("om");
+    s.endHyperlink();
+    try s.testWriteString("01:3117/3nBYXdmDETb8BsK51SJkgoSf?autologin_user=1 (Share to Add people or\n");
+    // Row 4: the same on one row. Row 5: an OSC 8 link broken into lines that
+    // is not cut short. Row 7: a label. Row 8: markdown bold after the link.
+    try s.testWriteString("see ");
+    try s.startHyperlink("https://us.simplero.om", null);
+    try s.testWriteString("https://us.simplero.om");
+    s.endHyperlink();
+    try s.testWriteString("01/admin now\n");
+    try s.testWriteString("  * Docs: ");
+    try s.startHyperlink("https://example.com/long/path", null);
+    try s.testWriteString("https://example.com/");
+    s.endHyperlink();
+    try s.testWriteString("\n  ");
+    try s.startHyperlink("https://example.com/long/path", null);
+    try s.testWriteString("long/path");
+    s.endHyperlink();
+    try s.testWriteString(" and more\n");
+    try s.startHyperlink("https://example.com", null);
+    try s.testWriteString("here");
+    s.endHyperlink();
+    try s.testWriteString("01 x\n");
+    try s.testWriteString("**");
+    try s.startHyperlink("https://example.com", null);
+    try s.testWriteString("https://example.com");
+    s.endHyperlink();
+    try s.testWriteString("** x\n");
+
+    const Case = struct { x: u16, y: u32, want: ?[]const u8 };
+    const coach_url = "https://coach.simplero.om01:3117/186532?autologin_user=1";
+    const doc_url = "https://doc.simplero.me.om01:3117/3nBYXdmDETb8BsK51SJkgoSf?autologin_user=1";
+    const cases = [_]Case{
+        // Row 1 (OSC 8), "om" on row 2 (OSC 8), "01:3117…" on row 2 (plain).
+        .{ .x = 36, .y = 0, .want = coach_url },
+        .{ .x = 50, .y = 0, .want = coach_url },
+        .{ .x = 58, .y = 0, .want = coach_url },
+        .{ .x = 2, .y = 1, .want = coach_url },
+        .{ .x = 3, .y = 1, .want = coach_url },
+        .{ .x = 4, .y = 1, .want = coach_url },
+        .{ .x = 20, .y = 1, .want = coach_url },
+        .{ .x = 34, .y = 1, .want = coach_url },
+        // The text after the URL and the indent are not part of it.
+        .{ .x = 36, .y = 1, .want = null },
+        .{ .x = 1, .y = 1, .want = null },
+        .{ .x = 10, .y = 0, .want = null },
+        // The second link.
+        .{ .x = 27, .y = 2, .want = doc_url },
+        .{ .x = 3, .y = 3, .want = doc_url },
+        .{ .x = 30, .y = 3, .want = doc_url },
+        // The same on one row, as before.
+        .{ .x = 6, .y = 4, .want = "https://us.simplero.om01/admin" },
+        .{ .x = 27, .y = 4, .want = "https://us.simplero.om01/admin" },
+        // A link that is not cut short stays the OSC 8 link.
+        .{ .x = 12, .y = 5, .want = null },
+        .{ .x = 4, .y = 6, .want = null },
+        // A label, and "**" after a link: the OSC 8 link stays.
+        .{ .x = 1, .y = 7, .want = null },
+        .{ .x = 4, .y = 7, .want = null },
+        .{ .x = 5, .y = 8, .want = null },
+        .{ .x = 22, .y = 8, .want = null },
+    };
+    for (cases) |c| {
+        const pin = s.pages.pin(.{ .active = .{ .x = c.x, .y = c.y } }).?;
+        const link = try osc8SplitLink(alloc, &s, &links, pin, null);
+        if (c.want) |want| {
+            const l = link orelse {
+                std.debug.print("no link at x={} y={}\n", .{ c.x, c.y });
+                return error.NoLink;
+            };
+            try testing.expect(l.action == .open);
+            const str = try linkTextIn(alloc, &s, l.selection, false);
+            defer alloc.free(str);
+            try testing.expectEqualStrings(want, str);
+        } else if (link != null) {
+            std.debug.print("unexpected link at x={} y={}\n", .{ c.x, c.y });
+            return error.UnexpectedLink;
+        }
+    }
+    // The link that is not cut short: the older one-row check keeps it too.
+    const long_pin = s.pages.pin(.{ .active = .{ .x = 12, .y = 5 } }).?;
+    try testing.expect(try osc8CutShortLink(alloc, &s, &links, long_pin, null, "https://example.com/long/path") == null);
+    // With modifiers that the link does not take, nothing.
+    var mods_links = [_]DerivedConfig.Link{.{ .regex = re, .action = .{ .open = {} }, .highlight = .{ .hover_mods = input.ctrlOrSuper(.{}) } }};
+    const om = s.pages.pin(.{ .active = .{ .x = 2, .y = 1 } }).?;
+    try testing.expect(try osc8SplitLink(alloc, &s, &mods_links, om, .{}) != null);
+    try testing.expect(try osc8SplitLink(alloc, &s, &mods_links, om, .{ .alt = true }) == null);
 }
 
 test "releaseOpensLink: a plain click opens a link, a drag or selection does not" {

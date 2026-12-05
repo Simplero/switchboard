@@ -389,14 +389,16 @@ echo "WT=$wt"; echo "BRANCH=$b"
 
     /// An Antigravity conversation that moves between machines. Its files are in agy's folder
     /// (~/.gemini/antigravity-cli): conversations/<id>.db, brain/<id>/, annotations/<id>.pbtxt
-    /// and its row in conversation_summaries.db (its /rename title). The paths in it (the folder
-    /// it worked in) may be another machine's: agy works in the folder it starts in, so that
-    /// does not matter. $1: the step, $2: agy's folder, $3: the conversation id, $4: the folder
-    /// for the files, $5: the folder of a stand-in agy (checks), with its "/". Prints key=value
-    /// lines, or ERR=why. Bash 3 (the Mac's) and python3.
+    /// and its row in conversation_summaries.db (its /rename title). agy keeps the folder it
+    /// worked in (its workspace) in the conversation, and its shell runs there, not in the folder
+    /// agy starts in: so unpack changes that folder to this machine's (see repath).
+    /// $1: the step, $2: agy's folder, $3: the conversation id, $4: the folder for the files,
+    /// $5: the folder of a stand-in agy (checks), with its "/", $6…: (unpack) old=new folders.
+    /// Prints key=value lines, or ERR=why. Bash 3 (the Mac's) and python3.
     ///   check            agy is there and signed in (OK=1, or ERR=noagy / ERR=signin / ERR=failed, WHY=)
     ///   pack             agy no longer runs it: its files in $4/agy.tgz
-    ///   unpack           $4/agy.tgz into agy's folder (a copy that was there goes aside, not away)
+    ///   unpack           $4/agy.tgz into agy's folder (a copy that was there goes aside, not away),
+    ///                    its folders changed from each old to its new one (REPATHED=how many places)
     ///   retire           where it was, after it moved: its files go aside for 14 days
     static let agyMove = #"""
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -505,6 +507,116 @@ unpack)
   sb_held "$A/presence/$id.lock" && { echo "ERR=agy runs this conversation here already."; rm -rf "$d"; exit 0; }
   mkdir -p "$d/x" && tar -xzf "$d/agy.tgz" -C "$d/x" 2>/dev/null && [ -f "$d/x/conversations/$id.db" ] \
     || { echo "ERR=Could not unpack its conversation."; rm -rf "$d"; exit 0; }
+  # Its workspace (the folder its shell runs in) is the old machine's: this machine's folder instead.
+  if [ $# -gt 5 ]; then
+    shift 5
+    python3 - "$d/x/conversations/$id.db" "$d/x/summary.json" "$@" 2>/dev/null <<'REPATH' || echo "REPATHED=failed"
+# agy keeps its workspace (file:///home/calvin/Simplero) in protobuf blobs: change the whole strings that
+# are an old folder, or a path or file:// URI in one, to the new folder. Only those bytes and the lengths
+# around them change. $1: the conversation's .db, $2: its summaries row (JSON), $3…: old=new folders.
+import base64, json, sqlite3, sys
+db, sj = sys.argv[1], sys.argv[2]
+maps = []
+for a in sys.argv[3:]:
+    o, _, n = a.partition("=")
+    o, n = o.rstrip("/"), n.rstrip("/")
+    if o.startswith("/") and n.startswith("/") and o != n:
+        maps.append((o, n))
+
+def path(s):
+    for pre in ("file://", ""):
+        if s.startswith(pre):
+            rest = s[len(pre):]
+            for o, n in maps:
+                if rest == o or rest.startswith(o + "/"):
+                    return pre + n + rest[len(o):]
+    return None
+
+def varint(b, i):
+    r = sh = 0
+    while True:
+        x = b[i]; i += 1; r |= (x & 0x7f) << sh; sh += 7
+        if x < 0x80: return r, i
+        if sh > 63: raise ValueError
+
+def enc(v):
+    out = bytearray()
+    while True:
+        x = v & 0x7f; v >>= 7
+        if not v: out.append(x); return bytes(out)
+        out.append(x | 0x80)
+
+def msg(b, depth=0):
+    # b as a message with its paths changed; b itself when nothing changes; None: not a message.
+    i, n, parts, changed = 0, len(b), [], False
+    try:
+        while i < n:
+            s = i
+            k, i = varint(b, i)
+            tag = b[s:i]
+            f, t = k >> 3, k & 7
+            if f == 0: return None
+            if t == 0: _, i = varint(b, i)
+            elif t == 1: i += 8
+            elif t == 5: i += 4
+            elif t == 2:
+                l, j = varint(b, i)
+                if j + l > n: return None
+                i = j + l
+                new = field(b[j:i], depth)
+                if new is not None:
+                    parts += [tag, enc(len(new)), new]; changed = True
+                    continue
+            else: return None
+            if i > n: return None
+            parts.append(b[s:i])
+    except (IndexError, ValueError):
+        return None
+    return b"".join(parts) if changed else b
+
+def field(sub, depth):
+    # A length-delimited field's new bytes, or None when it stays: a path string, or a message with one.
+    try:
+        p = path(sub.decode("utf-8"))
+        if p is not None: return p.encode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if sub and depth < 40:
+        m = msg(sub, depth + 1)
+        if m is not None and m is not sub: return m
+    return None
+
+def blob(b):
+    m = msg(bytes(b)) if isinstance(b, (bytes, bytearray)) and b else None
+    return m if m is not None and m != bytes(b) else None
+
+n = 0
+if maps:
+    c = sqlite3.connect(db, timeout=10)
+    for rid, data in list(c.execute("select rowid, data from trajectory_metadata_blob")):
+        new = blob(data)
+        if new is not None:
+            c.execute("update trajectory_metadata_blob set data = ? where rowid = ?", (new, rid)); n += 1
+    c.commit(); c.close()
+    try:
+        row = json.load(open(sj))
+    except Exception:
+        row = None
+    if row:
+        try:
+            w = json.loads(row.get("workspace_uris") or "[]")
+            w2 = [path(x) or x if isinstance(x, str) else x for x in w]
+            if w2 != w: row["workspace_uris"] = json.dumps(w2, separators=(",", ":")); n += 1
+        except Exception:
+            pass
+        r = row.get("raw_summary")
+        if isinstance(r, list) and len(r) == 2 and r[0] == "b64":
+            new = blob(base64.b64decode(r[1]))
+            if new is not None: row["raw_summary"] = ["b64", base64.b64encode(new).decode()]; n += 1
+        json.dump(row, open(sj, "w"))
+print("REPATHED=%d" % n)
+REPATH
+  fi
   mkdir -p "$A/conversations" "$A/brain" "$A/annotations" || { echo "ERR=Could not write to $A."; rm -rf "$d"; exit 0; }
   # A copy from an earlier time it ran here: aside, not lost.
   sb_aside "$A" "$id" "$HOME/.cache/switchboard/agy-replaced/$id-$(date +%Y%m%d-%H%M%S)"
@@ -615,7 +727,7 @@ esac
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 21
+    static let helperVersion = 22
 
     static let helper = #"""
 #!/usr/bin/env bash
@@ -857,8 +969,9 @@ pack)
 __MOVEPREP__
   ) ;;
 agy)
-  # An Antigravity conversation that moves (see agyMove): agy check|pack|unpack|retire <id> <folder>.
-  ( set -- "${1:-}" "$AHOME/.gemini/antigravity-cli" "${2:-}" "$(expand "${3:-}")" "$AGENT_BIN"
+  # An Antigravity conversation that moves (see agyMove): agy check|pack|unpack|retire <id> <folder> [old=new…].
+  ( op="${1:-}"; cid="${2:-}"; dir="$(expand "${3:-}")"; if [ $# -gt 3 ]; then shift 3; else set --; fi
+    set -- "$op" "$AHOME/.gemini/antigravity-cli" "$cid" "$dir" "$AGENT_BIN" ${1+"$@"}
 __AGYMOVE__
   ) ;;
 gitinfo)

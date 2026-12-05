@@ -3032,12 +3032,14 @@ final class Switchboard {
     // MARK: Moving an Antigravity session
 
     /// A step of SBMachines.agyMove where the conversation is: on a machine (its helper), or on
-    /// this Mac (`m` nil). `args`: the step, the conversation id, the folder for the files.
+    /// this Mac (`m` nil). `args`: the step, the conversation id, the folder for the files, then
+    /// (unpack) its old=new folders.
     private func agyRun(_ m: SBMachines.Machine?, _ args: [String], timeout: Double = 120) async -> [String: String] {
         if let m { return Self.keyValues(await SBMachines.helperRun(m, ["agy"] + args, timeout: timeout).out) }
         let bin = ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_BIN"].flatMap { $0.isEmpty ? nil : $0 + "/" } ?? ""
         let a = args + ["", "", ""]
-        return Self.keyValues(await Self.bash(SBMachines.agyMove, [a[0], SBBackground.agentHome + "/.gemini/antigravity-cli", a[1], SBPaths.expand(a[2]), bin]))
+        return Self.keyValues(await Self.bash(SBMachines.agyMove, [a[0], SBBackground.agentHome + "/.gemini/antigravity-cli", a[1], SBPaths.expand(a[2]), bin]
+            + args.dropFirst(3)))
     }
 
     /// Where an Antigravity session works (`src` nil: this Mac), and whether that is a work tree
@@ -3143,10 +3145,14 @@ final class Switchboard {
         // 2. Its work tree, when it has one of its own.
         let newFolder: String, newBranch: String?
         var note = ""
+        // The folders in its conversation that are other folders there (old=new): agy runs its
+        // shell in the folder it keeps there, not in the one it starts in.
+        var repath: [String] = []
         if plan.tree {
             let t = await carryTree(name: name, sid: sid, folder: folder, src: src, dest: dest, srcHome: srcHome)
             guard t.ok else { return (false, t.message, nil) }
             newFolder = Self.fromHome(t.wt, destHome)
+            if t.top != t.wt { repath.append(t.top + "=" + t.wt) }
             newBranch = t.newBranch
             let renamed = t.newBranch == t.branch ? "" : " (the branch \(t.branch) was there already, so it is \(t.newBranch) here)"
             note = "Your work is now in \(newFolder) on \(destName): branch \(t.newBranch)\(renamed), with the same commits and the same "
@@ -3157,6 +3163,7 @@ final class Switchboard {
             note = "You work in \(newFolder) on \(destName) now. "
                 + (plan.dirty > 0 ? "The uncommitted changes in \(newFolder) on \(srcName) stayed there (Switchboard does not know which are yours). " : "")
         }
+        if srcHome != destHome { repath.append(srcHome + "=" + destHome) }
         // 3. Its conversation, into agy's folder there.
         let unpacked: [String: String]
         if let dest {
@@ -3164,7 +3171,7 @@ final class Switchboard {
             guard await SBMachines.put(dest, data, to: incoming + "/agy.tgz", timeout: max(120, Double(data.count) / 200_000)) else {
                 return (false, "“\(name)” did not move: Switchboard could not copy its conversation to \(dest.name).", nil)
             }
-            unpacked = await agyRun(dest, ["unpack", sid, "~/" + incoming], timeout: 300)
+            unpacked = await agyRun(dest, ["unpack", sid, "~/" + incoming] + repath, timeout: 300)
         } else {
             let incoming = SBPaths.data + "/moving/agy-in-" + sid
             try? fm.removeItem(atPath: incoming)
@@ -3172,7 +3179,7 @@ final class Switchboard {
             guard fm.createFile(atPath: incoming + "/agy.tgz", contents: data) else {
                 return (false, "“\(name)” did not move: Switchboard could not write its conversation here.", nil)
             }
-            unpacked = await agyRun(nil, ["unpack", sid, incoming], timeout: 300)
+            unpacked = await agyRun(nil, ["unpack", sid, incoming] + repath, timeout: 300)
             try? fm.removeItem(atPath: incoming)
         }
         guard unpacked["OK"] == "1" else { return (false, "“\(name)” did not move: \(unpacked["ERR"] ?? "\(destName) did not answer.")", nil) }

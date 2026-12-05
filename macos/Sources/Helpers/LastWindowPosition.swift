@@ -35,19 +35,60 @@ class LastWindowPosition {
         guard let values = UserDefaults.ghostty.array(forKey: positionKey) as? [Double],
               values.count >= 2 else { return false }
 
-        let lastPosition = CGPoint(x: values[0], y: values[1])
+        let start = window.frame
+        let startScreen = window.screen
+        let saved = NSRect(x: values[0], y: values[1],
+                           width: values.count >= 4 ? values[2] : start.width,
+                           height: values.count >= 4 ? values[3] : start.height)
 
-        guard let screen = window.screen ?? NSScreen.main else { return false }
-        let visibleFrame = screen.visibleFrame
+        // Switchboard: the screen the saved frame is on, not the screen the new window
+        // happens to start on (the one you last used). Clamping the saved frame into the
+        // start screen moved the whole window to that other display at each restart. Only
+        // when no screen holds the saved frame (its display is gone) the start screen is used.
+        let screens = NSScreen.screens
+        let savedScreen = restoreOrigin
+            ? Self.screenIndex(holding: saved, in: screens.map(\.frame)).map { screens[$0] }
+            : nil
+        guard let screen = savedScreen ?? startScreen ?? NSScreen.main else { return false }
 
-        var newFrame = window.frame
+        let newFrame = Self.placed(saved: saved, current: start, in: screen.visibleFrame,
+                                   origin: restoreOrigin, size: restoreSize && values.count >= 4)
+        window.setFrame(newFrame, display: true)
+
+        // Switchboard: where the window went (at launch: the one window), so a report of a window on the
+        // wrong display shows what happened.
+        func r(_ x: NSRect) -> String { "\(Int(x.minX)),\(Int(x.minY)) \(Int(x.width))×\(Int(x.height))" }
+        let from = startScreen.map { $0 == screen ? "" : "; it started on “\($0.localizedName)”" } ?? ""
+        let why = savedScreen != nil ? "the screen of the saved frame"
+            : restoreOrigin ? "no screen holds the saved frame" : "the position comes from the config"
+        let text = "New window placed: \(r(newFrame)), saved \(r(saved)), on “\(screen.localizedName)” \(r(screen.frame)) (\(why))\(from)"
+        MainActor.assumeIsolated { SessionSwitchLog.line(text) }
+        return true
+    }
+
+    /// The index of the frame that shares the largest area with `rect`, or nil when none does.
+    static func screenIndex(holding rect: NSRect, in frames: [NSRect]) -> Int? {
+        var best: (index: Int, area: CGFloat)?
+        for (i, f) in frames.enumerated() {
+            let x = f.intersection(rect)
+            guard !x.isNull else { continue }
+            let area = x.width * x.height
+            if area > 0, area > (best?.area ?? 0) { best = (i, area) }
+        }
+        return best?.index
+    }
+
+    /// The frame for the window: the saved origin and size (each only when asked), kept
+    /// inside `visibleFrame`, the visible part of the screen it goes on.
+    static func placed(saved: NSRect, current: NSRect, in visibleFrame: NSRect, origin restoreOrigin: Bool, size restoreSize: Bool) -> NSRect {
+        var newFrame = current
         if restoreOrigin {
-            newFrame.origin = lastPosition
+            newFrame.origin = saved.origin
         }
 
-        if restoreSize, values.count >= 4 {
-            newFrame.size.width = min(values[2], visibleFrame.width)
-            newFrame.size.height = min(values[3], visibleFrame.height)
+        if restoreSize {
+            newFrame.size.width = min(saved.width, visibleFrame.width)
+            newFrame.size.height = min(saved.height, visibleFrame.height)
         }
 
         // If the new frame is not constrained to the visible screen,
@@ -60,8 +101,6 @@ class LastWindowPosition {
             newFrame.origin.x = max(visibleFrame.minX, min(visibleFrame.maxX - newFrame.width, newFrame.origin.x))
             newFrame.origin.y = max(visibleFrame.minY, min(visibleFrame.maxY - newFrame.height, newFrame.origin.y))
         }
-
-        window.setFrame(newFrame, display: true)
-        return true
+        return newFrame
     }
 }

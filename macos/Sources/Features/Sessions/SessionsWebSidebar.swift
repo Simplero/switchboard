@@ -861,12 +861,15 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         // Continue in: a new session of another agent takes the work over, here or on its machine.
         let onward = continueItems(s.k)
         if !onward.isEmpty { menu.addItem(submenu("Continue in", onward)) }
-        if s.a == "claude" && s.k.hasPrefix("claude:") {
-            if s.m == nil { menu.addItem(submenu("Move to folder", moveItems(s))) }
+        // Move to machine: Claude and Antigravity sessions (Move to folder: Claude only).
+        let isClaude = s.a == "claude" && s.k.hasPrefix("claude:"), isAgy = s.a == "agy" && s.k.hasPrefix("agy:")
+        if isClaude || isAgy {
+            if isClaude && s.m == nil { menu.addItem(submenu("Move to folder", moveItems(s))) }
             // This Mac and every machine but the one it runs on.
             let places = (s.m == nil ? [] : [("", "This Mac")]) + SBMachines.all.filter { $0.name != s.m }.map { ($0.name, $0.name) }
             if !places.isEmpty {
                 // With its work tree: the branch, its commits, its uncommitted changes and new files.
+                // (Antigravity in the shared checkout moves only its conversation: no "with its work tree".)
                 var items: [NSMenuItem] = []
                 if s.mvm == true, let to = s.mv {
                     let head = NSMenuItem(title: "Moves to \(to) when its turn is over", action: nil, keyEquivalent: "")
@@ -877,7 +880,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                     items.append(.separator())
                 }
                 for (target, title) in places {
-                    items.append(item("\(title) (with its work tree)", checked: s.mvm == true && s.mvr == "@" + target) {
+                    items.append(item(isAgy ? title : "\(title) (with its work tree)", checked: s.mvm == true && s.mvr == "@" + target) {
                         store.send(["op": "move", "k": s.k, "cwd": "@" + target])
                     })
                 }

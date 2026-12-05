@@ -109,6 +109,7 @@ enum SBMachines {
             .replacingOccurrences(of: "__GITINFO__", with: SBWorktree.script)
             .replacingOccurrences(of: "__RECEIVE__", with: moveReceive)
             .replacingOccurrences(of: "__MOVEPREP__", with: movePrep)
+            .replacingOccurrences(of: "__AGYMOVE__", with: agyMove)
         // Install only when the one there is older or missing: two Switchboards of different builds
         // must not replace each other's. Print the home folder either way.
         let remote = "v=$(.local/bin/switchboard-remote version 2>/dev/null); "
@@ -262,9 +263,9 @@ enum SBMachines {
     }
 
     /// Write a file there (a path relative to its home, or absolute).
-    static func put(_ m: Machine, _ data: Data, to path: String) async -> Bool {
+    static func put(_ m: Machine, _ data: Data, to path: String, timeout: Double = 120) async -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
-        let r = await run(m, "mkdir -p \(shq(dir)) && cat > \(shq(path))", input: data, timeout: 120)
+        let r = await run(m, "mkdir -p \(shq(dir)) && cat > \(shq(path))", input: data, timeout: timeout)
         return r.status == 0
     }
 
@@ -386,6 +387,157 @@ rm -rf "$in"
 echo "WT=$wt"; echo "BRANCH=$b"
 """#
 
+    /// An Antigravity conversation that moves between machines. Its files are in agy's folder
+    /// (~/.gemini/antigravity-cli): conversations/<id>.db, brain/<id>/, annotations/<id>.pbtxt
+    /// and its row in conversation_summaries.db (its /rename title). The paths in it (the folder
+    /// it worked in) may be another machine's: agy works in the folder it starts in, so that
+    /// does not matter. $1: the step, $2: agy's folder, $3: the conversation id, $4: the folder
+    /// for the files, $5: the folder of a stand-in agy (checks), with its "/". Prints key=value
+    /// lines, or ERR=why. Bash 3 (the Mac's) and python3.
+    ///   check            agy is there and signed in (OK=1, or ERR=noagy / ERR=signin / ERR=failed, WHY=)
+    ///   pack             agy no longer runs it: its files in $4/agy.tgz
+    ///   unpack           $4/agy.tgz into agy's folder (a copy that was there goes aside, not away)
+    ///   retire           where it was, after it moved: its files go aside for 14 days
+    static let agyMove = #"""
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+op="$1"; A="$2"; id="${3:-}"; d="${4:-}"; bin="${5:-}"
+if [ "$op" != check ]; then
+  case "$id" in ""|*[!A-Za-z0-9-]*) echo "ERR=Bad conversation id."; exit 0 ;; esac
+fi
+# A process has agy's lock of the conversation open: agy runs it.
+sb_held() {
+  [ -e "$1" ] || return 1
+  if [ -d /proc/self/fd ]; then
+    for f in /proc/[0-9]*/fd/*; do [ "$(readlink "$f" 2>/dev/null)" = "$1" ] && return 0; done
+    return 1
+  fi
+  lsof -t -- "$1" >/dev/null 2>&1
+}
+# Its files out of agy's folder, into $3 (kept, not deleted).
+sb_aside() {
+  for f in "conversations/$2.db" "conversations/$2.db-wal" "conversations/$2.db-shm" "brain/$2" "annotations/$2.pbtxt"; do
+    [ -e "$1/$f" ] || continue
+    mkdir -p "$3/$(dirname "$f")" && mv "$1/$f" "$3/$f"
+  done
+}
+# Its row of conversation_summaries.db: to the file $3 (python's JSON), and out of the table when $4 is "drop".
+sb_row() {
+  python3 - "$1" "$2" "$3" "${4:-}" 2>/dev/null <<'ROW'
+import base64, json, os, sqlite3, sys
+a, cid, out, drop = sys.argv[1:5]
+s = a + "/conversation_summaries.db"
+row = None
+if os.path.exists(s):
+    c = sqlite3.connect(s, timeout=10)
+    c.row_factory = sqlite3.Row
+    r = c.execute("select * from conversation_summaries where conversation_id = ?", (cid,)).fetchone()
+    if r:
+        row = {k: (["b64", base64.b64encode(r[k]).decode()] if isinstance(r[k], bytes) else r[k]) for k in r.keys()}
+        if drop == "drop":
+            c.execute("delete from conversation_summaries where conversation_id = ?", (cid,))
+            c.commit()
+os.makedirs(os.path.dirname(out), exist_ok=True)
+json.dump(row, open(out, "w"))
+ROW
+}
+case "$op" in
+check)
+  command -v "${bin}agy" >/dev/null 2>&1 || { echo "ERR=noagy"; exit 0; }
+  # /usage: no model turn, about a second. Signed out, it says so (or waits for a sign-in).
+  cd "$HOME" && AGY_CLI_DISABLE_AUTO_UPDATE=true python3 - "${bin}agy" <<'CHECK'
+import json, re, subprocess, sys
+try:
+    out = subprocess.run([sys.argv[1], "-p", "/usage", "--output-format", "json"], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=45).stdout
+except subprocess.TimeoutExpired:
+    print("ERR=signin"); sys.exit()
+except Exception:
+    print("ERR=noagy"); sys.exit()
+for line in reversed(out.splitlines()):
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        j = json.loads(line)
+    except Exception:
+        continue
+    if "status" not in j:
+        continue
+    if j["status"] == "SUCCESS":
+        print("OK=1")
+    else:
+        err = " ".join(str(j.get("error") or "").split())
+        auth = re.search(r"UNAUTHENTICATED|authentication|invalid_grant|not signed in|sign in", err, re.I)
+        print("ERR=" + ("signin" if auth else "failed")); print("WHY=" + err[:160])
+    sys.exit()
+print("ERR=failed"); print("WHY=no answer")
+CHECK
+  ;;
+pack)
+  [ -f "$A/conversations/$id.db" ] || { echo "ERR=Its conversation is not in $A."; exit 0; }
+  # agy must have ended (Switchboard stopped it): it must not write while the files are copied.
+  i=0
+  while sb_held "$A/presence/$id.lock"; do
+    i=$((i + 1)); [ "$i" -ge 60 ] && { echo "ERR=agy still runs it, so it did not move."; exit 0; }
+    sleep 0.25
+  done
+  rm -rf "$d"; mkdir -p "$d/stage/conversations" || { echo "ERR=Could not make $d."; exit 0; }
+  # One file with everything (agy keeps a write-ahead log next to it).
+  python3 - "$A/conversations/$id.db" "$d/stage/conversations/$id.db" 2>/dev/null <<'COPY' || { echo "ERR=Could not read its conversation."; rm -rf "$d"; exit 0; }
+import sqlite3, sys
+s = sqlite3.connect(sys.argv[1], timeout=10)
+t = sqlite3.connect(sys.argv[2])
+s.backup(t)
+t.close(); s.close()
+COPY
+  sb_row "$A" "$id" "$d/stage/summary.json"
+  more=""
+  [ -d "$A/brain/$id" ] && more="brain/$id"
+  [ -f "$A/annotations/$id.pbtxt" ] && more="$more annotations/$id.pbtxt"
+  # No ._ files with the Mac's extended attributes (COPYFILE_DISABLE, --no-xattrs).
+  COPYFILE_DISABLE=1 tar --no-xattrs -czf "$d/agy.tgz" -C "$d/stage" conversations summary.json ${more:+-C "$A" $more} 2>/dev/null \
+    || { echo "ERR=Could not pack its conversation."; rm -rf "$d"; exit 0; }
+  rm -rf "$d/stage"
+  echo "OK=1"; echo "size=$(wc -c < "$d/agy.tgz" | tr -d ' ')"
+  ;;
+unpack)
+  [ -f "$d/agy.tgz" ] || { echo "ERR=Its conversation did not arrive."; exit 0; }
+  sb_held "$A/presence/$id.lock" && { echo "ERR=agy runs this conversation here already."; rm -rf "$d"; exit 0; }
+  mkdir -p "$d/x" && tar -xzf "$d/agy.tgz" -C "$d/x" 2>/dev/null && [ -f "$d/x/conversations/$id.db" ] \
+    || { echo "ERR=Could not unpack its conversation."; rm -rf "$d"; exit 0; }
+  mkdir -p "$A/conversations" "$A/brain" "$A/annotations" || { echo "ERR=Could not write to $A."; rm -rf "$d"; exit 0; }
+  # A copy from an earlier time it ran here: aside, not lost.
+  sb_aside "$A" "$id" "$HOME/.cache/switchboard/agy-replaced/$id-$(date +%Y%m%d-%H%M%S)"
+  mv "$d/x/conversations/$id.db" "$A/conversations/$id.db" && chmod 600 "$A/conversations/$id.db" \
+    || { echo "ERR=Could not write its conversation to $A."; rm -rf "$d"; exit 0; }
+  [ -d "$d/x/brain/$id" ] && mv "$d/x/brain/$id" "$A/brain/$id"
+  [ -f "$d/x/annotations/$id.pbtxt" ] && mv "$d/x/annotations/$id.pbtxt" "$A/annotations/$id.pbtxt"
+  # Its row with its title (agy makes the rest of it again when it resumes). No table yet: agy makes the row.
+  [ -f "$A/conversation_summaries.db" ] && python3 - "$A/conversation_summaries.db" "$d/x/summary.json" 2>/dev/null <<'PUT'
+import base64, json, sqlite3, sys
+row = json.load(open(sys.argv[2]))
+if row:
+    c = sqlite3.connect(sys.argv[1], timeout=10)
+    cols = [r[1] for r in c.execute("pragma table_info(conversation_summaries)")]
+    keys = [k for k in row if k in cols]
+    vals = [base64.b64decode(row[k][1]) if isinstance(row[k], list) and len(row[k]) == 2 and row[k][0] == "b64" else row[k] for k in keys]
+    c.execute("insert or replace into conversation_summaries (%s) values (%s)" % (",".join('"%s"' % k for k in keys), ",".join("?" * len(keys))), vals)
+    c.commit()
+PUT
+  rm -rf "$d"
+  echo "OK=1"
+  ;;
+retire)
+  to="$HOME/.cache/switchboard/agy-moved/$id-$(date +%Y%m%d-%H%M%S)"
+  sb_row "$A" "$id" "$to/summary.json" drop
+  sb_aside "$A" "$id" "$to"
+  find "$HOME/.cache/switchboard/agy-moved" "$HOME/.cache/switchboard/agy-replaced" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + 2>/dev/null
+  echo "OK=1"
+  ;;
+*) echo "ERR=Unknown step $op." ;;
+esac
+"""#
+
     private static func envPrefix(_ m: Machine) -> String {
         var s = ""
         if let c = m.claude { s += "SWITCHBOARD_CLAUDE_BIN=\(shq(c)) " }
@@ -427,7 +579,8 @@ echo "WT=$wt"; echo "BRANCH=$b"
     }
 
     /// An ssh process that shows a session of a machine: its host and what it attaches to.
-    struct Attached { let host: String; let sid: String; let login: String; let folder: String; var kind = "claude" }
+    /// `mode`: new or resume (resume: `sid` is the agent's own conversation id).
+    struct Attached { let host: String; let sid: String; let login: String; let folder: String; var kind = "claude"; var mode = "" }
 
     static func parseAttach(_ args: [String]) -> Attached? {
         guard let first = args.first, (first as NSString).lastPathComponent == "ssh",
@@ -435,7 +588,7 @@ echo "WT=$wt"; echo "BRANCH=$b"
         let words = shellWords(args[ri])
         guard let ai = words.firstIndex(of: "attach"), words.count >= ai + 5, SBBackground.isUUID(words[ai + 1]) else { return nil }
         let kind = words[..<ai].last(where: { $0.hasPrefix("SB_AGENT=") }).map { String($0.dropFirst(9)) } ?? "claude"
-        return Attached(host: args[ri - 2], sid: words[ai + 1], login: words[ai + 2], folder: words[ai + 3], kind: kind)
+        return Attached(host: args[ri - 2], sid: words[ai + 1], login: words[ai + 2], folder: words[ai + 3], kind: kind, mode: words[ai + 4])
     }
 
     /// Split a command line the way a shell does ('…', "…", \x), without expanding anything.
@@ -462,7 +615,7 @@ echo "WT=$wt"; echo "BRANCH=$b"
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 20
+    static let helperVersion = 21
 
     static let helper = #"""
 #!/usr/bin/env bash
@@ -703,6 +856,11 @@ pack)
   ( set -- "$(expand "$1")" "$(expand "$2")"
 __MOVEPREP__
   ) ;;
+agy)
+  # An Antigravity conversation that moves (see agyMove): agy check|pack|unpack|retire <id> <folder>.
+  ( set -- "${1:-}" "$AHOME/.gemini/antigravity-cli" "${2:-}" "$(expand "${3:-}")" "$AGENT_BIN"
+__AGYMOVE__
+  ) ;;
 gitinfo)
   # The work tree of each folder given, for the panel: "@<folder>" then its lines.
   for d in "$@"; do echo "@$d"; ( set -- "$(expand "$d")"
@@ -793,7 +951,7 @@ attach|start)
   tmux -u -L "$SOCK" -f "$CONF" new-session -s "$name" -e "SB_LOGIN=$login" ${pass[@]+"${pass[@]}"} "bash -l $(printf %q "$run")"
   alive "$id" && exit 75
   exit 0 ;;
-*) echo "usage: switchboard-remote attach|start|stop|list|after|receive|pack|gitinfo|version"; exit 2 ;;
+*) echo "usage: switchboard-remote attach|start|stop|list|after|receive|pack|agy|gitinfo|version"; exit 2 ;;
 esac
 """#
 }

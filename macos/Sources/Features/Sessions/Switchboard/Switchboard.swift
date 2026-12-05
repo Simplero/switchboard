@@ -2304,7 +2304,14 @@ final class Switchboard {
     /// it does stops and nothing you type gets lost (`now`: right away, whatever it does).
     func moveSession(_ k: String, to raw: String, now force: Bool = false) async -> (Bool, String) {
         guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
-        guard e.agent == "claude", e.session_id != nil else { return (false, "Only Claude sessions can move to another folder.") }
+        // Antigravity sessions move to another machine (not to another folder).
+        if e.agent == "agy", raw.hasPrefix("@") {
+            guard e.session_id != nil else { return (false, "“\(e.name ?? "This session")” has no Antigravity conversation id yet, so it cannot move.") }
+        } else {
+            guard e.agent == "claude", e.session_id != nil else {
+                return (false, raw.hasPrefix("@") ? "Only Claude and Antigravity sessions can move to another machine." : "Only Claude sessions can move to another folder.")
+            }
+        }
         let name = e.name ?? "This session"
         if raw == "#slot" {
             // Only put its work in a slot (in its own work tree, out of the shared checkout).
@@ -2329,6 +2336,11 @@ final class Switchboard {
             }
             if !e.isOpen && runsOnMachine(e) {
                 return (false, "“\(name)” still runs on \(e.machine ?? "its machine"). Click its row to show it here, then move it.")
+            }
+            if e.agent == "agy" {
+                // Before anything stops: agy is there and signed in, and the folder it will work in is there.
+                if let why = await agyMoveCheck(k, to: SBMachines.named(mname)) { return (false, why) }
+                if moving.contains(k) { return (false, "“\(name)” is moving already.") }
             }
             update(k) { $0.move_to = raw }
             moveFreeSince[k] = nil
@@ -2387,6 +2399,15 @@ final class Switchboard {
         if !asked && sf == SessionsStore.shared.focusedSurfaceID { return "in front" }
         guard let text = SessionsAPI.activeText(of: view) else { return "no screen" }
         if SBScreen.state(text) != "idle" { return "working" }
+        if e.agent == "agy" {
+            // Antigravity: its prompt shows, with nothing you typed in it. Its grey hint in an
+            // empty prompt is not yours: the cursor stays at the start of the line.
+            guard SBScreen.agentPrompt(text), let typed = SBScreen.agentPromptBox(text) else { return "no prompt" }
+            if typed.isEmpty { return nil }
+            if let c = SessionsAPI.cursor(of: view), c.col <= 2, let row = SessionsAPI.rowText(of: view, c.row),
+               SBScreen.matches(SBScreen.agentPromptLine, row) { return nil }
+            return "draft"
+        }
         if SBScreen.backgroundBusy(text) { return "background work" }
         guard let prompt = SBScreen.promptText(text) else { return "no prompt" }   // a menu or a dialog shows
         if prompt.isEmpty { return nil }
@@ -2739,7 +2760,8 @@ final class Switchboard {
         // changes, and only its Claude knows which are its own: it puts them in a slot first
         // (on another machine: in a work tree of its own).
         let srcMachine = SBMachines.named(e.machine)
-        if (target.hasPrefix("@") || target == "#slot"), e.isOpen, e.machine == nil || srcMachine != nil {
+        // (Antigravity does not say where it works, so it moves without this step: see carryAgy.)
+        if e.agent == "claude", (target.hasPrefix("@") || target == "#slot"), e.isOpen, e.machine == nil || srcMachine != nil {
             var folder = workFolder(e).map(SBPaths.expand) ?? ""
             let shared: Bool
             if let m = srcMachine, let sid = e.session_id {
@@ -2792,14 +2814,18 @@ final class Switchboard {
         var tell: String?
         var r: (ok: Bool, message: String)
         if toMachine {
-            let c = await carry(k, to: SBMachines.named(String(target.dropFirst())))
+            let to = SBMachines.named(String(target.dropFirst()))
+            let c = e.agent == "agy" ? await carryAgy(k, to: to) : await carry(k, to: to)
             r = (c.ok, c.message)
             tell = c.tell
         } else {
             r = relocate(k)
         }
         if !r.ok { update(k) { $0.move_to = nil } }
-        guard e.isOpen else { return toMachine && r.ok ? (true, "“\(name)” moved to \(toName). It resumes there when you reopen it.") : r }
+        guard e.isOpen else {
+            guard toMachine && r.ok else { return r }
+            return (true, (r.message == "Moved." ? "“\(name)” moved to \(toName)." : r.message) + " It resumes there when you reopen it.")
+        }
         // Moved or not: it runs again (in the old folder when the move failed).
         update(k) { x in
             x.open = false
@@ -2811,10 +2837,13 @@ final class Switchboard {
         switchOpening = false
         if !o.ok { return (false, o.message) }
         if !r.ok { return r }
-        // On the other machine: tell Claude where its work is now.
-        if let tell, let sf = o.surface { typeWhenReady(sf, tell, since: now, seenAt: nil, quiet: true) }
+        // On the other machine: tell Claude (or agy, which takes longer to load) where its work is now.
+        if let tell, let sf = o.surface {
+            if e.agent == "agy" { typeWhenReady(sf, tell, since: now, seenAt: nil, quiet: true, agent: "agy", timeout: 120) }
+            else { typeWhenReady(sf, tell, since: now, seenAt: nil, quiet: true) }
+        }
         SessionSwitchLog.did("“\(name)” moved to \(toName)")
-        return (true, "“\(name)” moved to \(toName).")
+        return (true, r.message == "Moved." ? "“\(name)” moved to \(toName)." : r.message)
     }
 
     /// What Switchboard types into a session that works in the shared checkout, to put its work
@@ -2860,11 +2889,6 @@ final class Switchboard {
             guard st.ok, let home = st.home else { return (false, st.message, nil) }
             if isSrc { srcHome = home } else { destHome = home }
         }
-        func lines(_ out: String) -> [String: String] {
-            var kv: [String: String] = [:]
-            for l in out.split(separator: "\n") { if let i = l.firstIndex(of: "=") { kv[String(l[..<i])] = String(l[l.index(after: i)...]) } }
-            return kv
-        }
         // Its conversation. On a machine its Claude must be gone first (the file must not grow
         // after the copy), and the file says where Claude worked last.
         let convo: Data, convoPath: String
@@ -2888,58 +2912,11 @@ final class Switchboard {
             guard let f = workFolder(e).map(SBPaths.expand) else { return (false, "Switchboard does not know the folder of “\(name)”.", nil) }
             folder = f
         }
-        // 1. Where it is: pack the work (into `out` here).
-        let out = SBPaths.data + "/moving/" + sid
-        try? FileManager.default.removeItem(atPath: out)
-        defer { try? FileManager.default.removeItem(atPath: out) }
-        var kv: [String: String]
-        if let src {
-            let there = ".cache/switchboard/outgoing-" + sid
-            let r = await SBMachines.helperRun(src, ["pack", folder, "~/" + there], timeout: 300)
-            kv = lines(r.out)
-            if kv["ERR"] == nil, kv["top"] != nil {
-                try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
-                for (f, flag) in [("commits.bundle", "bundle"), ("changes.patch", "patch"), ("new.tgz", "new")] where kv[flag] == "1" {
-                    guard let d = await SBMachines.fetch(src, there + "/" + f) else { kv["ERR"] = "Switchboard could not copy its work from \(src.name)."; break }
-                    FileManager.default.createFile(atPath: out + "/" + f, contents: d)
-                }
-            } else if kv["ERR"] == nil {
-                kv["ERR"] = "\(src.name) did not answer (\(r.out.suffix(200)))."
-            }
-            _ = await SBMachines.run(src, "rm -rf " + SBMachines.shq(there))
-        } else {
-            kv = lines(await Self.bash(SBMachines.movePrep, [folder, out]))
-        }
-        if let err = kv["ERR"] { return (false, "“\(name)” did not move: \(err)", nil) }
-        guard let top = kv["top"], let branch = kv["branch"], let head = kv["head"], let url = kv["url"], let main = kv["main"] else {
-            return (false, "“\(name)” did not move: Switchboard could not read its work tree.", nil)
-        }
-        // The main checkout, as a path from the home folder (the same one on every machine).
-        func fromHome(_ p: String, _ home: String) -> String { p == home ? "~" : p.hasPrefix(home + "/") ? "~" + p.dropFirst(home.count) : p }
-        let mainThere = fromHome(main, srcHome)
-        // 2. Where it goes: the files, then the new work tree.
-        var got: [String: String]
-        if let dest {
-            let incoming = ".cache/switchboard/incoming-" + sid
-            for f in ["commits.bundle", "changes.patch", "new.tgz"] {
-                guard let data = FileManager.default.contents(atPath: out + "/" + f) else { continue }
-                guard await SBMachines.put(dest, data, to: incoming + "/" + f) else { return (false, "“\(name)” did not move: Switchboard could not copy its work to \(dest.name).", nil) }
-            }
-            let r = await SBMachines.helperRun(dest, ["receive", mainThere, branch, head, url, "~/" + incoming], timeout: 300)
-            got = lines(r.out)
-            if got["ERR"] == nil, got["WT"] == nil { got["ERR"] = "\(dest.name) did not answer (\(r.out.suffix(200)))." }
-        } else {
-            // receive removes the folder it reads: a copy of `out`.
-            let incoming = out + "-in"
-            try? FileManager.default.removeItem(atPath: incoming)
-            try? FileManager.default.copyItem(atPath: out, toPath: incoming)
-            try? FileManager.default.createDirectory(atPath: incoming, withIntermediateDirectories: true)
-            got = lines(await Self.bash(SBMachines.moveReceive, [mainThere, branch, head, url, incoming]))
-            try? FileManager.default.removeItem(atPath: incoming)
-            if got["ERR"] == nil, got["WT"] == nil { got["ERR"] = "Switchboard could not make its work tree here." }
-        }
-        if let err = got["ERR"] { return (false, "“\(name)” did not move: \(err)", nil) }
-        guard let wt = got["WT"], let newBranch = got["BRANCH"] else { return (false, "“\(name)” did not move.", nil) }
+        // 1 and 2: its work tree, packed where it is and made again where it goes.
+        let t = await carryTree(name: name, sid: sid, folder: folder, src: src, dest: dest, srcHome: srcHome)
+        guard t.ok else { return (false, t.message, nil) }
+        let (top, branch, wt, newBranch) = (t.top, t.branch, t.wt, t.newBranch)
+        func fromHome(_ p: String, _ home: String) -> String { Self.fromHome(p, home) }
         // 3. Its conversation, in the project folder of the new work tree there.
         let project = String(wt.unicodeScalars.map { ($0.isASCII && CharacterSet.alphanumerics.contains($0)) ? Character($0) : "-" })
         if let dest {
@@ -2988,6 +2965,246 @@ final class Switchboard {
             + "Say in one line that you are ready, then wait for me."
         return (true, "Moved.", tell)
     }
+
+    /// Steps 1 and 2 of a move to another machine (or back to this Mac: `dest` nil), for Claude
+    /// and Antigravity: its work tree in `folder` where it is (`src` nil: this Mac), with its branch,
+    /// its commits that no remote has, its uncommitted changes and new files, made again in a new
+    /// work tree ~/wt/<branch> of the same repository where it goes. The work tree where it was
+    /// stays as it was. `message`: why not, when it did not work.
+    private func carryTree(name: String, sid: String, folder: String, src: SBMachines.Machine?, dest: SBMachines.Machine?,
+                           srcHome: String) async -> (ok: Bool, message: String, top: String, branch: String, wt: String, newBranch: String) {
+        func fail(_ m: String) -> (ok: Bool, message: String, top: String, branch: String, wt: String, newBranch: String) { (false, m, "", "", "", "") }
+        // 1. Where it is: pack the work (into `out` here).
+        let out = SBPaths.data + "/moving/" + sid
+        try? FileManager.default.removeItem(atPath: out)
+        defer { try? FileManager.default.removeItem(atPath: out) }
+        var kv: [String: String]
+        if let src {
+            let there = ".cache/switchboard/outgoing-" + sid
+            let r = await SBMachines.helperRun(src, ["pack", folder, "~/" + there], timeout: 300)
+            kv = Self.keyValues(r.out)
+            if kv["ERR"] == nil, kv["top"] != nil {
+                try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+                for (f, flag) in [("commits.bundle", "bundle"), ("changes.patch", "patch"), ("new.tgz", "new")] where kv[flag] == "1" {
+                    guard let d = await SBMachines.fetch(src, there + "/" + f) else { kv["ERR"] = "Switchboard could not copy its work from \(src.name)."; break }
+                    FileManager.default.createFile(atPath: out + "/" + f, contents: d)
+                }
+            } else if kv["ERR"] == nil {
+                kv["ERR"] = "\(src.name) did not answer (\(r.out.suffix(200)))."
+            }
+            _ = await SBMachines.run(src, "rm -rf " + SBMachines.shq(there))
+        } else {
+            kv = Self.keyValues(await Self.bash(SBMachines.movePrep, [folder, out]))
+        }
+        if let err = kv["ERR"] { return fail("“\(name)” did not move: \(err)") }
+        guard let top = kv["top"], let branch = kv["branch"], let head = kv["head"], let url = kv["url"], let main = kv["main"] else {
+            return fail("“\(name)” did not move: Switchboard could not read its work tree.")
+        }
+        // The main checkout, as a path from the home folder (the same one on every machine).
+        func fromHome(_ p: String, _ home: String) -> String { Self.fromHome(p, home) }
+        let mainThere = fromHome(main, srcHome)
+        // 2. Where it goes: the files, then the new work tree.
+        var got: [String: String]
+        if let dest {
+            let incoming = ".cache/switchboard/incoming-" + sid
+            for f in ["commits.bundle", "changes.patch", "new.tgz"] {
+                guard let data = FileManager.default.contents(atPath: out + "/" + f) else { continue }
+                guard await SBMachines.put(dest, data, to: incoming + "/" + f) else { return fail("“\(name)” did not move: Switchboard could not copy its work to \(dest.name).") }
+            }
+            let r = await SBMachines.helperRun(dest, ["receive", mainThere, branch, head, url, "~/" + incoming], timeout: 300)
+            got = Self.keyValues(r.out)
+            if got["ERR"] == nil, got["WT"] == nil { got["ERR"] = "\(dest.name) did not answer (\(r.out.suffix(200)))." }
+        } else {
+            // receive removes the folder it reads: a copy of `out`.
+            let incoming = out + "-in"
+            try? FileManager.default.removeItem(atPath: incoming)
+            try? FileManager.default.copyItem(atPath: out, toPath: incoming)
+            try? FileManager.default.createDirectory(atPath: incoming, withIntermediateDirectories: true)
+            got = Self.keyValues(await Self.bash(SBMachines.moveReceive, [mainThere, branch, head, url, incoming]))
+            try? FileManager.default.removeItem(atPath: incoming)
+            if got["ERR"] == nil, got["WT"] == nil { got["ERR"] = "Switchboard could not make its work tree here." }
+        }
+        if let err = got["ERR"] { return fail("“\(name)” did not move: \(err)") }
+        guard let wt = got["WT"], let newBranch = got["BRANCH"] else { return fail("“\(name)” did not move.") }
+        return (true, "", top, branch, wt, newBranch)
+    }
+
+    // MARK: Moving an Antigravity session
+
+    /// A step of SBMachines.agyMove where the conversation is: on a machine (its helper), or on
+    /// this Mac (`m` nil). `args`: the step, the conversation id, the folder for the files.
+    private func agyRun(_ m: SBMachines.Machine?, _ args: [String], timeout: Double = 120) async -> [String: String] {
+        if let m { return Self.keyValues(await SBMachines.helperRun(m, ["agy"] + args, timeout: timeout).out) }
+        let bin = ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_BIN"].flatMap { $0.isEmpty ? nil : $0 + "/" } ?? ""
+        let a = args + ["", "", ""]
+        return Self.keyValues(await Self.bash(SBMachines.agyMove, [a[0], SBBackground.agentHome + "/.gemini/antigravity-cli", a[1], SBPaths.expand(a[2]), bin]))
+    }
+
+    /// Where an Antigravity session works (`src` nil: this Mac), and whether that is a work tree
+    /// of its own that moves with it (as for Claude). Not in one (the shared checkout on its
+    /// default branch, or a folder outside git): only the conversation moves, to the same folder
+    /// there. `dirty`: the uncommitted files of the shared checkout (they stay where they are).
+    /// `error`: the machine did not answer.
+    private func agyPlan(_ e: SBEntry, src: SBMachines.Machine?) async -> (folder: String?, tree: Bool, dirty: Int, error: String?) {
+        if let src {
+            guard let folder = details[e.key]?.cwd ?? e.cwd else { return (nil, false, 0, nil) }
+            let r = await SBMachines.helperRun(src, ["gitinfo", folder], timeout: 30)
+            guard r.status == 0 else { return (folder, false, 0, "\(src.name) did not answer (\(r.out.suffix(160))).") }
+            guard let info = SBWorktree.parse(r.out) else { return (folder, false, 0, nil) }
+            return (folder, !info.shared, info.shared ? info.dirty.count : 0, nil)
+        }
+        guard let folder = workFolder(e).map(SBPaths.expand) else { return (nil, false, 0, nil) }
+        guard let info = await Task.detached(priority: .userInitiated, operation: { SBWorktree.local(folder, commands: "") }).value else {
+            return (folder, false, 0, nil)
+        }
+        return (folder, !info.shared, info.shared ? info.dirty.count : 0, nil)
+    }
+
+    /// Before an Antigravity session moves to `dest` (nil: this Mac), with nothing stopped yet:
+    /// why it cannot move, or nil. agy must be there and signed in, and when only its
+    /// conversation moves, the folder it works in must be there too.
+    private func agyMoveCheck(_ k: String, to dest: SBMachines.Machine?) async -> String? {
+        guard let e = reg.sessions[k] else { return "Unknown session." }
+        let name = e.name ?? "This session"
+        let src = SBMachines.named(e.machine)
+        let destName = dest?.name ?? "this Mac", srcName = src?.name ?? "this Mac"
+        var srcHome = SBPaths.home
+        for (m, isSrc) in [(src, true), (dest, false)] {
+            guard let m else { continue }
+            let st = await SBMachines.prepare(m)
+            guard st.ok, let home = st.home else { return st.message }
+            if isSrc { srcHome = home }
+        }
+        let c = await agyRun(dest, ["check"])
+        if c["OK"] != "1" {
+            switch c["ERR"] {
+            case "noagy": return "There is no agy on \(destName), so “\(name)” did not move. Install Antigravity on \(destName) first."
+            case "signin": return "agy on \(destName) is not signed in, so “\(name)” did not move. Sign in to agy on \(destName) first (run agy in a terminal \(dest == nil ? "here" : "there")), then move it again."
+            case "failed": return "agy on \(destName) did not answer (\(c["WHY"] ?? "no answer")), so “\(name)” did not move."
+            default: return "\(destName) did not answer, so “\(name)” did not move."
+            }
+        }
+        let plan = await agyPlan(e, src: src)
+        if let err = plan.error { return "“\(name)” did not move: \(err)" }
+        guard let folder = plan.folder else { return "Switchboard does not know the folder of “\(name)”." }
+        if plan.tree { return nil }
+        // Only its conversation moves: it works in the same folder there.
+        let rel = Self.fromHome(folder, srcHome)
+        let there: Bool
+        if let dest {
+            let test = rel == "~" ? "true" : rel.hasPrefix("~/") ? "test -d \"$HOME\"/" + SBMachines.shq(String(rel.dropFirst(2))) : "test -d " + SBMachines.shq(rel)
+            there = await SBMachines.run(dest, test, timeout: 15).status == 0
+        } else {
+            var isDir: ObjCBool = false
+            there = FileManager.default.fileExists(atPath: SBPaths.expand(rel), isDirectory: &isDir) && isDir.boolValue
+        }
+        return there ? nil : "There is no folder \(rel) on \(destName), so “\(name)” did not move. It works in \(rel) on \(srcName), not in a work tree of its own, so it needs that folder there."
+    }
+
+    /// Move a closed Antigravity session (agy has ended) to another machine, or back to this Mac
+    /// (`dest` nil): its conversation's files go to agy's folder there (SBMachines.agyMove) and
+    /// it resumes there with `agy --conversation <id>`. In a work tree of its own, that work tree
+    /// goes too, as for Claude (carryTree). In the shared checkout, or a folder outside git, only
+    /// the conversation goes and it works in the same folder there (~/Simplero): the uncommitted
+    /// changes of the shared checkout are every session's, and agy does not say which are its
+    /// own, so they stay. Where it was, its files go aside for 14 days, so it never runs in two places.
+    private func carryAgy(_ k: String, to dest: SBMachines.Machine?) async -> (ok: Bool, message: String, tell: String?) {
+        guard let e = reg.sessions[k], let sid = e.session_id else { return (false, "Unknown session.", nil) }
+        let name = e.name ?? "This session"
+        let src = SBMachines.named(e.machine)
+        if let m = e.machine, src == nil { return (false, "Switchboard does not know the machine \(m).", nil) }
+        let srcName = src?.name ?? "the Mac", destName = dest?.name ?? "the Mac"
+        var srcHome = SBPaths.home, destHome = SBPaths.home
+        for (m, isSrc) in [(src, true), (dest, false)] {
+            guard let m else { continue }
+            let st = await SBMachines.prepare(m)
+            guard st.ok, let home = st.home else { return (false, st.message, nil) }
+            if isSrc { srcHome = home } else { destHome = home }
+        }
+        let plan = await agyPlan(e, src: src)
+        if let err = plan.error { return (false, "“\(name)” did not move: \(err)", nil) }
+        guard let folder = plan.folder else { return (false, "Switchboard does not know the folder of “\(name)”.", nil) }
+        // 1. Where it is: agy has ended (its lock is free), its conversation packed.
+        if let src { await SBMachines.stop(src, sid: sid) }
+        let fm = FileManager.default
+        let outThere = src == nil ? SBPaths.data + "/moving/agy-out-" + sid : "~/.cache/switchboard/agy-out-" + sid
+        let packed = await agyRun(src, ["pack", sid, outThere], timeout: 300)
+        guard packed["OK"] == "1" else { return (false, "“\(name)” did not move: \(packed["ERR"] ?? "\(srcName) did not answer.")", nil) }
+        let size = Double(packed["size"] ?? "") ?? 0
+        let data: Data?
+        if let src {
+            data = await SBMachines.fetch(src, ".cache/switchboard/agy-out-\(sid)/agy.tgz", timeout: max(300, size / 200_000))
+            _ = await SBMachines.run(src, "rm -rf " + SBMachines.shq(".cache/switchboard/agy-out-" + sid))
+        } else {
+            data = fm.contents(atPath: outThere + "/agy.tgz")
+            try? fm.removeItem(atPath: outThere)
+        }
+        guard let data else { return (false, "“\(name)” did not move: Switchboard could not copy its conversation from \(srcName).", nil) }
+        // 2. Its work tree, when it has one of its own.
+        let newFolder: String, newBranch: String?
+        var note = ""
+        if plan.tree {
+            let t = await carryTree(name: name, sid: sid, folder: folder, src: src, dest: dest, srcHome: srcHome)
+            guard t.ok else { return (false, t.message, nil) }
+            newFolder = Self.fromHome(t.wt, destHome)
+            newBranch = t.newBranch
+            let renamed = t.newBranch == t.branch ? "" : " (the branch \(t.branch) was there already, so it is \(t.newBranch) here)"
+            note = "Your work is now in \(newFolder) on \(destName): branch \(t.newBranch)\(renamed), with the same commits and the same "
+                + "uncommitted changes and new files. Work only there from now on. The old copy on \(srcName) (\(Self.fromHome(t.top, srcHome))) stays as it was; do not use it. "
+        } else {
+            newFolder = Self.fromHome(folder, srcHome)
+            newBranch = nil
+            note = "You work in \(newFolder) on \(destName) now. "
+                + (plan.dirty > 0 ? "The uncommitted changes in \(newFolder) on \(srcName) stayed there (Switchboard does not know which are yours). " : "")
+        }
+        // 3. Its conversation, into agy's folder there.
+        let unpacked: [String: String]
+        if let dest {
+            let incoming = ".cache/switchboard/agy-in-" + sid
+            guard await SBMachines.put(dest, data, to: incoming + "/agy.tgz", timeout: max(120, Double(data.count) / 200_000)) else {
+                return (false, "“\(name)” did not move: Switchboard could not copy its conversation to \(dest.name).", nil)
+            }
+            unpacked = await agyRun(dest, ["unpack", sid, "~/" + incoming], timeout: 300)
+        } else {
+            let incoming = SBPaths.data + "/moving/agy-in-" + sid
+            try? fm.removeItem(atPath: incoming)
+            try? fm.createDirectory(atPath: incoming, withIntermediateDirectories: true)
+            guard fm.createFile(atPath: incoming + "/agy.tgz", contents: data) else {
+                return (false, "“\(name)” did not move: Switchboard could not write its conversation here.", nil)
+            }
+            unpacked = await agyRun(nil, ["unpack", sid, incoming], timeout: 300)
+            try? fm.removeItem(atPath: incoming)
+        }
+        guard unpacked["OK"] == "1" else { return (false, "“\(name)” did not move: \(unpacked["ERR"] ?? "\(destName) did not answer.")", nil) }
+        // 4. Where it was: its files go aside, so the conversation never continues in two places.
+        _ = await agyRun(src, ["retire", sid])
+        update(k) { x in
+            x.machine = dest?.name
+            x.cwd = newFolder
+            x.branch = newBranch
+            x.move_to = nil
+            x.move_stage = nil
+        }
+        details[k] = nil
+        moveFreeSince[k] = nil
+        let tell = "Switchboard moved this session from \(srcName) to \(destName). " + note
+            + (srcHome == destHome ? "" : "Paths under \(srcHome) on \(srcName) are under \(destHome) here. ")
+            + "Say in one line that you are ready, then wait for me."
+        let stayed = !plan.tree && plan.dirty > 0
+            ? "“\(name)” moved to \(dest?.name ?? "this Mac") and works in \(newFolder) there. The uncommitted changes in \(newFolder) on \(src?.name ?? "this Mac") stay there."
+            : "Moved."
+        return (true, stayed, tell)
+    }
+
+    /// The key=value lines of a script's output.
+    static func keyValues(_ out: String) -> [String: String] {
+        var kv: [String: String] = [:]
+        for l in out.split(separator: "\n") { if let i = l.firstIndex(of: "=") { kv[String(l[..<i])] = String(l[l.index(after: i)...]) } }
+        return kv
+    }
+
+    /// A path as a path from the home folder (~/…), when it is in `home`.
+    static func fromHome(_ p: String, _ home: String) -> String { p == home ? "~" : p.hasPrefix(home + "/") ? "~" + p.dropFirst(home.count) : p }
 
     /// The folder Claude worked in last, from its conversation file: only one under `home` (the
     /// machine's home), since a conversation that just moved there still ends with the old paths.

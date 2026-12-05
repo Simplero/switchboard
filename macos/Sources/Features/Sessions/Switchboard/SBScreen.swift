@@ -135,6 +135,16 @@ enum SBScreen {
         return prompt && state(screen) == "idle"
     }
 
+    /// What is in the prompt of Codex, Grok or Antigravity (its last prompt line): "" when it is
+    /// empty, else its first line (what you typed, or a grey hint). Nil when no prompt shows.
+    static func agentPromptBox(_ screen: String) -> String? {
+        guard let line = lines(screen).last(where: { matches(agentPromptLine, $0) }) else { return nil }
+        var s = strip(line)
+        if s.hasPrefix("│") { s = strip(String(s.dropFirst())) }
+        guard let mark = s.first, "›❯>".contains(mark) else { return nil }
+        return strip(String(s.dropFirst()))
+    }
+
     /// "permission", "working" or "idle".
     static func state(_ screen: String) -> String {
         let last = Array(lines(screen).filter { !strip($0).isEmpty }.suffix(25))

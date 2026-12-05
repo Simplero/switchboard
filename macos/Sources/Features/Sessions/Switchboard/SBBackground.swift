@@ -102,7 +102,8 @@ enum SBBackground {
             if r.a.kind != "claude" {
                 // Codex, Grok or Antigravity there: its own id once the helper there found it
                 // (until then the terminal is the session). Its history syncs back, its screen is here.
-                let sid = SBMachines.alias(host: r.a.host, r.a.sid)
+                // Resumed (reopened, or moved there): it runs under its own id, the one it attached with.
+                let sid = SBMachines.alias(host: r.a.host, r.a.sid) ?? (r.a.mode == "resume" ? r.a.sid : nil)
                 out.append(Agent(pid: Int(r.pid), kind: r.a.kind, tty: tty, loginDir: SBLogins.norm(nil),
                                  sid: sid, cwd: r.a.folder, branch: nil,
                                  // A resumed one runs under its own id (no alias): its name is under that id.

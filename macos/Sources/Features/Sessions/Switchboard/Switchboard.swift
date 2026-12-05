@@ -379,6 +379,7 @@ final class Switchboard {
                 guard st.ok, let home = st.home else { continue }
                 await SBServe.sync(m, home: home)
                 await adoptStarted(m, home: home)
+                lookAtNodeOps(m.name)
             }
             remoteLooking = false
             publish()
@@ -991,6 +992,7 @@ final class Switchboard {
 
         // Sessions not running any more.
         var closedNow: [String] = []
+        var endedOnMachines = Set<String>()
         for (k, var e) in reg.sessions where e.isOpen && !seen.contains(k) {
             if (e.first_seen ?? 0) > t0 || (e.opening_at ?? 0) > t0 { continue }   // created or reopened while this scan ran
             // On another machine, between two tries to connect again: it still runs there.
@@ -1003,6 +1005,8 @@ final class Switchboard {
                 stopRemote(e)
             }
             if let sf = e.surface_id { tmuxShown.remove(sf) }
+            // Ended on its machine, not by this Mac: maybe the phone's Close or Done there (ops.json).
+            if let m = e.machine, e.closing == nil { endedOnMachines.insert(m) }
             e.open = false
             e.closed_at = now
             e.closed_reason = e.closing ?? "vanished"
@@ -1016,6 +1020,7 @@ final class Switchboard {
         // A shell is gone with its terminal; a pinned one stays (opening it starts it again).
         for k in closedNow where reg.sessions[k]?.agent == "shell" && reg.sessions[k]?.pinned == nil { reg.sessions.removeValue(forKey: k) }
         save()
+        for m in endedOnMachines { lookAtNodeOps(m) }
     }
 
     /// The last 120 lines of a terminal. Copying them means copying the whole scrollback,
@@ -1819,15 +1824,19 @@ final class Switchboard {
     }
 
     /// Close a session: every tab of it (whole), or only the agent's terminal (to replace it).
-    func close(_ k: String, park: Bool, whole: Bool = true, keepRemote: Bool = false) -> (Bool, String) {
+    /// `endedAt`: the agent ended elsewhere at that time (the phone's Close on a machine's node),
+    /// so the terminal it ran in is still here at a shell prompt: it closes too.
+    func close(_ k: String, park: Bool, whole: Bool = true, keepRemote: Bool = false, endedAt: Double? = nil) -> (Bool, String) {
         guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
         if park && e.pinned != nil { return (false, "“\(e.name ?? "This session")” is pinned, so it is never parked. Right-click it and choose Unpin first.") }
         let park = e.agent == "shell" ? false : park     // a shell has nothing to resume later
+        let leftover = endedAt.flatMap { leftoverTerminal(k, endedAt: $0) }
         update(k) { x in
             x.parked = park
             x.closing = park ? "parked" : "closed"
+            if !x.isOpen && x.closed_reason == "vanished" { x.closed_reason = x.closing }
         }
-        if e.isOpen, let sf = e.surface_id {
+        if let sf = e.isOpen ? e.surface_id : leftover {
             let closed = whole ? SessionsAPI.closeSession(sf) : SessionsAPI.closeTerminal(sf)
             if !closed && !SessionsAPI.closeTerminal(sf) && SessionsAPI.surface(id: sf) != nil {
                 return (false, "Switchboard could not close it.")
@@ -1849,24 +1858,107 @@ final class Switchboard {
 
     /// I'm done with it: close it with every tab and move it to the Archive. Reopening it
     /// from the Archive resumes the conversation and takes it out of the Archive.
-    func done(_ k: String) -> (Bool, String) {
+    /// `endedAt`: as for `close`, its agent ended elsewhere then (the phone's Done on a machine's node).
+    func done(_ k: String, endedAt: Double? = nil) -> (Bool, String) {
         guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
         if e.pinned != nil { return (false, "“\(e.name ?? "This session")” is pinned, so it never goes to the Archive. Right-click it and choose Unpin first.") }
+        let leftover = endedAt.flatMap { leftoverTerminal(k, endedAt: $0) }
         update(k) { x in
             if x.agent != "shell" {
                 x.archived = true
                 x.archived_at = now
+                // Not a session to restore with the ones that vanished with it.
+                if !x.isOpen && x.closed_reason == "vanished" { x.closed_reason = "done" }
             }
             x.parked = false
             if !x.isOpen { x.state = stateOf(x) }
         }
         stopRemote(e)
-        guard e.isOpen, let sf = e.surface_id else { return (true, "Moved to the Archive.") }
-        update(k) { $0.closing = "done" }
+        guard let sf = e.isOpen ? e.surface_id : leftover else { return (true, "Moved to the Archive.") }
+        if e.isOpen { update(k) { $0.closing = "done" } }
         if !SessionsAPI.closeSession(sf) && !SessionsAPI.closeTerminal(sf) && SessionsAPI.surface(id: sf) != nil {
             return (false, "Switchboard could not close it.")
         }
         return (true, e.agent == "shell" ? "Closed." : "Closed and moved to the Archive.")
+    }
+
+    /// The terminal a closed session ran in, still here at a shell prompt because its agent
+    /// ended elsewhere (at `endedAt`): an agent on another machine that the phone ended through
+    /// that machine's node. Not a terminal that closed before that, or that runs another agent now.
+    private func leftoverTerminal(_ k: String, endedAt: Double) -> String? {
+        guard let e = reg.sessions[k], !e.isOpen, (e.closed_at ?? 0) >= endedAt - 30,
+              let sf = e.surface_id, SessionsAPI.surface(id: sf) != nil else { return nil }
+        if reg.sessions.values.contains(where: { $0.key != k && $0.isOpen && $0.agent != "shell" && $0.surface_id == sf }) { return nil }
+        return sf
+    }
+
+    // MARK: The phone's Close, Done and Park through a machine's node
+
+    /// Machines whose ops.json this Mac reads now, and the ones to read again after that.
+    private var nodeOpsLooking = Set<String>()
+    private var nodeOpsAgain = Set<String>()
+
+    /// The phone talks to a machine's node (SBServe) for that machine's sessions. Its Close, Done
+    /// and Park end the agent there and write ops.json; this Mac then does the same here, as the
+    /// sidebar does (every tab of the session closes; Done moves it to the Archive), and answers
+    /// in ops-ack.json, which the node passes on to the phone. Read when a session of that machine
+    /// ends without this Mac closing it, and at each look at the machines (every 30 s).
+    func lookAtNodeOps(_ name: String) {
+        guard let m = SBMachines.named(name), m.serve != false, let home = SBMachines.status[name]?.home else { return }
+        if nodeOpsLooking.contains(name) { nodeOpsAgain.insert(name); return }
+        nodeOpsLooking.insert(name)
+        Task { @MainActor in
+            repeat {
+                nodeOpsAgain.remove(name)
+                await applyNodeOps(m, home: home)
+            } while nodeOpsAgain.contains(name)
+            nodeOpsLooking.remove(name)
+        }
+    }
+
+    private static let opsSeparator = "--switchboard-ops-ack--"
+
+    private func applyNodeOps(_ m: SBMachines.Machine, home: String) async {
+        let dir = SBServe.stateDir(m, home: home)
+        let q = SBMachines.shq
+        let r = await SBMachines.run(m, "cat \(q(dir + "/ops.json")) 2>/dev/null; echo; echo \(Self.opsSeparator); cat \(q(dir + "/ops-ack.json")) 2>/dev/null; true", timeout: 15)
+        guard r.status == 0 else { return }
+        let parts = r.out.components(separatedBy: "\n" + Self.opsSeparator + "\n")
+        func object(_ s: String?) -> [String: [String: Any]] {
+            guard let d = s?.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8), !d.isEmpty else { return [:] }
+            return (try? JSONSerialization.jsonObject(with: d)) as? [String: [String: Any]] ?? [:]
+        }
+        let ops = object(parts.first)
+        guard !ops.isEmpty else { return }
+        var acks = object(parts.count > 1 ? parts[1] : nil)
+        var answered = false
+        for (k, o) in ops.sorted(by: { ($0.value["at"] as? Double ?? 0) < ($1.value["at"] as? Double ?? 0) }) {
+            guard let id = o["id"] as? String, let op = o["op"] as? String, acks[k]?["id"] as? String != id else { continue }
+            // Not a session of this Mac (another Mac's Switchboard may show it): no answer from here.
+            guard let r = applyNodeOp(k, sid: o["sid"] as? String, machine: m.name, op: op, at: o["at"] as? Double ?? now) else { continue }
+            SessionSwitchLog.line("the phone’s \(op) for “\(reg.sessions[k]?.name ?? k)” on \(m.name): \(r.1)")
+            acks[k] = ["id": id, "ok": r.0, "msg": r.1]
+            answered = true
+        }
+        guard answered else { return }
+        acks = acks.filter { ops[$0.key] != nil }
+        guard let data = try? JSONSerialization.data(withJSONObject: acks) else { return }
+        let path = dir + "/ops-ack.json"
+        _ = await SBMachines.run(m, "cat > \(q(path + ".tmp")) && mv \(q(path + ".tmp")) \(q(path))", input: data, timeout: 15)
+    }
+
+    /// One op from the phone, here: what the sidebar does for it.
+    private func applyNodeOp(_ k: String, sid: String?, machine: String, op: String, at: Double) -> (Bool, String)? {
+        let key = reg.sessions[k] != nil ? k
+            : reg.sessions.values.first(where: { $0.machine == machine && sid != nil && $0.session_id == sid })?.key
+        guard let key, let e = reg.sessions[key] else { return nil }
+        // Opened again here after the phone's op: that came later, so it wins.
+        if (e.opening_at ?? 0) > at || (e.isOpen && (e.first_seen ?? 0) > at) { return (true, "It was opened again on the Mac.") }
+        switch op {
+        case "done": return done(key, endedAt: at)
+        case "close", "park": return close(key, park: op == "park", endedAt: at)
+        default: return (false, "Unknown action “\(op)”.")
+        }
     }
 
     /// A session on another machine keeps running there without a terminal here (tmux):

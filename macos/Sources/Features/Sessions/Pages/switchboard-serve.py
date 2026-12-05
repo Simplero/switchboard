@@ -18,6 +18,8 @@ up), for summaries, so Haiku reads each screen once. The Mac also sends the phon
 is up and signed in, for the sessions it shows; this node sends the rest. A phone from before the
 node (it does not say "merge" in hello) gets only the sessions the Mac does not list while the Mac
 is up, so no session shows twice; a newer phone merges both and talks to this node for them.
+The phone's Close, Done and Park end the agent here and go to the Mac too (ops.json): the Mac
+closes the session's tabs there (Done also moves it to the Archive) and answers in ops-ack.json.
 
 Who gets in: only devices of this machine's own Tailscale login (`tailscale whois`), and then
 only the Simplero login that owns the Mac's Switchboard (serve.json, written by the Mac).
@@ -2107,9 +2109,28 @@ class Phone:
             return await self.reply(msg, False, "Which session?")
         loop = asyncio.get_running_loop()
         if name in ("close", "done", "park"):
+            macrows, fresh, _ = mac_rows()
+            mrow = macrows.get(k) or {}
+            if name in ("done", "park") and mrow.get("pn") is not None:
+                return await self.reply(msg, False, f"“{mrow.get('n') or 'This session'}” is pinned, so it is never "
+                                        + ("moved to the Archive" if name == "done" else "parked") + ". Unpin it on your Mac first.")
+            # Your Mac does the same there (its tabs close, Done moves it to the Archive): it reads
+            # ops.json when it sees the agent end, and answers in ops-ack.json.
+            oid = note_op(k, name)
             if sid in live_sessions():
                 await loop.run_in_executor(None, lambda: helper("stop", sid))
-            await self.reply(msg, True, "Closed. Its conversation stays: Reopen resumes it.")
+            shown = fresh and mrow.get("o") is True
+            log(f"op {name} {k}" + (" (the Mac shows it: waiting for it)" if shown else ""))
+            if shown:
+                ack = await wait_op_ack(k, oid, 15)
+                if ack is None:
+                    return await self.reply(msg, False, f"It stopped on {here}, but your Mac did not close its tab. "
+                                            + "Your Mac tries again within a minute.")
+                await self.reply(msg, bool(ack.get("ok")), ack.get("msg") or "")
+                return await rescan_and_push()
+            text = {"done": f"Closed on {here}. Your Mac moves it to the Archive.",
+                    "park": "Parked. Reopen resumes it."}.get(name, "Closed. Its conversation stays: Reopen resumes it.")
+            await self.reply(msg, True, text)
             return await rescan_and_push()
         if name == "ack":
             row = NODE.row(k)
@@ -2141,6 +2162,37 @@ class Phone:
             await self.reply(msg, True, f"Resumed on {here}.")
             return await rescan_and_push()
         await self.reply(msg, False, f"Only Switchboard on your Mac can do “{name}”: {here} cannot.")
+
+
+def note_op(k, name):
+    """The phone's Close, Done or Park for a session, for your Mac (ops.json): it does the same
+    there. Ops your Mac answered (ops-ack.json) and ops older than a week leave."""
+    now = time.time()
+    path = state_dir() + "/ops.json"
+    ops = read_json(path, {})
+    acks = read_json(state_dir() + "/ops-ack.json", {})
+    if not isinstance(ops, dict):
+        ops = {}
+    if not isinstance(acks, dict):
+        acks = {}
+    ops = {x: o for x, o in ops.items() if isinstance(o, dict) and now - float(o.get("at") or 0) < 7 * 86400
+           and (acks.get(x) or {}).get("id") != o.get("id")}
+    oid = uuid.uuid4().hex
+    ops[k] = {"op": name, "at": now, "id": oid, "sid": k.partition(":")[2]}
+    write_json(path, ops)
+    return oid
+
+
+async def wait_op_ack(k, oid, timeout):
+    """Your Mac's answer to an op (ops-ack.json): {"ok", "msg"}, or None when it did not answer in time."""
+    end = time.time() + timeout
+    while time.time() < end:
+        a = read_json(state_dir() + "/ops-ack.json", {})
+        hit = a.get(k) if isinstance(a, dict) else None
+        if isinstance(hit, dict) and hit.get("id") == oid:
+            return hit
+        await asyncio.sleep(0.3)
+    return None
 
 
 def note_send(cid, text):

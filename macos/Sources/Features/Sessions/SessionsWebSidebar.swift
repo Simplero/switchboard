@@ -232,7 +232,13 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     }
 
     /// ⌘1 ⌘2: one column or two, as a click on the sidebar's 1 | 2 switch.
-    func setColumns(_ n: Int) {
+    func setColumns(_ n: Int, tries: Int = 20) {
+        // Just shown (the sidebar was hidden): the page joins the window a moment later. Out of
+        // a window the page's script waited until the next key, and that key's change was lost.
+        guard webView.window != nil || tries == 0 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.setColumns(n, tries: tries - 1) }
+            return
+        }
         webView.evaluateJavaScript("window.Sessions && Sessions.setCols && Sessions.setCols(\(n))")
     }
 

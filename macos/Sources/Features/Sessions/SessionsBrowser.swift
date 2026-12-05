@@ -665,7 +665,8 @@ final class SessionBrowser: ObservableObject {
 ///   ⌥⌘I the page's developer tools (Chrome's DevTools, Safari's Web Inspector)
 /// ⌘[ ⌘] stay the sessions' back and forward, ⌘⇧[ ⌘⇧] stay Ghostty's, ⌘1…⌘9 stay Switchboard's
 /// (⌘1 ⌘2 the sidebar's columns) (Calvin, 2026-11-29: "keep cmd-[] for the sessions"). ⌘F ⌘G
-/// ⇧⌘G find (SessionsSidebar).
+/// ⇧⌘G find (SessionsSidebar). Those, and every other key that is not the browser's, go to the
+/// page first; Switchboard does them only when the page does not take them (SessionsStore.appAction).
 @MainActor
 enum BrowserKeys {
     static let zooms: [CGFloat] = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]

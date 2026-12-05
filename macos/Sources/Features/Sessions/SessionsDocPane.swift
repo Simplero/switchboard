@@ -1289,14 +1289,8 @@ final class DocWebView: WKWebView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let r = window?.firstResponder as? NSView
         guard event.type == .keyDown, let r, r === self || r.isDescendant(of: self) else { return super.performKeyEquivalent(with: event) }
-        // ⌘F finds on the page; ⌘G and ⇧⌘G go to the next and previous place.
-        let findMods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        switch (findMods, event.charactersIgnoringModifiers?.lowercased()) {
-        case (.command, "f"): owner?.openFind(); return true
-        case (.command, "g"): if owner?.findText.isEmpty == false { owner?.find(); return true }
-        case ([.command, .shift], "g"): if owner?.findText.isEmpty == false { owner?.find(backwards: true); return true }
-        default: break
-        }
+        // ⌘F ⌘G ⇧⌘G go to the page first (a page may have its own find); one the page does not
+        // take finds on the page (SessionsStore.appAction, when WebKit sends the key again).
         // ⌘ arrows (⇧ to select) go to the page through WebKit's own key equivalent handling
         // (super), which gives key combos to the page and knows an event WebKit sends again. A
         // keyDown from here sent that event up to the window, which handed it back here as a key

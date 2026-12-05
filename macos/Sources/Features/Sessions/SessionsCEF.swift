@@ -39,6 +39,9 @@ enum SessionsCEF {
     private typealias EventsFn = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
     private typealias CountFn = @convention(c) () -> Int32
     private typealias VoidFn = @convention(c) () -> Void
+    /// A key the page did not take (its NSEvent): 1 when it was Switchboard's.
+    private typealias KeyFn = @convention(c) (UnsafeMutableRawPointer?) -> Int32
+    private typealias SetKeyFn = @convention(c) (KeyFn?) -> Void
 
     private static var handle: UnsafeMutableRawPointer?
     private static var fNew: NewFn?
@@ -137,6 +140,9 @@ enum SessionsCEF {
             MainActor.assumeIsolated { trackingMenu = note.object as? NSMenu }
         }
         callbacks = Callbacks(event: onEvent, decide: onDecide, ask: onAsk, popup: onPopup)
+        // A key the page did not take goes to Switchboard's own keys (⌃G, ⌘J, ⌘S…) before the
+        // app's menu: the page has every key first, as in Chrome (SessionsStore.appAction).
+        sym("sbcef_set_key_fn", SetKeyFn.self)?(onKey)
         let t0 = Date()
         let ok = withUnsafePointer(to: &callbacks) { fStart(root, switches.joined(separator: "\n"), UnsafeRawPointer($0)) } == 1
         startSeconds = Date().timeIntervalSince(t0)
@@ -494,6 +500,12 @@ enum SessionsCEF {
             guard let e = Ev(rawValue: ev) else { return }
             page(ctx)?.event(e, s, a, b)
         }
+    }
+
+    private static let onKey: KeyFn = { raw in
+        guard let raw else { return 0 }
+        let event = Unmanaged<NSEvent>.fromOpaque(raw).takeUnretainedValue()
+        return MainActor.assumeIsolated { SessionsStore.shared.pageLeft(event) ? 1 : 0 }
     }
 
     private static let onDecide: DecideFn = { ctx, kind, url, a, b in

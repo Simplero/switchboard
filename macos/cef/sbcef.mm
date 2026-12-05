@@ -90,6 +90,9 @@ static bool gInWork = false;
 static bool gShuttingDown = false;
 static NSTimer* gTimer = nil;
 static sbcef_callbacks gCB = {};
+/// A key the page did not take (its NSEvent): Swift says 1 when it was Switchboard's (⌃G, ⌘J…).
+typedef int (*sbcef_key_fn)(void* nsevent);
+static sbcef_key_fn gKeyFn = nullptr;
 
 static void doWork() {
   if (!gStarted || gShuttingDown || gInWork) return;
@@ -228,6 +231,10 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
     NSEvent* ev = (__bridge NSEvent*)os;
     if (e.type != KEYEVENT_RAWKEYDOWN || !isKeyEvent(ev)) return false;
     const char* did = editKey(b, ev);
+    // Switchboard's own keys (⌃G search, ⌘J, ⌘S, ⌘1…): the page had them first and left them
+    // (Calvin, 2026-12-04: "Control-G inside the browser should work inside the browser, and
+    // then if the browser doesn't catch it, then you can handle it from there.").
+    if (!*did && gKeyFn && gKeyFn((__bridge void*)ev)) did = "switchboard";
     // Any other ⌘ key the page left goes to the app's menu, as in Chrome (⌘Q, ⌘H, ⌘M, ⌘, …):
     // Chromium's view takes every ⌘ key before the menu sees it. From a run loop block, after
     // CEF's callback returned (a menu item may quit, which waits for CEF).
@@ -556,6 +563,9 @@ static std::string dataRoot;
 static CefRefPtr<SBClient> clientOf(void* view) { return view ? ((__bridge SBCefHostView*)view).client : nullptr; }
 
 extern "C" {
+
+/// Swift's handler for keys a page did not take (see OnKeyEvent).
+__attribute__((visibility("default"))) void sbcef_set_key_fn(sbcef_key_fn fn) { gKeyFn = fn; }
 
 /// Load the framework and start CEF. cache_root: a folder of its own (cookies, cache, logins).
 /// switches: "name=value\nname\n…" extra Chromium switches. Returns 1 when CEF runs.

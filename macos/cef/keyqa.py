@@ -57,6 +57,8 @@ def wait(f, t=20, step=0.2):
 
 # ---- The test page: a text field, a text area, an editable part, text to select, a form, rich
 # text to copy, and a key log. The page's own keys: ⌘K, ⌘S, ⌘↩ (each calls preventDefault).
+# window.take = ['ctrl+g', 'cmd+j', …]: the page takes those keys instead (preventDefault), and
+# no others; window.take = []: the page takes no key at all.
 PAGE = """<!doctype html><meta charset=utf-8><title>Keys</title>
 <style>body{font:16px -apple-system;margin:20px} input,textarea,#ce{display:block;margin:8px 0;width:400px;font:16px monospace}
 textarea{height:80px} #ce{border:1px solid #888;min-height:40px;padding:4px}</style>
@@ -74,6 +76,8 @@ window.klog = []; window.events = [];
 const id = e => (e && e.id) || (e && e.tagName) || '';
 addEventListener('keydown', e => {
   klog.push({k: e.key, m: e.metaKey, s: e.shiftKey, a: e.altKey, c: e.ctrlKey, t: id(e.target)});
+  const combo = (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'opt+' : '') + (e.shiftKey ? 'shift+' : '') + (e.metaKey ? 'cmd+' : '') + e.key.toLowerCase();
+  if (window.take) { if (window.take.includes(combo)) { events.push('took:' + combo); e.preventDefault(); } return; }
   if (e.metaKey && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 's' || e.key === 'Enter')) {
     events.push('app:' + e.key); e.preventDefault();
   }
@@ -102,15 +106,14 @@ def call(m, p, b=None, t=60):
                                headers={'x-token': i['token'], 'content-type': 'application/json'})
     return json.load(urllib.request.urlopen(r, timeout=t))
 def mainpid():
-    for p in sh(f"pgrep -f '{EXE}'").split():
-        if sh(f'ps -o command= -p {p}').startswith(EXE): return p
+    # The copy's own process: its executable's path, checked (no command lines read).
+    for p in sh(f"pgrep -f '{EXE}$'").split():
+        if sh(f'ps -o comm= -p {p}') == EXE: return p
     return ''
 def helpers():
-    out = []
-    for l in sh('ps -axo pid=,ppid=,command=').splitlines():
-        parts = l.split(None, 2)
-        if len(parts) == 3 and APP + '/Contents/Frameworks/' in parts[2] and 'Helper' in parts[2]: out.append(parts[0])
-    return out
+    # The copy's Chrome helpers: each checked by its executable's path.
+    fw = APP + '/Contents/Frameworks/'
+    return [p for p in sh(f"pgrep -f '{fw}'").split() if sh(f'ps -o comm= -p {p}').startswith(fw) and 'Helper' in sh(f'ps -o comm= -p {p}')]
 ENV = {'SWITCHBOARD_QUIET': '1', 'SESSIONS_API_INFO': API, 'SWITCHBOARD_DATA': DATA, 'SWITCHBOARD_CLAUDE': D + '/fakebin/claude',
        'SWITCHBOARD_CLAUDE_APP': D + '/fakeapp/claude-code-sessions', 'SWITCHBOARD_REMOTE_PORT': '4497', 'SWITCHBOARD_REMOTE_LOOPBACK': '1',
        'SWITCHBOARD_REMOTE_SIMPLERO': 'http://127.0.0.1:8997', 'SWITCHBOARD_NO_SUMMARIES': '1', 'SWITCHBOARD_HISTORY_HOME': HERE + '/histhome',
@@ -130,7 +133,7 @@ def launch():
     p = mainpid(); print('  launched GSQK, PID', p, flush=True); return p
 def stop():
     p = mainpid()
-    if not p or not sh(f'ps -o command= -p {p}').startswith(EXE): return
+    if not p or sh(f'ps -o comm= -p {p}') != EXE: return
     subprocess.run(['kill', p]); wait(lambda: not alive(p), 10)
     if alive(p): subprocess.run(['kill', '-9', p])
     for h in helpers(): subprocess.run(['kill', '-9', h])   # each checked: its path is this copy's
@@ -362,6 +365,8 @@ def run_engine(engine, sf, only=None):
         check(E, '⌥⌘I', 'page body', a is True, a)
         check(E, '⌥⌘I again (closes)', 'page body', a is True and b is False, (a, b))
         if b: call('POST', '/sb/cef', {'id': sf, 'act': 'closedevtools'}); time.sleep(1)
+    # Keys while the page has the keyboard: the browser's, then the page, then Switchboard's
+    if want('route'): route(E, sf)
     # Switchboard's keys while the page has the keyboard
     if want('sb'):
         for place, prep in [('page body', lambda: to_body(sf)), ('input', lambda: to_field(sf, 'f', ''))]:
@@ -369,15 +374,93 @@ def run_engine(engine, sf, only=None):
             check(E, '⌘T (new tab)', place, n2 == n + 1, (n, n2))
             keys('cmd+w', pause=1); n3 = len(B(sf)['tabs'])
             check(E, '⌘W (close tab)', place, n2 == n + 1 and n3 == n, (n, n2, n3))
-            prep(); reset_log(sf); keys('cmd+[', pause=0.6); l = logged(sf)
-            check(E, '⌘[ (session back, not the page)', place, not any(k['k'] == '[' for k in l[0]), l[0])
+            # ⌘[ ⌘]: the page has them first; the page leaves them, so the session goes back.
+            prep(); reset_log(sf); sw = app_keys(); keys('cmd+[', pause=1.2); l = logged(sf); went = bool(did_key(sw, '⌘['))
+            check(E, '⌘[ (page first, then session back)', place, any(k['k'] == '[' for k in l[0]) and went, (l[0], went))
             front_ok(sf)
-            prep(); reset_log(sf); keys('cmd+]', pause=0.6); l = logged(sf)
-            check(E, '⌘] (session forward, not the page)', place, not any(k['k'] == ']' for k in l[0]), l[0])
-            front_ok(sf)
-            prep(); reset_log(sf); keys('cmd+1', pause=0.6); l = logged(sf)
-            check(E, '⌘1 (terminal tab, not the page)', place, not any(k['k'] == '1' for k in l[0]), l[0])
-            front_ok(sf)
+
+def app_keys():
+    """The Switchboard keys the copy did (SessionsStore.appKeysDone), newest last."""
+    return call('POST', '/sb/keypress', {'keys': []}).get('app_keys', [])
+def did_key(before, name):
+    """Switchboard did that key since `before` (app_keys() then)."""
+    return app_keys()[len(before):].count(name)
+def sidebar(js_code): return call('POST', '/sb/eval', {'js': js_code}).get('result')
+def cols(): return sidebar("return typeof cols !== 'undefined' ? cols : null")
+def shown(): return sh(f"defaults read {BUNDLE} sessions.sidebar.visible 2>/dev/null") != '0'
+def conv(k): return call('POST', '/sb/convview', {'k': k}).get('on', [])
+
+def route(E, sf):
+    """Keys while a page has the keyboard: browser keys first, then the page, then Switchboard
+    (Calvin, 2026-12-04: "Control-G inside the browser should work inside the browser, and then if
+    the browser doesn't catch it, then you can handle it from there."). Then the same keys in the
+    terminal, as before."""
+    K = byname('qk-keys')['k']
+    def took(combo): return 'took:' + combo in (logged(sf) or [[], []])[1]
+    def seen(key, ctrl=False, meta=False): return any(k['k'].lower() == key and k['c'] == ctrl and k['m'] == meta for k in logged(sf)[0])
+    def page_with(take):
+        front_ok(sf); js(sf, f"window.take = {json.dumps(take)}; return 1"); to_body(sf); reset_log(sf)
+    sidebar("Sessions.setCols(2); return 1"); time.sleep(0.3)
+    for mode in ('takes', 'leaves'):
+        take = lambda c: [c] if mode == 'takes' else []
+        # ⌃G: Simplero's search key on its pages; Switchboard's sidebar search when the page leaves it.
+        page_with(take('ctrl+g'))
+        if E == 'chrome': call('POST', '/sb/cef', {'id': sf, 'act': 'events'})   # empty the key log
+        keys('ctrl+g', pause=0.4)
+        kb = wait(lambda: keyboard(sf) if mode == 'takes' or keyboard(sf) == 'sidebar page' else None, 2.5) or keyboard(sf)
+        ck = [e for e in call('POST', '/sb/cef', {'id': sf, 'act': 'events'}).get('events', []) if 'sb.key' in str(e)] if E == 'chrome' else ''
+        if mode == 'takes': check(E, '⌃G page takes it: page only', 'page body', took('ctrl+g') and kb == 'browser', (logged(sf), kb, ck))
+        else: check(E, '⌃G page leaves it: sidebar search', 'page body', seen('g', ctrl=True) and (kb == 'sidebar page' or any(e['params'].get('did') == 'switchboard' for e in ck)), (logged(sf)[0], kb, ck))
+        # ⌘J: Conversation | Terminal.
+        before = conv(K); page_with(take('cmd+j')); keys('cmd+j', pause=0.8); after = conv(K)
+        if mode == 'takes': check(E, '⌘J page takes it: page only', 'page body', took('cmd+j') and before == after, (logged(sf), before, after))
+        else: check(E, '⌘J page leaves it: conversation view', 'page body', seen('j', meta=True) and before != after, (logged(sf)[0], before, after))
+        if before != after: call('POST', '/sb/convview', {'k': K, 'on': False}); time.sleep(0.8)
+        # ⌘S: the sidebar.
+        s0 = shown(); page_with(take('cmd+s')); keys('cmd+s', pause=0.8); s1 = shown()
+        if mode == 'takes': check(E, '⌘S page takes it: page only', 'page body', took('cmd+s') and s0 == s1, (logged(sf), s0, s1))
+        else: check(E, '⌘S page leaves it: sidebar hides', 'page body', seen('s', meta=True) and s0 != s1, (logged(sf)[0], s0, s1))
+        if s0 != s1: page_with([]); keys('cmd+s', pause=0.8)
+        # ⌘1: the sidebar's columns.
+        c0 = cols(); page_with(take('cmd+1')); keys('cmd+1', pause=0.8); c1 = cols()
+        if mode == 'takes': check(E, '⌘1 page takes it: page only', 'page body', took('cmd+1') and c0 == c1 == 2, (logged(sf), c0, c1))
+        else: check(E, '⌘1 page leaves it: one column', 'page body', seen('1', meta=True) and c0 == 2 and c1 == 1, (logged(sf)[0], c0, c1))
+        sidebar("Sessions.setCols(2); return 1"); time.sleep(0.3)
+        # ⌘↑: stays the page's (no session switch), taken or not.
+        page_with(take('cmd+arrowup')); sw = app_keys(); keys('cmd+up', pause=1.2); n = did_key(sw, '⌘\uf700')
+        check(E, f'⌘↑ page {mode} it: no session switch', 'page body', not n, n)
+    # Browser keys stay the browser's, even when the page would take them.
+    page_with(['cmd+l', 'cmd+t', 'cmd+w']); keys('cmd+l', pause=0.6); kb = keyboard(sf)
+    check(E, '⌘L the browser\'s (page wants it)', 'page body', not seen('l', meta=True) and kb == 'address', (logged(sf), kb))
+    page_with(['cmd+l', 'cmd+t', 'cmd+w']); n = len(B(sf)['tabs']); keys('cmd+t', pause=1); n2 = len(B(sf)['tabs'])
+    check(E, '⌘T the browser\'s (page wants it)', 'page body', n2 == n + 1, (n, n2))
+    B(sf, act='closetab'); time.sleep(0.8)
+    check(E, '⌘T never reached the page', 'page body', not seen('t', meta=True), logged(sf))
+    # ⌘W in a second keys page that wants it: the tab closes all the same.
+    B(sf, open=[U('keys.html?w')]); wait(lambda: js(sf, "return location.search === '?w' && typeof klog") == 'object', 20)
+    page_with(['cmd+l', 'cmd+t', 'cmd+w']); n = len(B(sf)['tabs']); keys('cmd+w', pause=1); t = B(sf)['tabs']
+    check(E, '⌘W the browser\'s (page wants it)', 'page body', len(t) == n - 1 and not any('?w' in x['url'] for x in t), (n, [x['url'] for x in t]))
+    B(sf, act='front', tab=0); time.sleep(0.5)
+    js(sf, "window.take = null; return 1")
+
+def route_terminal(sf):
+    """Switchboard's keys in the terminal: as before (no page involved)."""
+    K = byname('qk-keys')['k']
+    E = 'terminal'
+    def to_term(): front_ok(sf); call('POST', '/focus', {'id': sf}); time.sleep(0.4)
+    sidebar("Sessions.setCols(2); return 1"); time.sleep(0.3)
+    to_term(); kb0 = keyboard(sf); keys('ctrl+g', pause=0.4); kb = wait(lambda: keyboard(sf) == 'sidebar page' and 'sidebar page', 2.5) or keyboard(sf)
+    check(E, '⌃G sidebar search', kb0, kb == 'sidebar page', (kb0, kb))
+    to_term(); before = conv(K); keys('cmd+j', pause=0.8); after = conv(K)
+    check(E, '⌘J conversation view', 'terminal', before != after, (before, after))
+    if before != after: call('POST', '/sb/convview', {'k': K, 'on': False}); time.sleep(0.8)
+    to_term(); s0 = shown(); keys('cmd+s', pause=0.8); s1 = shown(); keys('cmd+s', pause=0.8); s2 = shown()
+    check(E, '⌘S sidebar hides, shows', 'terminal', s0 != s1 and s2 == s0, (s0, s1, s2))
+    to_term(); c0 = cols(); keys('cmd+1', pause=0.8); c1 = cols(); sidebar("Sessions.setCols(2); return 1")
+    check(E, '⌘1 one column', 'terminal', c0 == 2 and c1 == 1, (c0, c1))
+    to_term(); sw = app_keys(); keys('cmd+up', pause=1.2); n = did_key(sw, '⌘\uf700')
+    check(E, '⌘↑ previous session', 'terminal', bool(n), n)
+    front_ok(sf)
 
 def front_ok(sf):
     """After a session key: the test session comes back to the front with its page."""
@@ -410,6 +493,7 @@ def main():
             wait(lambda: js(sf, "return typeof klog") == 'object', 20)
         print(f'--- {e}: engine is', tab(sf).get('engine'), flush=True)
         run_engine(e, sf, only)
+    if only is None or 'route' in only: route_terminal(sf)
     # An app menu key the page leaves (⌘M: Window › Minimize). Last: the window stays down after it
     # on a locked screen (no key reaches a window in the Dock).
     e = engines[-1]

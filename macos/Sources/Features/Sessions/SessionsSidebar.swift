@@ -113,6 +113,134 @@ final class SessionsStore: ObservableObject {
         guard let w else { return nil }
         return SessionsDocPanes.shared.pages.values.first { $0.currentView?.window === w }
     }
+    /// The key last given to a page in the browser first (see the key monitor): when the same
+    /// event comes back, the page did not take it.
+    private weak var leftForPage: NSEvent?
+
+    /// A key a Chrome page did not take (its keyboard handler, SessionsCEF): Switchboard's, as the
+    /// key monitor does it. True when it was one of Switchboard's keys. The action runs after
+    /// Chrome's callback returned.
+    func pageLeft(_ event: NSEvent) -> Bool {
+        // Arrows stay the page's, also when it left them (⌘↑ ⌘↓ in a page do not switch
+        // sessions; the key monitor gives them to the page the same way).
+        guard event.type == .keyDown, !(123...126).contains(event.keyCode), let act = appAction(event) else { return false }
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { self.run(act, event) } }
+        return true
+    }
+
+    /// For checks: the last Switchboard keys done ("⌃g", "⌘j"…), newest last.
+    private(set) var appKeysDone: [String] = []
+    private func run(_ act: () -> Void, _ event: NSEvent) {
+        let m = event.modifierFlags
+        let name = (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "")
+            + (m.contains(.command) ? "⌘" : "") + (event.charactersIgnoringModifiers?.lowercased() ?? "")
+        appKeysDone = Array((appKeysDone + [name]).suffix(200))
+        act()
+    }
+
+    /// Switchboard's own keys, in one place: the action for this key, or nil when it is not one of
+    /// them. The key monitor runs it at once, or, while a page in the browser has the keyboard,
+    /// only when the page did not take the key (Safari sends it again, Chrome calls pageLeft).
+    /// Letters by the character the layout types, never the key code (Dvorak).
+    func appAction(_ event: NSEvent) -> (() -> Void)? {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        let once: (@escaping () -> Void) -> () -> Void = { f in { if !event.isARepeat { f() } } }
+        // ⌘F ⌘G ⇧⌘G while the pane's page has you (the page or its find field has the keyboard,
+        // or you last clicked there): find on that page, not in the terminal. After you were in
+        // another app the terminal has the keyboard again, and ⌘F searched the terminal; and
+        // ⌘F in the find field went to the terminal too.
+        if (mods == .command && (key == "f" || key == "g")) || (mods == [.command, .shift] && key == "g"),
+           let w = event.window ?? NSApp.keyWindow, let page = Self.docPage(in: w) {
+            let r = w.firstResponder
+            if page.hasPage(r) || page.hasFindField(r) || pageHasYou {
+                if key == "f" { return { page.openFind() } }
+                if !page.findText.isEmpty { return { page.find(backwards: mods.contains(.shift)) } }
+            }
+        }
+        // ⌃G: search, the same as ⌘O and ⌘P (Simplero's search key).
+        if mods == .control, key == "g" {
+            return {
+                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                SessionsWeb.shared.focusSearch()
+            }
+        }
+        // ⌃1…⌃9: the pins. The same key again goes back to the session you were in.
+        if mods == .control, !event.isARepeat, let c = key, c.count == 1, let n = Int(c), (1...9).contains(n), n <= pins.count {
+            return { [weak self] in self?.openPin(n) }
+        }
+        // ⌘⇧B: the Board; the same key again closes it (also while the Board has the keyboard:
+        // the key monitor sees the key before the Board's page). ⌘B is the browser's
+        // (SessionsDocPanes.handleKey).
+        if mods == [.command, .shift], key == "b" {
+            return once { SessionsDocPanes.shared.toggle(.board) }
+        }
+        // ⌘J: Conversation | Terminal for the session in front (also while the browser is
+        // open: its note is ⌘⇧J). (Calvin, 2026-12-04: "Why not just command j? Make all the
+        // keyboard commands as simple as possible.")
+        if mods == .command, key == "j" {
+            return once {
+                if let sf = SessionsStore.shared.focusedSurfaceID, let k = SBConvView.key(surfaces: [sf]) { SBConvView.shared.toggle(k) }
+            }
+        }
+        // ⌘⇧J with no browser open (with one, it is the browser's note, SessionsDocPanes):
+        // nothing. Ghostty's own ⌘⇧J would paste the screen's text as a file into the terminal.
+        if mods == [.command, .shift], key == "j" { return {} }
+        // ⌘S: show or hide the sessions sidebar. While a page in the browser has the keyboard, the
+        // page has ⌘S first (a web editor's Save, such as Simplero's inline editor).
+        if mods == .command, key == "s" {
+            return once {
+                let d = UserDefaults.standard, k = "sessions.sidebar.visible"
+                d.set(!(d.object(forKey: k) as? Bool ?? true), forKey: k)
+            }
+        }
+        // ⌥⌘N: a new session with a plain shell (no agent).
+        if mods == [.command, .option], key == "n" {
+            return once { [weak self] in self?.newShellSession() }
+        }
+        guard mods == .command else { return nil }
+        // Arrows by key code (the same on every layout). Letters by the character the layout
+        // types: key code 35 is P only on QWERTY (on Dvorak it is L, and Dvorak P is key code 15).
+        if event.keyCode == 126 { return { [weak self] in self?.step(-1) } }   // up arrow
+        if event.keyCode == 125 { return { [weak self] in self?.step(1) } }    // down arrow
+        switch key {
+        case "[":
+            // ⌘[ ⌘]: back and forward between sessions, like a browser.
+            return { SessionHistory.shared.goBack("⌘[ (back)") }
+        case "]":
+            return { SessionHistory.shared.goForward("⌘] (forward)") }
+        case "p", "o":
+            // ⌘O (open) or ⌘P: search, to get to a session; nothing found → a new one.
+            return {
+                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                SessionsWeb.shared.focusSearch()
+            }
+        case "i":
+            // ⌘I: In this session (⌘⇧B: the Board). The same key again closes it.
+            return once { SessionsDocPanes.shared.toggle(.session) }
+        case "n":
+            // ⌘N: the New session form. Holding the keys down must not open a row of them.
+            return once {
+                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                SessionsWeb.shared.openNewForm()
+            }
+        case "1", "2":
+            // ⌘1 ⌘2: the sidebar shows one column or two, as its 1 | 2 switch (the same width
+            // change, the same stored value). A hidden sidebar shows.
+            let n = key == "1" ? 1 : 2
+            return once {
+                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                SessionsWeb.shared.setColumns(n)
+            }
+        case let c? where c.count == 1 && "3456789".contains(c):
+            // ⌘3…⌘9: nothing. They were the session's tabs; tabs keep ⌃⇥ ⌃⇧⇥ and ⌘⇧← ⌘⇧→.
+            // Taken here so Ghostty's goto_tab (and the tab bar's ⌘n) do not fire.
+            return {}
+        default:
+            return nil
+        }
+    }
+
     /// The left column's session order, for ⌘↑ / ⌘↓.
     var navOrder: [String] = []
 
@@ -142,7 +270,13 @@ final class SessionsStore: ObservableObject {
                 SessionsWeb.shared.webView.evaluateJavaScript("window.Sessions && Sessions.away && Sessions.away(false)")
             }
         }
-        // ⌘↑ / ⌘↓: previous / next session.  ⌘P: search.
+        // Keys, in the order Chrome and Safari use while a page in the browser has the keyboard:
+        // 1. the browser's own keys (⌘L ⌘T ⌘W ⌘⇧T ⌘R ⌘B ⌘\ ⌘⇧J ⌘⇧O ⌘⇧M ⌥⌘I, zoom: a page cannot
+        //    take them); 2. the page; 3. a key the page did not take: Switchboard's (appAction).
+        // Outside the browser's page, Switchboard's keys come first, as before (Calvin, 2026-12-04:
+        // "The browser should catch the keyboard command shortcuts, not you. So Control-G inside the
+        // browser should work inside the browser, and then if the browser doesn't catch it, then
+        // you can handle it from there.").
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             // The new-session form is open and has the keyboard: every key is for the form
@@ -154,21 +288,6 @@ final class SessionsStore: ObservableObject {
             }
             // The browser's keys: ⌘L, ⌘\, ⌘⇧J, and ⌘T ⌘W ⌘⇧T while the browser has the keyboard.
             if SessionsDocPanes.shared.handleKey(event) { return nil }
-            // ⌘F ⌘G ⇧⌘G while the pane's page has you (the page or its find field has the keyboard,
-            // or you last clicked there): find on that page, not in the terminal. After you were in
-            // another app the terminal has the keyboard again, and ⌘F searched the terminal; and
-            // ⌘F in the find field went to the terminal too.
-            let findMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            let findKey = event.charactersIgnoringModifiers?.lowercased()
-            if (findMods == .command && (findKey == "f" || findKey == "g")) || (findMods == [.command, .shift] && findKey == "g"),
-               let w = event.window ?? NSApp.keyWindow, let page = Self.docPage(in: w) {
-                let r = w.firstResponder
-                let inPage = page.hasPage(r)
-                if inPage || page.hasFindField(r) || self.pageHasYou {
-                    if findKey == "f" { page.openFind(); return nil }
-                    if !page.findText.isEmpty { page.find(backwards: findMods.contains(.shift)); return nil }
-                }
-            }
             // A page in the pane has the keyboard (or you last clicked in it): ⌘ arrows move in it,
             // not between sessions, and ⌘+ ⌘− ⌘0 zoom it, not the terminal's text.
             // Arrows by key code (the same on every layout); + − 0 by the character the layout types.
@@ -200,102 +319,20 @@ final class SessionsStore: ObservableObject {
                Switchboard.shared.handOverClipboard(surface: view.id.uuidString, picture: mods == .control) {
                 return nil
             }
-            // ⌃G: search, the same as ⌘O and ⌘P (Simplero's search key). G by the character
-            // the layout types, not the key code.
-            if mods == .control, event.charactersIgnoringModifiers?.lowercased() == "g" {
-                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
-                SessionsWeb.shared.focusSearch()
-                return nil
-            }
-            // ⌃1…⌃9: the pins. The same key again goes back to the session you were in.
-            if mods == .control, !event.isARepeat, let c = event.charactersIgnoringModifiers, c.count == 1,
-               let n = Int(c), (1...9).contains(n), n <= self.pins.count {
-                self.openPin(n)
-                return nil
-            }
-            // ⌘⇧B: the Board; the same key again closes it (also while the Board has the keyboard:
-            // this monitor sees the key before the Board's page). B by the character the layout
-            // types, not the key code. ⌘B is the browser's (SessionsDocPanes.handleKey).
-            if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "b" {
-                if !event.isARepeat { SessionsDocPanes.shared.toggle(.board) }
-                return nil
-            }
-            // ⌘J: Conversation | Terminal for the session in front (also while the browser is
-            // open: its note is ⌘⇧J). J by the character the layout types, not the key code.
-            // (Calvin, 2026-12-04: "Why not just command j? Make all the keyboard commands as
-            // simple as possible.")
-            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "j" {
-                if !event.isARepeat, let sf = SessionsStore.shared.focusedSurfaceID,
-                   let k = SBConvView.key(surfaces: [sf]) { SBConvView.shared.toggle(k) }
-                return nil
-            }
-            // ⌘⇧J with no browser open (with one, it is the browser's note, SessionsDocPanes):
-            // nothing. Ghostty's own ⌘⇧J would paste the screen's text as a file into the terminal.
-            if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "j" {
-                return nil
-            }
-            // ⌘S: show or hide the sessions sidebar. S by the character the layout types, not the
-            // key code. While a page in the browser has the keyboard, ⌘S is the page's (a web
-            // editor's Save, such as Simplero's inline editor).
-            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "s" {
-                let r = (event.window ?? NSApp.keyWindow)?.firstResponder as? NSView
-                if SessionsDocPanes.shared.pages.values.contains(where: { $0.hasPage(r) }) { return event }
-                if !event.isARepeat {
-                    let d = UserDefaults.standard, key = "sessions.sidebar.visible"
-                    d.set(!(d.object(forKey: key) as? Bool ?? true), forKey: key)
+            // A page in the browser has the keyboard: the key is the page's first. Safari (WebKit)
+            // sends a key the page did not take through the app once more (the same event): then
+            // it comes here again and is Switchboard's. Chrome tells it through its keyboard
+            // handler (pageLeft).
+            if let w = event.window ?? NSApp.keyWindow,
+               SessionsDocPanes.shared.pages.values.contains(where: { $0.hasPage(w.firstResponder) }) {
+                if event !== self.leftForPage {
+                    self.leftForPage = event
+                    if !mods.contains(.command) { self.noteTyped(in: event.window) }
+                    return event
                 }
-                return nil
+                self.leftForPage = nil
             }
-            // ⌥⌘N: a new session with a plain shell (no agent).
-            if mods == [.command, .option], event.charactersIgnoringModifiers?.lowercased() == "n" {
-                if !event.isARepeat { self.newShellSession() }
-                return nil
-            }
-            if mods == .command {
-                // Arrows by key code (the same on every layout). Letters by the
-                // character the layout types: key code 35 is P only on QWERTY
-                // (on Dvorak it is L, and Dvorak P is key code 15).
-                if event.keyCode == 126 { self.step(-1); return nil }   // up arrow
-                if event.keyCode == 125 { self.step(1); return nil }    // down arrow
-                switch event.charactersIgnoringModifiers?.lowercased() {
-                case "[":
-                    // ⌘[ ⌘]: back and forward between sessions, like a browser.
-                    SessionHistory.shared.goBack("⌘[ (back)")
-                    return nil
-                case "]":
-                    SessionHistory.shared.goForward("⌘] (forward)")
-                    return nil
-                case "p", "o":
-                    // ⌘O (open) or ⌘P: search, to get to a session; nothing found → a new one.
-                    UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
-                    SessionsWeb.shared.focusSearch()
-                    return nil
-                case "i":
-                    // ⌘I: In this session (⌘⇧B: the Board). The same key again closes it.
-                    if !event.isARepeat { SessionsDocPanes.shared.toggle(.session) }
-                    return nil
-                case "n":
-                    // ⌘N: the New session form. Holding the keys down must not open a row of them.
-                    if !event.isARepeat {
-                        UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
-                        SessionsWeb.shared.openNewForm()
-                    }
-                    return nil
-                case "1", "2":
-                    // ⌘1 ⌘2: the sidebar shows one column or two, as its 1 | 2 switch (the
-                    // same width change, the same stored value). A hidden sidebar shows.
-                    if !event.isARepeat {
-                        UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
-                        SessionsWeb.shared.setColumns(event.charactersIgnoringModifiers == "1" ? 1 : 2)
-                    }
-                    return nil
-                case let c? where c.count == 1 && "3456789".contains(c):
-                    // ⌘3…⌘9: nothing. They were the session's tabs; tabs keep ⌃⇥ ⌃⇧⇥ and
-                    // ⌘⇧← ⌘⇧→. Taken here so Ghostty's goto_tab (and the tab bar's ⌘n) do not fire.
-                    return nil
-                default: break
-                }
-            }
+            if let act = self.appAction(event) { self.run(act, event); return nil }
             // A key you type in the session in front (its terminal, its page or the panel): the
             // session counts as a visit for back and forward, also when you leave within a second.
             if !mods.contains(.command) { self.noteTyped(in: event.window) }

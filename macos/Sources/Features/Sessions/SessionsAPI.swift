@@ -1163,6 +1163,7 @@ final class SessionsAPI {
                 RunLoop.main.add(t, forMode: .common)
             }
             return (200, ["keys": made, "active": NSApp.isActive, "key_window": NSApp.keyWindow?.title ?? NSNull(),
+                          "app_keys": SessionsStore.shared.appKeysDone,
                           "main_window": NSApp.mainWindow?.title ?? NSNull(), "window": w?.title ?? NSNull(),
                           "first_responder": SessionsAPI.responderName(w?.firstResponder), "miniaturized": w?.isMiniaturized ?? false, "trace": SessionsKeys.trace,
                           // The Edit menu: each item's title, key and action (keys go to text fields through it).

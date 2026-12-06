@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import os
 
 /// Plan usage of the other agents' accounts on this Mac: each Codex login (~/.codex,
@@ -9,12 +10,15 @@ import os
 /// Read every 10 minutes off the main thread, and once soon after launch. Only reads the login
 /// files, never refreshes or rewrites them: each CLI renews its own token when it runs. A token
 /// past its time or refused by the server: the card says so and keeps the last reading.
+/// A reading never starts a sign-in: agy runs only when it has a login, never with a way to
+/// open the browser, and not again after a refusal until its login changes.
 @MainActor
 final class SBAgentUsage {
     static let shared = SBAgentUsage()
 
     nonisolated private static let path = SBPaths.data + "/agent-usage.json"
-    private static let every: Double = 600
+    /// 10 minutes (checks may set SWITCHBOARD_AGENT_USAGE_EVERY, in seconds).
+    private static let every: Double = Double(ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_USAGE_EVERY"] ?? "") ?? 600
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "switchboard", category: "agent-usage")
 
     /// Per account id: the card's data ({"n", "pr", "ag", "em", "wk": {"p", "r"}, "h5": {"p", "r"},
@@ -70,8 +74,11 @@ final class SBAgentUsage {
     private func readAll() {
         guard !reading, now >= checkUntil else { return }
         reading = true
+        // agy refused its login at this login stamp: it does not run again until the login changes.
+        let agy = state["agy"]
+        let held = (agy?["end"] as? [String: Any])?["why"] as? String == "refused" ? (agy?["ls"] as? NSNumber)?.doubleValue : nil
         Task.detached(priority: .utility) {
-            let reads = Self.accounts().map { ($0, Self.read($0)) }
+            let reads = Self.accounts().map { ($0, Self.read($0, heldAt: held)) }
             await MainActor.run { SBAgentUsage.shared.apply(reads) }
         }
     }
@@ -88,6 +95,8 @@ final class SBAgentUsage {
             u["ag"] = a.agent
             u["cmd"] = a.signInCommand
             if let em = r.email { u["em"] = em }
+            if let ls = r.stamp { u["ls"] = ls }
+            if r.held { next[a.id] = u; continue }
             var hist = ((u["hist"] as? [[Any]]) ?? []).filter { now - (($0.first as? NSNumber)?.doubleValue ?? 0) < 7 * 86400 }
             if let wk = r.wk {
                 u["wk"] = wk
@@ -98,7 +107,10 @@ final class SBAgentUsage {
                 let last = (hist.last?.first as? NSNumber)?.doubleValue ?? 0
                 if let p = wk["p"], hist.isEmpty || now - last > 1200 { hist.append([Int(now), p]) }
             } else {
-                if let end = r.end { u["end"] = ["why": end.why, "t": end.at.map { Int($0) as Any } ?? NSNull()] }
+                // An end without a time keeps the time the card already has for it.
+                if let end = r.end, end.at != nil || (u["end"] as? [String: Any])?["why"] as? String != end.why {
+                    u["end"] = ["why": end.why, "t": end.at.map { Int($0) as Any } ?? NSNull()]
+                }
                 if let end = r.end { Self.logger.notice("\(a.product, privacy: .public) \(a.home, privacy: .public): sign-in \(end.why, privacy: .public), keeping the last reading") }
                 if let e = r.error { Self.logger.notice("\(a.product, privacy: .public) \(a.home, privacy: .public): \(e, privacy: .public)") }
                 // A window whose reset time passed since the last read: its number is not known now.
@@ -183,13 +195,18 @@ final class SBAgentUsage {
         var end: (why: String, at: Double?)?
         /// What went wrong, for the log (never a token).
         var error: String?
+        /// agy: when its login last changed (`agyLoginStamp`).
+        var stamp: Double?
+        /// Not read this time (agy, refused at this same login): the card stays as it is.
+        var held = false
     }
 
-    nonisolated static func read(_ a: Account) -> Read {
+    /// `heldAt`: the agy login stamp of its last "refused" reading, if that was the last one.
+    nonisolated static func read(_ a: Account, heldAt: Double? = nil) -> Read {
         switch a.agent {
         case "codex": return readCodex(a.home)
         case "grok": return readGrok(a.home)
-        default: return readAgy(a)
+        default: return readAgy(a, heldAt: heldAt)
         }
     }
 
@@ -257,15 +274,32 @@ final class SBAgentUsage {
 
     /// Antigravity: `agy -p /usage --output-format json` (no model turn, about a second). The
     /// "Gemini Models" group has a weekly and a 5-hour bucket with the fraction left.
-    nonisolated static func readAgy(_ a: Account) -> Read {
+    ///
+    /// agy without a working login starts a Google sign-in and opens it in the browser, from a
+    /// background run too. So: no login, no run (the card says signed out). A refused login
+    /// (`heldAt` is its stamp) does not run again until the login changes. And agy runs with an
+    /// `open` that opens nothing, so a sign-in it starts anyway never reaches the browser.
+    nonisolated static func readAgy(_ a: Account, heldAt: Double?) -> Read {
         guard let bin = a.bin else { return Read(error: "agy is not installed") }
+        let home = SBPaths.expand(a.home)
+        guard let stamp = agyLoginStamp(home) else { return Read(error: "agy's login is not readable now; agy not run", held: true) }
+        if stamp == heldAt { return Read(stamp: stamp, held: true) }
         var r = Read()
-        r.email = agyEmail(SBPaths.expand(a.home))
-        let env = ["HOME": SBPaths.home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin", "LANG": "en_US.UTF-8",
+        r.stamp = stamp
+        if stamp == 0 { r.end = ("refused", nil); r.error = "agy is not signed in; agy not run"; return r }
+        r.email = agyEmail(home)
+        guard let noOpen = agyNoOpen() else { r.error = "no stand-in for open; agy not run"; return r }
+        let env = ["HOME": SBPaths.home, "PATH": noOpen.dir + ":/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin", "LANG": "en_US.UTF-8",
                    "AGY_CLI_DISABLE_AUTO_UPDATE": "true"]
-        guard let out = SBBackground.run(bin, ["-p", "/usage", "--output-format", "json"], env: env, timeout: 60) else {
-            r.error = "agy did not start"; return r
+        try? FileManager.default.removeItem(atPath: noOpen.called)
+        let run = SBBackground.run(bin, ["-p", "/usage", "--output-format", "json"], env: env, timeout: 60)
+        if FileManager.default.fileExists(atPath: noOpen.called) {
+            // It started a sign-in: the login is there but does not work.
+            r.end = ("refused", Date().timeIntervalSince1970)
+            r.error = "agy started a sign-in in the browser; Switchboard kept it from opening"
+            return r
         }
+        guard let out = run else { r.error = "agy did not start"; return r }
         // One JSON object on the last line; log lines may come first.
         let final = SBScreen.lines(out.out).reversed().lazy.compactMap { line -> [String: Any]? in
             guard line.trimmingCharacters(in: .whitespaces).hasPrefix("{"),
@@ -309,6 +343,42 @@ final class SBAgentUsage {
         guard let j = SBFiles.readJSON(SBPaths.expand(home) + "/auth.json") as? [String: Any] else { return nil }
         let entries = j.filter { (($0.value as? [String: Any])?["key"] as? String ?? "").isEmpty == false }.sorted { $0.key < $1.key }
         return (entries.first { $0.key.contains("auth.x.ai") } ?? entries.first)?.value as? [String: Any]
+    }
+
+    /// When agy's login last changed, without starting agy: its token file (on Linux), else the
+    /// keychain item agy keeps its Google token in (service "gemini", account "antigravity"; agy
+    /// rewrites it at each token refresh). Only the item's attributes, never its secret, and no
+    /// keychain prompt. 0: no login. nil: the keychain cannot say now (for example locked).
+    nonisolated static func agyLoginStamp(_ home: String) -> Double? {
+        if let d = (try? FileManager.default.attributesOfItem(atPath: home + "/antigravity-oauth-token"))?[.modificationDate] as? Date {
+            return d.timeIntervalSince1970
+        }
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "gemini",
+                                kSecAttrAccount as String: "antigravity", kSecReturnAttributes as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne, kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
+        var item: CFTypeRef?
+        switch SecItemCopyMatching(q as CFDictionary, &item) {
+        case errSecSuccess:
+            let attrs = item as? [String: Any]
+            return max(1, ((attrs?[kSecAttrModificationDate as String] ?? attrs?[kSecAttrCreationDate as String]) as? Date)?.timeIntervalSince1970 ?? 1)
+        case errSecItemNotFound: return 0
+        default: return nil
+        }
+    }
+
+    /// A folder whose `open` opens nothing and leaves the file `called`, for agy's PATH: agy opens
+    /// its sign-in page with the first `open` on its PATH.
+    nonisolated static func agyNoOpen() -> (dir: String, called: String)? {
+        let dir = SBPaths.data + "/agy-no-open"
+        let exe = dir + "/open"
+        let script = "#!/bin/sh\n# Switchboard: agy may not open a sign-in page from a background reading.\n: > \"$(dirname \"$0\")/called\"\nexit 0\n"
+        if (try? String(contentsOfFile: exe, encoding: .utf8)) != script {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            guard (try? script.write(toFile: exe, atomically: true, encoding: .utf8)) != nil else { return nil }
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe)
+        guard FileManager.default.isExecutableFile(atPath: exe) else { return nil }
+        return (dir, dir + "/called")
     }
 
     /// The Google account agy signs in with: its token file when there is one (on Linux), else the

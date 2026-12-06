@@ -727,7 +727,7 @@ esac
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 22
+    static let helperVersion = 23
 
     static let helper = #"""
 #!/usr/bin/env bash
@@ -794,6 +794,17 @@ else
   rm -f "$conf_new"
 fi
 expand() { case "$1" in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
+# signed_in <login folder>: the folder has a claude.ai sign-in of its own (.credentials.json, as on
+# Linux) that has not reached its time limit. Reads only the two fields it needs, prints nothing.
+signed_in() {
+  [ -s "$1/.credentials.json" ] && command -v python3 >/dev/null || return 1
+  python3 - "$1/.credentials.json" <<'SIGNIN' 2>/dev/null
+import json, sys, time
+o = json.load(open(sys.argv[1])).get("claudeAiOauth") or {}
+end = o.get("refreshTokenExpiresAt")
+sys.exit(0 if o.get("refreshToken") and (not end or end / 1000 > time.time() + 300) else 1)
+SIGNIN
+}
 # SB_PASSENV: names of variables a new session gets from this shell (on a Mac: the terminal's
 # SWITCHBOARD_SESSION, BROWSER and PATH). Else it has the ones the tmux server started with.
 pass=()
@@ -1028,10 +1039,14 @@ attach|start)
     else
     if [ "$login" = "~/.claude" ]; then echo 'unset CLAUDE_CONFIG_DIR'; else printf 'export CLAUDE_CONFIG_DIR=%q\n' "$(expand "$login")"; fi
     echo 'unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT'
-    # A login folder can hold a long-lived token (claude setup-token) in subscription-token. It works on
-    # every machine at once, unlike a sign-in, whose refresh token one machine would take from the other.
+    # A login folder can hold a long-lived token (claude setup-token) in subscription-token. It is
+    # only for a folder with no working sign-in of its own: when it is set, Claude uses it instead of
+    # the folder's sign-in, and Remote Control and scheduled checks refuse it ("Claude.ai login was
+    # rejected, run /login"). A /login then helps only that one run; the next start had the token again.
     tok="$(expand "$login")/subscription-token"
-    [ -s "$tok" ] && printf 'export CLAUDE_CODE_OAUTH_TOKEN="$(cat %q)"\n' "$tok"
+    if [ -s "$tok" ] && ! signed_in "$(expand "$login")"; then
+      printf 'export CLAUDE_CODE_OAUTH_TOKEN="$(cat %q)"\n' "$tok"
+    fi
     # Inside tmux (TERM_PROGRAM=tmux) Claude writes no links (OSC 8), and it breaks a long
     # URL into rows itself, so only its first row opened. With links, every row opens all of it.
     echo 'export FORCE_HYPERLINK=1'

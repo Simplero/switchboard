@@ -21,6 +21,9 @@ import Network
 ///   and the keys that left), conv (the watched conversation: the end first, then what is
 ///   added), screen (the watched terminal, while the phone shows it), moved (the watched
 ///   session's key changed), r (the answer to a request with an id).
+/// - Protocol v2 (`version`): the welcome also has the Board's columns, Class and Labels, usage,
+///   moves and deploys (`parts`), and `sessions` has each again when it changed. `op` does every
+///   action of the sidebar's menus (`ops`). A phone reads only the fields it knows.
 /// - Conversations: Claude's, Codex's, Grok's and Antigravity's (welcome "conv"), also of sessions
 ///   on another machine (read there over ssh). A Codex, Grok or Antigravity session with no file
 ///   after about 10 s gets a conv with "none": the phone shows its terminal until the file comes.
@@ -60,8 +63,9 @@ final class SBRemote {
         /// Each session row as this phone last got it, so later messages carry only the changes
         /// (a working session changes every second; the whole list every time would be a lot on cellular).
         var sentRows: [String: Data] = [:]
-        var sentUse: Data?
-        var sentMachines: Data?
+        /// The other parts of the list (usage, machines, the Board's columns, …) as this phone last
+        /// got them, by name: each goes again only when it changed.
+        var sentParts: [String: Data] = [:]
         /// Files coming from the phone, by upload id: where each one goes and the part expected next.
         var uploads: [String: (path: String, next: Int, size: Int)] = [:]
         init(_ conn: NWConnection) { self.conn = conn }
@@ -310,7 +314,7 @@ final class SBRemote {
         }
         Self.rememberKey(key, person)
         c.person = person
-        send(c, welcome(person))
+        send(c, welcome(person, for: c))
         if let m = sessionsMessage(for: c) { send(c, m) }
     }
 
@@ -440,15 +444,28 @@ final class SBRemote {
 
     // MARK: What the phone gets
 
-    private func welcome(_ p: Person) -> [String: Any] {
+    /// The protocol's version. 2: the Board, logins with their usage, deploys, card notes, and
+    /// every action of the sidebar's menus (`ops`). A phone reads only the fields it knows.
+    static let version = 2
+
+    private func welcome(_ p: Person, for c: Client) -> [String: Any] {
         let logins = SBLogins.dirs.map { ["d": $0, "lg": SBLogins.short($0), "email": SBLogins.email($0)] }
         // The agents whose conversation this Mac sends, and the agents the phone may start.
         let agents = [["a": "claude", "n": "Claude"]] + ["codex", "grok", "agy"].compactMap { a in
             Switchboard.otherAgents[a].map { ["a": a, "n": $0.name] }
         }
-        return ["t": "welcome", "v": 1, "mac": Host.current().localizedName ?? "Mac", "user": p.name,
-                "logins": logins, "folders": folders(), "machines": machines(),
-                "conv": SBConversation.kinds, "agents": agents]
+        var m: [String: Any] = ["t": "welcome", "v": Self.version, "mac": Host.current().localizedName ?? "Mac", "user": p.name,
+                                "logins": logins, "folders": folders(),
+                                "conv": SBConversation.kinds, "agents": agents,
+                                // The new-session form may offer "Keep running when Switchboard quits".
+                                "tmux": SBLocalTmux.available]
+        // The rest of the list's parts (the Board, usage, …): here once, then in `sessions` when they change.
+        let payload = Switchboard.shared.payloadObject()
+        for (k, v) in parts(payload, rows: phoneRows(payload)) {
+            m[k] = v
+            c.sentParts[k] = try? JSONSerialization.data(withJSONObject: [v], options: [.sortedKeys])
+        }
+        return m
     }
 
     /// The other machines this Mac starts sessions on (machines.json): name, and whether it
@@ -462,21 +479,74 @@ final class SBRemote {
     /// Where new sessions usually start: the folders of recent sessions, the most recent first.
     private func folders() -> [String] { Switchboard.shared.usualFolders() }
 
-    /// The sessions for one phone: everything the first time ("full"), then only the rows that
-    /// changed and the keys that left the list. Nil when nothing changed.
-    private func sessionsMessage(for c: Client, payload: [String: Any]? = nil) -> [String: Any]? {
-        let p = payload ?? Switchboard.shared.payloadObject()
-        let rows = ((p["s"] as? [[String: Any]]) ?? []).filter { $0["ar"] as? Bool != true }.prefix(150).map { r -> [String: Any] in
+    /// The rows the phone gets: not the Archive (search finds those), at most 150. Each with its
+    /// card note on the Board ("cn") and the agents it can continue in ("ci"); without the
+    /// panel's topics ("bt", "bl"), which the phone does not show.
+    private func phoneRows(_ p: [String: Any]) -> [[String: Any]] {
+        let sb = Switchboard.shared
+        return ((p["s"] as? [[String: Any]]) ?? []).filter { $0["ar"] as? Bool != true }.prefix(150).map { r -> [String: Any] in
             var r = r
-            for k in ["bt", "bl", "lk"] { r.removeValue(forKey: k) }
+            for k in ["bt", "bl"] { r.removeValue(forKey: k) }
+            if let k = r["k"] as? String {
+                let note = SBBoard.shared.note(of: k)
+                if !note.isEmpty { r["cn"] = note }
+                let ci = SBContinue.targets(sb.entry(k))
+                if !ci.isEmpty { r["ci"] = ci }
+            }
             return r
         }
-        var use: [String: Any] = [:]
-        for (d, u) in (p["use"] as? [String: Any]) ?? [:] {
-            guard var u = u as? [String: Any] else { continue }
-            u.removeValue(forKey: "hist")
-            use[d] = u
+    }
+
+    /// The list's other parts, by name. Each goes to a phone when it changed (null: it has none now).
+    /// - use: each Claude login's usage ({h5: {p, r}, wk: {p, r}, rs, se, out}), lst: what each
+    ///   login has left in words ("42% of the week left · resets Tue 4 PM"), lfull, lroom, lout,
+    ///   lmw (Move all to: how many sessions of each login wait to move)
+    /// - ause: Codex, Grok and Antigravity accounts ({id, n, pr, ag, em, wk, h5, wl, at, end})
+    /// - board: the Board's columns ({i, n, c, prio, cnt}: cnt counts the phone's rows in it)
+    /// - classes, labels: what Class and Labels offer
+    /// - dep: the Deploy buttons; restore: sessions that vanished together ({n, at})
+    /// - machines: the other machines ({n, ok})
+    private func parts(_ p: [String: Any], rows: [[String: Any]]) -> [String: Any] {
+        func lean(_ x: Any?) -> [String: Any] {
+            var out: [String: Any] = [:]
+            for (d, u) in (x as? [String: Any]) ?? [:] {
+                guard var u = u as? [String: Any] else { continue }
+                u.removeValue(forKey: "hist")
+                out[d] = u
+            }
+            return out
         }
+        let sb = Switchboard.shared
+        var count: [String: Int] = [:]
+        for r in rows { if let i = (r["bk"] as? [String: Any])?["i"] as? String { count[i, default: 0] += 1 } }
+        let board = SBBoard.shared.phoneColumns.map { c -> [String: Any] in
+            var c = c
+            c["cnt"] = count[c["i"] as? String ?? ""] ?? 0
+            return c
+        }
+        let ause = ((p["ause"] as? [[String: Any]]) ?? []).map { u -> [String: Any] in
+            var u = u
+            for k in ["hist", "ls", "cmd"] { u.removeValue(forKey: k) }
+            return u
+        }
+        var lst: [String: Any] = [:]
+        for d in SBLogins.dirs { lst[d] = sb.loginStanding(d) ?? NSNull() }
+        return [
+            "use": lean(p["use"]), "lst": lst,
+            "lfull": p["lfull"] ?? [], "lroom": p["lroom"] ?? NSNull(), "lout": p["lout"] ?? [], "lmw": p["lmw"] ?? [:],
+            "ause": ause, "board": board,
+            "classes": p["classes"] ?? [], "labels": p["labels"] ?? [],
+            "dep": p["dep"] ?? [], "restore": p["restore"] ?? NSNull(),
+            "machines": machines(),
+        ]
+    }
+
+    /// The sessions for one phone: everything the first time ("full"), then only the rows that
+    /// changed and the keys that left the list, and the parts (`parts`) that changed. Nil when
+    /// nothing changed.
+    private func sessionsMessage(for c: Client, payload: [String: Any]? = nil) -> [String: Any]? {
+        let p = payload ?? Switchboard.shared.payloadObject()
+        let rows = phoneRows(p)
         let full = c.sentRows.isEmpty
         var now: [String: Data] = [:]
         var changed: [[String: Any]] = []
@@ -486,19 +556,19 @@ final class SBRemote {
             if full || c.sentRows[k] != d { changed.append(r) }
         }
         let gone = c.sentRows.keys.filter { now[$0] == nil }
-        let useData = try? JSONSerialization.data(withJSONObject: use, options: [.sortedKeys])
-        let useChanged = useData != c.sentUse
-        let ms = machines()
-        let msData = try? JSONSerialization.data(withJSONObject: ms, options: [.sortedKeys])
-        let machinesChanged = msData != c.sentMachines
-        if !full && changed.isEmpty && gone.isEmpty && !useChanged && !machinesChanged { return nil }
+        var partsNow: [String: Any] = [:]
+        for (k, v) in parts(p, rows: rows) {
+            let d = try? JSONSerialization.data(withJSONObject: [v], options: [.sortedKeys])
+            if full && c.sentParts[k] == nil || c.sentParts[k] != d {
+                partsNow[k] = v
+                c.sentParts[k] = d
+            }
+        }
+        if !full && changed.isEmpty && gone.isEmpty && partsNow.isEmpty { return nil }
         c.sentRows = now
-        c.sentUse = useData
-        c.sentMachines = msData
         var m: [String: Any] = ["t": "sessions", "full": full, "s": changed, "gone": Array(gone),
                                 "at": Int(Date().timeIntervalSince1970)]
-        if full || useChanged { m["use"] = use }
-        if full || machinesChanged { m["machines"] = ms }
+        for (k, v) in partsNow { m[k] = v }
         return m
     }
 
@@ -798,45 +868,67 @@ final class SBRemote {
         reply(c, msg, ok: true, "Sent.")
     }
 
-    /// A new session, with its first message and the files sent for it (`put`). With
-    /// "machine", on that machine (machines.json): this Mac shows it over ssh. With "agent"
-    /// (codex, grok, agy), that agent instead of Claude ("login" is only for Claude).
+    /// A new session, as the sidebar's new-session form starts it (`Switchboard.newSession`), with
+    /// its first message and the files sent for it (`put`). With "machine", on that machine
+    /// (machines.json): this Mac shows it over ssh. With "agent" (codex, grok, agy), that agent
+    /// instead of Claude ("login" is only for Claude). "name": its name; "tmux": on this Mac in
+    /// tmux (it keeps running when Switchboard quits); "col": its Board column, set once it shows.
     private func newSession(_ c: Client, _ msg: [String: Any]) {
         let agent = (msg["agent"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
         if agent != "claude" {
             guard Switchboard.otherAgents[agent] != nil else { return reply(c, msg, ok: false, "Switchboard cannot start “\(agent)”.") }
-            let prompt = (msg["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let files = Self.phoneFiles(msg)
-            let cwd = msg["cwd"] as? String
-            if let m = msg["machine"] as? String, !m.isEmpty {
-                Task {
-                    let r = await Switchboard.shared.newRemoteAgent(agent, on: m, focus: false, cwd: cwd,
-                                                                   prompt: prompt.isEmpty ? nil : prompt, files: files)
-                    reply(c, msg, ok: r.ok, r.message, extra: r.surface.map { ["sf": $0, "k": "surface:" + $0] } ?? [:])
-                }
-                return
-            }
-            let r = Switchboard.shared.newOtherAgent(agent, focus: false, cwd: cwd, prompt: prompt.isEmpty ? nil : prompt, files: files)
-            return reply(c, msg, ok: r.ok, r.message, extra: r.surface.map { ["sf": $0, "k": "surface:" + $0] } ?? [:])
+        } else {
+            let login = msg["login"] as? String ?? "~/.claude"
+            guard SBLogins.dirs.contains(login) else { return reply(c, msg, ok: false, "Unknown login \(login).") }
         }
-        let login = msg["login"] as? String ?? "~/.claude"
-        guard SBLogins.dirs.contains(login) else { return reply(c, msg, ok: false, "Unknown login \(login).") }
+        let col = (msg["col"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let col, !SBBoard.shared.columns.contains(where: { $0["id"] == col }) {
+            return reply(c, msg, ok: false, "There is no such column on the Board.")
+        }
         let prompt = (msg["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let files = Self.phoneFiles(msg)
-        if let m = msg["machine"] as? String, !m.isEmpty {
-            Task {
-                let r = await Switchboard.shared.newRemoteClaude(m, login: login, focus: false, cwd: msg["cwd"] as? String,
-                                                                 prompt: prompt.isEmpty ? nil : prompt, files: files)
-                reply(c, msg, ok: r.ok, r.message, extra: r.surface.map { ["sf": $0, "k": "surface:" + $0] } ?? [:])
-            }
-            return
+        let name = (msg["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var m: [String: Any] = ["agent": agent, "login": msg["login"] as? String ?? "~/.claude", "select": false,
+                                // Only files the phone sent, never another file of this Mac.
+                                "files": Self.phoneFiles(msg), "tmux": msg["tmux"] as? Bool == true]
+        if !prompt.isEmpty { m["prompt"] = prompt }
+        if !name.isEmpty { m["name"] = String(name.prefix(80)) }
+        if let cwd = msg["cwd"] as? String, !cwd.isEmpty { m["cwd"] = cwd }
+        if let machine = msg["machine"] as? String, !machine.isEmpty { m["machine"] = machine }
+        Task {
+            let r = await Switchboard.shared.newSession(m)
+            reply(c, msg, ok: r.ok, r.message, extra: r.surface.map { ["sf": $0, "k": "surface:" + $0] } ?? [:])
+            if r.ok, let col, let sf = r.surface { Self.putOnBoard(surface: sf, col: col) }
         }
-        let r = Switchboard.shared.newClaude(login, focus: false, cwd: msg["cwd"] as? String, prompt: prompt.isEmpty ? nil : prompt, files: files)
-        reply(c, msg, ok: r.ok, r.message, extra: r.surface.map { ["sf": $0, "k": "surface:" + $0] } ?? [:])
     }
 
-    /// The sidebar's actions the phone offers. Nothing here moves the Mac's window.
-    static let ops: Set<String> = ["open", "done", "park", "close", "ack", "rename", "switch", "resume_conv"]
+    /// A new session's Board column: once its row shows (up to 30 s), its card goes there. Its
+    /// card follows it when its key changes later (SBBoard.follow).
+    private static func putOnBoard(surface sf: String, col: String, tries: Int = 60) {
+        let sb = Switchboard.shared
+        if let e = sb.reg.sessions.values.first(where: { $0.isOpen && $0.surface_id == sf }) {
+            SBBoard.shared.move(e.key, to: col)
+            return
+        }
+        guard tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            MainActor.assumeIsolated { putOnBoard(surface: sf, col: col, tries: tries - 1) }
+        }
+    }
+
+    /// The sidebar's actions the phone offers, each the same code the Mac's own menus run.
+    /// Nothing here moves the Mac's window.
+    /// - Session ({k}): open, done, park, close, ack, rename {name}, restart, unarchive, forget,
+    ///   pin, unpin, pin_off, cls {cls}, label {label}, switch {login}, continue_in {agent, login?},
+    ///   move {cwd: folder | "#slot" | "@machine", now?}, move_cancel, resume_conv {key},
+    ///   priority {on}, board_move {col | null: off the Board}, card_note {note}
+    /// - Not one session: pin_order {keys}, move_all {from, to}, move_all_cancel {from},
+    ///   new_shell {cwd?}, signin {login}, deploy {button: the Deploy button's id}, restore {keys?}
+    static let ops: Set<String> = [
+        "open", "done", "park", "close", "ack", "rename", "switch", "resume_conv",
+        "restart", "unarchive", "forget", "pin", "unpin", "pin_off", "pin_order", "cls", "label",
+        "continue_in", "move", "move_cancel", "priority", "board_move", "card_note",
+        "move_all", "move_all_cancel", "new_shell", "signin", "deploy", "restore",
+    ]
 
     /// The phone's search, as ⌘O on the Mac: sessions by their titles, also the ones in the Archive
     /// (the list the phone has leaves those out). With "deep": also every conversation on this Mac
@@ -864,11 +956,81 @@ final class SBRemote {
     private func op(_ c: Client, _ msg: [String: Any]) {
         let name = msg["op"] as? String ?? ""
         guard Self.ops.contains(name) else { return reply(c, msg, ok: false, "The phone cannot do “\(name)”.") }
+        if let (ok, text) = boardOrLogin(name, msg) {
+            // Switch login while it works: "queued" says it waits for its turn to end ("ml" on its row too).
+            let waits = name == "switch" && Switchboard.shared.loginMoves[msg["k"] as? String ?? ""] != nil
+            return reply(c, msg, ok: ok, text, extra: name == "switch" ? ["queued": waits] : [:])
+        }
         var m = msg
         m["focus"] = false
+        // "id" is the phone's request id, never an op's own field: `dispatch` reads "id" as the
+        // Deploy button (and as resume_id's conversation). A Deploy from the phone names its button
+        // ("button"); with none it does nothing, never the first button.
+        m.removeValue(forKey: "id")
+        if name == "deploy" {
+            guard let button = msg["button"] as? String, !button.isEmpty else { return reply(c, msg, ok: false, "Which Deploy button?") }
+            m["id"] = button
+        }
         Task {
             let (ok, text) = await Switchboard.shared.dispatch(m)
             reply(c, msg, ok: ok, text)
+        }
+    }
+
+    /// The actions the Mac's menus do outside `Switchboard.dispatch`: the Board (priority, column,
+    /// card note), Move all to, and Switch login while the session works (it switches when its
+    /// turn ends, as Move all to does; the reply has "queued"). Nil: `dispatch` does it.
+    private func boardOrLogin(_ name: String, _ msg: [String: Any]) -> (Bool, String)? {
+        let sb = Switchboard.shared
+        let k = msg["k"] as? String ?? ""
+        switch name {
+        case "priority", "board_move", "card_note":
+            guard let e = sb.entry(k) else { return (false, "Unknown session.") }
+            let shown = e.name ?? "This session"
+            if name == "priority" {
+                let on = msg["on"] as? Bool == true
+                SBBoard.shared.setPriority(k, on)
+                return (true, on ? "“\(shown)” is a priority." : "“\(shown)” is no longer a priority.")
+            }
+            if name == "card_note" {
+                let note = String((msg["note"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
+                SBBoard.shared.setNote(k, note)
+                return (true, note.isEmpty ? "Note removed." : "Note saved.")
+            }
+            guard e.pinned == nil else { return (false, "“\(shown)” is pinned: it stays in Pinned on the Board.") }
+            let col = (msg["col"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            guard let col else {
+                SBBoard.shared.move(k, to: nil)
+                return (true, "“\(shown)” is off the Board.")
+            }
+            guard let c = SBBoard.shared.columns.first(where: { $0["id"] == col }) else { return (false, "There is no such column on the Board.") }
+            SBBoard.shared.move(k, to: col)
+            return (true, "Moved to \(c["name"] ?? "the column").")
+        case "move_all":
+            let from = msg["from"] as? String ?? "", to = msg["to"] as? String ?? ""
+            guard SBLogins.dirs.contains(from), SBLogins.dirs.contains(to) else { return (false, "Unknown login.") }
+            guard from != to else { return (false, "That is the same login.") }
+            let all = sb.loginSessions(from).count
+            guard all > 0 else { return (false, "No sessions on \(SBLogins.short(from)).") }
+            sb.moveAllSessions(from: from, to: to)
+            let waiting = sb.loginMovesWaiting(from: from), moved = all - sb.loginSessions(from).count
+            var parts: [String] = []
+            if moved > 0 { parts.append("\(moved) moved to \(SBLogins.short(to))") }
+            if waiting > 0 { parts.append("\(waiting) \(waiting == 1 ? "moves" : "move") when \(waiting == 1 ? "its" : "their") turn ends") }
+            return (true, parts.isEmpty ? "Nothing could move now." : parts.joined(separator: ", ") + ".")
+        case "move_all_cancel":
+            let from = msg["from"] as? String ?? ""
+            guard SBLogins.dirs.contains(from) else { return (false, "Unknown login.") }
+            let waiting = sb.loginMovesWaiting(from: from)
+            sb.cancelLoginMoves(from: from)
+            return (true, waiting == 1 ? "The waiting session stays." : "The \(waiting) waiting sessions stay.")
+        case "switch":
+            // While it works, or while it already waits to switch: it switches when its turn ends.
+            guard let e = sb.entry(k), let to = msg["login"] as? String,
+                  (e.isOpen && e.screen == "working") || sb.loginMoves[k] != nil else { return nil }
+            return sb.queueLoginMove(k, to: to)
+        default:
+            return nil
         }
     }
 }

@@ -251,6 +251,8 @@ final class SBBoard {
         SessionsWeb.banner.pushBannerContext()
         // Priority sessions go first in the sidebar.
         Switchboard.shared.publish()
+        // The phones: card notes are not in the sidebar's data, so publish() may see no change.
+        SBRemote.shared.sessionsChanged()
     }
 
     // MARK: Priority
@@ -291,6 +293,30 @@ final class SBBoard {
         state["cards"] = all
         save(state)
         SessionsDocPanes.shared.pushTools()
+    }
+
+    /// The card's note (the Board's card editor), "" when it has none.
+    func note(of k: String) -> String { cards[k]?["note"] as? String ?? "" }
+
+    /// Set a card's note, as the Board's card editor does (the phone's Note…). A session without
+    /// a card gets one in the first column.
+    func setNote(_ k: String, _ note: String) {
+        var state = json
+        var all = (state["cards"] as? [String: Any]) ?? [:]
+        var c = (all[k] as? [String: Any]) ?? ["col": columns.first?["id"] ?? "", "at": Int(Date().timeIntervalSince1970)]
+        c["note"] = note
+        all[k] = c
+        state["cards"] = all
+        save(state)
+        SessionsDocPanes.shared.pushTools()
+    }
+
+    /// The columns for the phone: id, name, color, and whether it is a priority column.
+    var phoneColumns: [[String: Any]] {
+        rawCols.compactMap { c in
+            guard let id = c["id"] as? String, id != Self.pinned else { return nil }
+            return ["i": id, "n": c["name"] as? String ?? "Column", "c": c["color"] as? String ?? "gray", "prio": c["prio"] as? Bool == true]
+        }
     }
 
     /// The Pinned column is the page's own (it shows the pins); a card cannot go there.

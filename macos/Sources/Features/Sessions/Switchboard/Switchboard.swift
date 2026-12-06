@@ -2549,6 +2549,23 @@ final class Switchboard {
         publish()
     }
 
+    /// One session changes login when its turn is over (the phone's Switch login while it works),
+    /// as Move all to does for each of a login's sessions. `to` its own login: it stays (no wait).
+    func queueLoginMove(_ k: String, to: String) -> (Bool, String) {
+        guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
+        guard e.agent == "claude", e.session_id != nil else { return (false, "Only Claude sessions with a session id can switch login.") }
+        guard SBLogins.dirs.contains(to) else { return (false, "Unknown login \(to).") }
+        defer { publish() }
+        loginMoveFreeSince[k] = nil
+        if SBLogins.norm(e.login_dir) == to {
+            loginMoves[k] = nil
+            return (true, "It stays on \(SBLogins.short(to)).")
+        }
+        loginMoves[k] = to
+        SessionSwitchLog.did("“\(e.name ?? "This session")” moves to \(SBLogins.short(to)) when its turn is over (the phone)")
+        return (true, "It switches to \(SBLogins.short(to)) when this turn ends.")
+    }
+
     /// Stop the waiting moves of a login's sessions.
     func cancelLoginMoves(from d: String) {
         for k in loginMoves.keys where reg.sessions[k].map({ SBLogins.norm($0.login_dir) == d }) ?? true {

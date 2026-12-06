@@ -79,13 +79,26 @@ button{font:inherit;color:inherit;cursor:default}
 #depform .ft .newbtn{padding:5px 12px;font-size:12.5px}
 /* Room on the right for the sidebar button. */
 #newbtns{padding-right:30px;row-gap:6px;gap:8px}
-/* Usage: one button next to Deploy. It shows the highest weekly use of any login or agent, with
-   ⚠ at 90% or more (never color alone); its tooltip names the login. A click opens the cards. */
-.limbtn{flex:none;align-self:stretch;border:0;background:var(--sunk);border-radius:8px;padding:0 9px;display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12px;font-weight:700;color:var(--ink2);font-variant-numeric:tabular-nums}
+/* Usage: one button next to Deploy with a bar per provider, two by two, in a fixed order:
+   CL Claude, CO Codex (top), GR Grok, GE Gemini (bottom). The bar's length is that provider's
+   weekly use (its highest login). At 90% or more the bar gets a tall end cap (a shape, never
+   color alone). A provider with no login: an empty dashed track in its place. Every part has a
+   fixed size, so nothing moves when the numbers change. The letters go in a narrow sidebar
+   (Deploy keeps its words); the order stays. Its tooltip gives each %. A click opens the cards. */
+#newbtns{container-type:inline-size}
+.limbtn{flex:none;align-self:stretch;border:0;background:var(--sunk);border-radius:8px;padding:0 8px;display:inline-grid;grid-template-columns:auto auto;column-gap:7px;row-gap:3px;align-content:center;font:inherit;color:var(--ink2)}
 .limbtn:hover{background:var(--line2)}
-.limbtn.hi{color:var(--needs)}
-.limbtn.hi svg.w{color:var(--alert)}
 .limbtn[aria-expanded=true]{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.limbtn .ub{display:flex;align-items:center;gap:3px;height:10px}
+.limbtn .ul{width:13px;font-size:9px;line-height:10px;font-weight:700;letter-spacing:.02em;color:var(--muted)}
+.limbtn .ut{position:relative;width:22px;height:5px;border-radius:2.5px;background:var(--line2)}
+.limbtn .uf{position:absolute;left:0;top:0;bottom:0;min-width:2px;border-radius:2.5px;background:var(--ink2)}
+.limbtn .ub.hi .uf{background:var(--alert)}
+.limbtn .ub.hi .ut::after{content:"";position:absolute;right:-2px;top:-2.5px;width:2.5px;height:10px;border-radius:1px;background:var(--ink)}
+.limbtn:hover .ut{background:var(--faint)}
+.limbtn .ub.no .ut{background:transparent;box-shadow:none;outline:1px dashed var(--muted2);outline-offset:-1px}
+/* Below this the letters would cut Deploy's words (a 437 px sidebar with "✓ Deployed 1:14 PM"). */
+@container (max-width: 383px){ .limbtn{column-gap:6px} .limbtn .ul{display:none} .limbtn .ut{width:18px} }
 /* The cards: Claude logins on one row, the other agents on the next, at most five to a row.
    It opens under the button, over the list, and may be wider than the sidebar (wideOn). */
 #limpop{position:absolute;left:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
@@ -516,7 +529,6 @@ const ICON = {
   bolt:'<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
   clip:'<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
   board:'<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>',
-  gauge:'<path d="M12 14l4-4"/><path d="M3.3 17a9 9 0 1 1 17.4 0"/>',
   sort:'<path d="M7 4v16"/><polyline points="3 16 7 20 11 16"/><path d="M14 6h7"/><path d="M14 12h5"/><path d="M14 18h3"/>',
   filter:'<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
 };
@@ -1635,25 +1647,40 @@ setInterval(() => document.querySelectorAll('#deprow .tm[data-since]').forEach(e
 document.addEventListener('keydown', e => { if (depOpen && e.key === 'Escape'){ e.preventDefault(); closeDep(); } });
 
 // ---------- usage: one button next to Deploy, and its cards ----------
-// The button shows the highest weekly use of any login or agent you did not hide, with ⚠ at
-// 90% or more; its tooltip names the login. A click opens the cards: the Claude logins on one
+// The button shows a bar per provider (Claude, Codex, Grok, Gemini): the highest weekly use of
+// its logins you did not hide, with an end cap at 90% or more; its tooltip gives each %. A
+// click opens the cards: the Claude logins on one
 // row, the other agents on the next, at most five to a row. A click on a card shows only that
 // login's sessions (and closes the cards); a right-click hides it. Never squeezed into the
 // sidebar's width (wideOn).
 let limOpen = false;
 const rowsOf = (items, max = 5) => { const out = []; for (let i = 0; i < items.length; i += max) out.push(items.slice(i, i + max)); return out; };
-function limTop(){
-  const all = [...shownLogins().map(d => [loginName(d), (((data.use || {})[d] || {}).wk || {}).p]), ...shownAgents().map(a => [a.n || a.pr, (a.wk || {}).p])];
-  const known = all.filter(x => x[1] != null).sort((a, b) => b[1] - a[1]);
-  return {top: known[0] || null, n: all.length};
+// The four providers, in the button's fixed order. Gemini is the Antigravity (agy) login.
+const LIM_PROVIDERS = [['claude', 'CL', 'Claude'], ['codex', 'CO', 'Codex'], ['grok', 'GR', 'Grok'], ['agy', 'GE', 'Gemini']];
+// Each provider's weekly use: the highest of its logins you did not hide (as the one number
+// was before). has: it has a login there; p: null when none of them has a reading yet.
+function limProviders(){
+  const of = ag => ag === 'claude' ? shownLogins().map(d => (((data.use || {})[d] || {}).wk || {}).p)
+    : shownAgents().filter(a => a.ag === ag).map(a => (a.wk || {}).p);
+  return LIM_PROVIDERS.map(([ag, short, name]) => {
+    const ps = of(ag), known = ps.filter(p => p != null);
+    return {short, name, has: ps.length > 0, p: known.length ? Math.max(...known) : null};
+  });
 }
 function limBtnHTML(){
-  const {top, n} = limTop(), hi = !!top && top[1] >= 90;
-  const tip = `Limits: weekly use of every login and agent.${top ? ` Highest: ${top[0]} ${top[1]}%.` : ''} Click to see all ${n}.`;
-  // At 90% or more the ⚠ takes the gauge's place ("⚠ 98%"), so Deploy keeps its words.
-  return `<button class="limbtn${hi ? ' hi' : ''}" data-lim aria-expanded="${limOpen}" aria-haspopup="dialog" title="${esc(tip)}">`
-    + (hi ? `<svg class="w" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-label="90% or more">${ICON.warn}</svg>` : ic('gauge', 13, 2.3))
-    + `${top ? top[1] + '%' : '–'}</button>`;
+  const pv = limProviders(), n = shownLogins().length + shownAgents().length;
+  const line = pv.map(x => `${x.name} ${x.p != null ? x.p + '%' : '—'}`).join(' · ');
+  const hi = pv.filter(x => x.p != null && x.p >= 90).map(x => x.name);
+  const none = pv.filter(x => !x.has).map(x => x.name);
+  const tip = [line, 'Weekly use: the highest login of each.' + (hi.length ? ` ${hi.join(' and ')} at 90% or more.` : ''),
+    ...(none.length ? [`No login: ${none.join(', ')}.`] : []), `Click to see all ${n}.`].join('\n');
+  const bar = x => {
+    const w = x.p == null ? 0 : Math.max(0, Math.min(100, x.p));
+    return `<span class="ub${x.p != null && x.p >= 90 ? ' hi' : ''}${x.has ? '' : ' no'}"><span class="ul">${x.short}</span>`
+      + `<span class="ut">${w ? `<span class="uf" style="width:${w}%"></span>` : ''}</span></span>`;
+  };
+  return `<button class="limbtn" data-lim aria-expanded="${limOpen}" aria-haspopup="dialog" aria-label="${esc('Limits this week: ' + line)}" title="${esc(tip)}">`
+    + pv.map(bar).join('') + `</button>`;
 }
 function limCards(){
   const rows = [...rowsOf(shownLogins().map(subHTML)), ...rowsOf(shownAgents().map(agentSubHTML))];

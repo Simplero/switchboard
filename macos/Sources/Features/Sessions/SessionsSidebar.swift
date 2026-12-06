@@ -693,10 +693,11 @@ struct SessionsSidebarContainer<Content: View>: View {
         HStack(spacing: 0) {
             if visible {
                 ZStack(alignment: .topTrailing) {
-                    // The New session form open: the page is wider than its column, over the
-                    // window (outside its column it is clear, so the window shows through).
+                    // A dropdown open (the New session form, the Deploy question): the page is
+                    // wider than its column, over the window (outside its column it is clear, so
+                    // the window shows through).
                     SessionsWebSidebar()
-                        .frame(width: form.open ? max(CGFloat(width), min(SessionsFormState.width, total - 32)) : CGFloat(width), alignment: .leading)
+                        .frame(width: form.pageWidth(sidebar: CGFloat(width), total: total), alignment: .leading)
                         .frame(width: width, alignment: .leading)
                     Button { visible = false } label: {
                         Image(systemName: "sidebar.left").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -708,7 +709,7 @@ struct SessionsSidebarContainer<Content: View>: View {
                 }
                     .frame(width: width)
                     .background(Color(nsColor: .windowBackgroundColor))
-                    .zIndex(form.open ? 10 : 0)   // over the terminal while the form is open
+                    .zIndex(form.isWide ? 10 : 0)   // over the terminal while a dropdown is open
                 ResizeHandle { dx in
                     if dragStart == nil { dragStart = width }
                     width = min(1000, max(300, (dragStart ?? width) + dx))

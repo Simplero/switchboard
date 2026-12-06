@@ -1659,11 +1659,33 @@ final class SessionsAPI {
                 NSApp.appearance = a == "dark" ? NSAppearance(named: .darkAqua) : a == "light" ? NSAppearance(named: .aqua) : nil
                 front.appearance = NSApp.appearance   // Ghostty gives the window its theme's look
             }
+            // {"hit": [x, y]} (points from the content's top left): the view a click there reaches;
+            // {"click": true} also clicks it there (a real mouse down and up on that view).
+            // In the window that shows the sidebar now (it moves to the tab in front).
+            var hit: String?
+            let sideWindow = SessionsWeb.shared.webView.window ?? front
+            if let xy = req.json["hit"] as? [Double], xy.count == 2, let content = sideWindow.contentView {
+                let p = NSPoint(x: xy[0], y: content.bounds.height - xy[1])
+                let wp = content.convert(p, to: nil)
+                let root = content.superview ?? content
+                let target = root.hitTest(root.convert(wp, from: nil))
+                hit = target.map { String(describing: type(of: $0)) } ?? "nothing"
+                if req.json["click"] as? Bool == true {
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let ev = NSEvent.mouseEvent(with: type, location: wp, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: sideWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+                            sideWindow.sendEvent(ev)
+                        }
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                    }
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+                }
+            }
             func r(_ w: NSWindow) -> [Int] { [Int(w.frame.minX), Int(w.frame.minY), Int(w.frame.width), Int(w.frame.height)] }
             let side = SessionsWeb.shared.webView
             return (200, ["front": r(front), "key": front.isKeyWindow, "active": NSApp.isActive, "tabs": (front.tabGroup?.windows ?? [front]).map(r),
                           "sidebar_web": side.window == nil ? [] : { let f = side.convert(side.bounds, to: nil); return [Int(f.minX), Int(f.minY), Int(f.width), Int(f.height)] }(),
-                          "form_open": SessionsFormState.shared.open,
+                          "form_open": SessionsFormState.shared.open, "page_wide": Double(SessionsFormState.shared.wide), "hit": hit as Any? ?? NSNull(),
                           "spares": SBSpares.shared.spares.values.compactMap { $0.controller.window }.map(r)])
         case ("GET", "/sb/spares"):
             // For checks: the spares (Claude started ahead of time, one per login).

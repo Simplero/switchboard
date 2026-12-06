@@ -332,6 +332,10 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             if let m = SBMachines.named(machine) {
                 Task { @MainActor in _ = await SBMachines.prepare(m, force: true); Switchboard.shared.publish() }
             }
+        case "wide":
+            // A dropdown opened or closed (see SessionsFormState.wide).
+            let w = max(0, CGFloat(body["w"] as? Double ?? 0))
+            if SessionsFormState.shared.wide != w { SessionsFormState.shared.wide = w }
         case "newFolder":
             // The folder new sessions start in: the spares wait there.
             if let cwd = body["cwd"] as? String, !cwd.isEmpty { SBSpares.shared.folder = SBPaths.expand(cwd); SBSpares.shared.tick() }
@@ -904,6 +908,20 @@ final class SessionsFormState: ObservableObject {
     @Published var open = false
     /// The form's width over the window (the page lays the form out at this width, less 26).
     static let width: CGFloat = 720
+    /// A dropdown in the page is open (the Deploy question, the New session form): the page asks
+    /// to be drawn this wide (points from its left edge; 0: only its column), over the window, so a
+    /// dropdown is never squeezed into the sidebar (Calvin, 2026-12-05: "stop restricting width of
+    /// dropdowns to the left sidebar width. For good. No need. It's a damn dropdown!!"). The page
+    /// (`wideOn`) keeps the part outside the sidebar clear; a click there closes the dropdown.
+    @Published var wide: CGFloat = 0
+    /// The page is drawn wider than its column now.
+    var isWide: Bool { open || wide > 0 }
+
+    /// The page's width while wide: what it asked for, inside the window (32 points to spare).
+    func pageWidth(sidebar: CGFloat, total: CGFloat) -> CGFloat {
+        let want = max(open ? Self.width : 0, wide)
+        return want > 0 ? max(sidebar, min(want, total - 32)) : sidebar
+    }
 }
 
 /// The pages' web view. Files dropped on it: the page only learns their names, so their paths

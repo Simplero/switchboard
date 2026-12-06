@@ -103,12 +103,14 @@ button{font:inherit;color:inherit;cursor:default}
 
 /* new-session form: drops down under the + buttons, over the list (nothing below moves) */
 #scrim{position:absolute;left:0;right:0;bottom:0;z-index:20;background:rgba(20,20,26,.08)}
-/* The New session form open: the app draws this page wider than its column, over the window.
-   The sidebar keeps its width; outside it the page is clear (the window shows through); the
-   form takes the room it needs, and a click anywhere outside it still closes it. */
-html.wideform,html.wideform body{background:transparent}
-html.wideform #app{width:var(--sbw,430px);background:var(--bg)}
-html.wideform #scrim{right:auto;width:100vw;background:transparent}
+/* A dropdown open (the Deploy question, the New session form): the app draws this page wider
+   than its column, over the window (wideOn). The sidebar keeps its width; outside it the page is
+   clear (the window shows through); the dropdown takes the room it needs, and a click anywhere
+   outside it still closes it. */
+html.wide,html.wide body{background:transparent}
+html.wide #app{width:var(--sbw,430px);background:var(--bg)}
+html.wide #scrim{right:auto;width:var(--sbw,430px)}
+html.wideform #scrim{width:100vw;background:transparent}
 html.wideform #newform{right:auto;width:min(700px,calc(100vw - 26px))}
 html.wideform #newform textarea{min-height:132px}
 #newform,#depform{position:absolute;left:10px;right:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
@@ -421,6 +423,47 @@ const store = {
   get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
+
+// ---------- dropdowns wider than the sidebar ----------
+// A dropdown (the Deploy question, the New session form) is never squeezed into the sidebar's
+// width (Calvin, 2026-12-05: "stop restricting width of dropdowns to the left sidebar width. For
+// good. No need. It's a damn dropdown!!"). While one is open the app draws this page wider than
+// its column, over the window (it keeps it inside the window): the sidebar keeps its width
+// (#app, --sbw), outside it the page is clear, and a click there closes the dropdown. A new
+// dropdown calls wideOn when it opens and wideOff when it closes; native menus (NSMenu) need none.
+//   wideOn(name, w, ready): w = how wide the page should be, in px from its left edge. ready()
+//   runs once the page is that wide (or as wide as the window lets it be): lay the dropdown out
+//   then, so it never shows squeezed first.
+const wideAsk = new Map();
+let wideSbw = 0, wideEnd = null, wideWait = null;
+function wideSend(){ bridge('wide', {w: wideAsk.size ? Math.max(...wideAsk.values()) : 0}); }
+function wideOn(name, w, ready){
+  const h = document.documentElement;
+  if (wideEnd){ clearTimeout(wideEnd.t); removeEventListener('resize', wideEnd.f); wideEnd = null; }
+  if (!h.classList.contains('wide')){ wideSbw = innerWidth; h.style.setProperty('--sbw', wideSbw + 'px'); h.classList.add('wide'); }
+  const before = innerWidth;
+  wideAsk.set(name, Math.ceil(w));
+  wideSend();
+  if (wideWait){ clearTimeout(wideWait.t); removeEventListener('resize', wideWait.f); wideWait = null; }
+  if (!ready) return;
+  if (innerWidth >= w) return ready();
+  // The app answers with a new width (one resize), or not at all: the window has no more room.
+  const done = () => { if (!wideWait) return; clearTimeout(wideWait.t); removeEventListener('resize', wideWait.f); wideWait = null; ready(); };
+  wideWait = {f: () => { if (innerWidth !== before) done(); }, t: setTimeout(done, 300)};
+  addEventListener('resize', wideWait.f);
+}
+function wideOff(name){
+  if (!wideAsk.delete(name)) return;
+  wideSend();
+  if (wideAsk.size) return;
+  if (wideWait){ clearTimeout(wideWait.t); removeEventListener('resize', wideWait.f); wideWait = null; }
+  // The page stays clear outside the sidebar until the app has drawn it narrow again: the
+  // sidebar never flashes over the window.
+  const h = document.documentElement;
+  const done = () => { if (!wideEnd) return; clearTimeout(wideEnd.t); removeEventListener('resize', wideEnd.f); wideEnd = null; h.classList.remove('wide'); };
+  wideEnd = {f: () => { if (innerWidth <= wideSbw + 1) done(); }, t: setTimeout(done, 300)};
+  addEventListener('resize', wideEnd.f);
+}
 
 const ICON = {
   reset:'<path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 4 3 9 8 9"/>',
@@ -1393,25 +1436,46 @@ function openDep(id){
   $('#dflist').hidden = !c.length;
   $('#dfhint').textContent = b.last && b.last.c !== 'success' ? `The last run ${b.last.c === 'cancelled' ? 'was canceled' : 'failed'}.` : '';
   $('#dfgo').textContent = b.l;
-  // Right under the Deploy button, from its left edge (as a menu opens from its button).
-  const btn = $(`[data-dep="${CSS.escape(id)}"]`) || $('#deprow');
-  const r = btn.getBoundingClientRect();
-  const w = Math.min(520, innerWidth - 20);
-  $('#depform').style.top = (r.bottom + 6) + 'px';
-  $('#depform').style.left = Math.max(10, Math.min(r.left, innerWidth - 10 - w)) + 'px';
-  $('#depform').style.width = w + 'px';
-  $('#depform').style.right = 'auto';
-  $('#scrim').style.top = (r.bottom + 2) + 'px';
-  $('#depform').hidden = false; $('#scrim').hidden = false;
-  $('#depform [data-df=cancel]').focus({preventScroll: true});
-  // Newest first, from the top: set once the list shows (a hidden list keeps no scroll position).
-  $('#dflist').scrollTop = 0;
+  // As wide as its words need (each title on one line where it fits), 520 to 820 px, past the
+  // sidebar over the window: never squeezed into the sidebar. Measured unseen, then the page is
+  // made wide enough, then it shows.
+  const f = $('#depform'), was = !f.hidden && f.style.visibility !== 'hidden';
+  if (!was){ f.style.visibility = 'hidden'; f.hidden = false; }
+  f.style.left = '0px'; f.style.right = 'auto'; f.style.width = 'max-content';
+  depW = Math.min(DEP_MAX, Math.max(DEP_MIN, Math.ceil(f.getBoundingClientRect().width) + 2));
+  const r = depBtn().getBoundingClientRect();
+  if (was) placeDep();
+  wideOn('dep', Math.max(10, r.left) + depW + 10, () => {
+    if (depOpen !== id) return;
+    placeDep();
+    f.style.visibility = '';
+    $('#scrim').hidden = false;
+    $('#depform [data-df=cancel]').focus({preventScroll: true});
+    // Newest first, from the top: set once the list shows (a hidden list keeps no scroll position).
+    $('#dflist').scrollTop = 0;
+  });
 }
+const DEP_MIN = 520, DEP_MAX = 820;
+let depW = DEP_MIN;
+const depBtn = () => (depOpen && $(`[data-dep="${CSS.escape(depOpen)}"]`)) || $('#deprow');
+// Right under the Deploy button, from its left edge (as a menu opens from its button); only the
+// window's edge moves it left or makes it narrower.
+function placeDep(){
+  const f = $('#depform'), r = depBtn().getBoundingClientRect();
+  const w = Math.min(depW, innerWidth - 20);
+  f.style.top = (r.bottom + 6) + 'px';
+  f.style.left = Math.max(10, Math.min(r.left, innerWidth - 10 - w)) + 'px';
+  f.style.width = w + 'px';
+  f.style.right = 'auto';
+  $('#scrim').style.top = (r.bottom + 2) + 'px';
+}
+addEventListener('resize', () => { if (depOpen && !$('#depform').hidden && $('#depform').style.visibility !== 'hidden') placeDep(); });
 function closeDep(){
   if (!depOpen) return;
   depOpen = null;
-  $('#depform').hidden = true;
+  $('#depform').hidden = true; $('#depform').style.visibility = '';
   if (!nf.open) $('#scrim').hidden = true;
+  wideOff('dep');
 }
 setInterval(() => document.querySelectorAll('#deprow .tm[data-since]').forEach(el => { el.textContent = mss(Date.now() / 1000 - +el.dataset.since); }), 1000);
 document.addEventListener('keydown', e => { if (depOpen && e.key === 'Escape'){ e.preventDefault(); closeDep(); } });
@@ -1585,7 +1649,7 @@ function openNew(login){
   // Right under the New session button (the usage cards next to or under it are covered).
   const r = $('#newdep > [data-new]').getBoundingClientRect();
   // The app draws the page wider while the form is open: the sidebar keeps the width it has now.
-  if (!was){ document.documentElement.style.setProperty('--sbw', innerWidth + 'px'); document.documentElement.classList.add('wideform'); }
+  if (!was){ wideOn('new', 720); document.documentElement.classList.add('wideform'); }
   $('#newform').style.top = (r.bottom + 6) + 'px';
   $('#scrim').style.top = (r.bottom + 2) + 'px';
   $('#newform').hidden = false; $('#scrim').hidden = false;
@@ -1598,7 +1662,9 @@ function closeNew(giveBack){
   if (!nf.open) return;
   nf.open = false;
   document.documentElement.classList.remove('wideform');
-  $('#newform').hidden = true; $('#scrim').hidden = true;
+  $('#newform').hidden = true;
+  if (!depOpen) $('#scrim').hidden = true;
+  wideOff('new');
   $('#newform').classList.remove('drop');
   bridge('newWarm', {login: null});
   render();
@@ -1739,7 +1805,8 @@ document.addEventListener('click', e => {
   if (t.closest('#navBack')){ bridge('histBack'); return; }
   if (t.closest('#navFwd')){ bridge('histForward'); return; }
   if (t.closest('#navHist')){ const r = $('#navHist').getBoundingClientRect(); bridge('histMenu', {x: r.left, y: r.bottom + 4}); return; }
-  if (t.closest('#scrim')){ closeDep(); closeNew(); return; }
+  // The scrim, or the clear part of the page over the window (a dropdown is open): it closes.
+  if (t.closest('#scrim') || (document.documentElement.classList.contains('wide') && !t.closest('#app'))){ closeDep(); closeNew(); return; }
   const df = t.closest('[data-df]');
   if (df){ if (df.dataset.df === 'go' && depOpen) op({op: 'deploy', id: depOpen}); closeDep(); return; }
   const pu = t.closest('#depform [data-prurl]'); if (pu){ e.preventDefault(); bridge('openLink', {url: pu.dataset.prurl}); return; }

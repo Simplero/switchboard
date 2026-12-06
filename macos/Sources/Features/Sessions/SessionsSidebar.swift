@@ -186,8 +186,11 @@ final class SessionsStore: ObservableObject {
         // ⌘⇧J with no browser open (with one, it is the browser's note, SessionsDocPanes):
         // nothing. Ghostty's own ⌘⇧J would paste the screen's text as a file into the terminal.
         if mods == [.command, .shift], key == "j" { return {} }
-        // ⌘S: show or hide the sessions sidebar. While a page in the browser has the keyboard, the
-        // page has ⌘S first (a web editor's Save, such as Simplero's inline editor).
+        // ⌘S: show or hide the sessions sidebar. Always Switchboard's, also while a page in the
+        // browser (Chrome or Safari), a Doc, the Board or the conversation has the keyboard: the key
+        // monitor does it before any page sees the key, so a page never gets ⌘S (no web editor's
+        // Save). (Calvin, 2026-12-06: "Make switchboard always take Cmd-S even when browser is in
+        // focus.")
         if mods == .command, key == "s" {
             return once {
                 let d = UserDefaults.standard, k = "sessions.sidebar.visible"
@@ -272,7 +275,8 @@ final class SessionsStore: ObservableObject {
         }
         // Keys, in the order Chrome and Safari use while a page in the browser has the keyboard:
         // 1. the browser's own keys (⌘L ⌘T ⌘W ⌘⇧T ⌘R ⌘B ⌘\ ⌘⇧J ⌘⇧O ⌘⇧M ⌥⌘I, zoom: a page cannot
-        //    take them); 2. the page; 3. a key the page did not take: Switchboard's (appAction).
+        //    take them; and ⌘S, the sidebar: always Switchboard's); 2. the page; 3. a key the page
+        //    did not take: Switchboard's (appAction).
         // Outside the browser's page, Switchboard's keys come first, as before (Calvin, 2026-12-04:
         // "The browser should catch the keyboard command shortcuts, not you. So Control-G inside the
         // browser should work inside the browser, and then if the browser doesn't catch it, then
@@ -285,6 +289,14 @@ final class SessionsStore: ObservableObject {
             if SessionsWebView.newFormOpen, let r = page.window?.firstResponder as? NSView,
                r === page || r.isDescendant(of: page) {
                 return event
+            }
+            // ⌘S (S by the character the layout types: Dvorak): Switchboard's, before the browser
+            // and any page (Calvin, 2026-12-06: "Make switchboard always take Cmd-S even when
+            // browser is in focus."). The page never gets it.
+            if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "s", let act = self.appAction(event) {
+                self.run(act, event)
+                return nil
             }
             // The browser's keys: ⌘L, ⌘\, ⌘⇧J, and ⌘T ⌘W ⌘⇧T while the browser has the keyboard.
             if SessionsDocPanes.shared.handleKey(event) { return nil }

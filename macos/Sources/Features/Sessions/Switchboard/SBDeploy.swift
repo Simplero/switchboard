@@ -7,6 +7,7 @@ import Foundation
 /// {"label", "repo", "workflow", "ref", "inputs", "tag", "to", "running", "done", "failed"}.
 /// A second button (Deploy Staging, Metrics) is one more entry there, no code change. When the
 /// file is missing, Switchboard writes the one default entry: Deploy (Simplero/Simplero, deploy.yml).
+/// A test copy writes none and never starts a workflow (`deployBlocked`).
 ///
 /// "36 new" counts the commits between the `tag` and the `ref` (GitHub's compare API, no local
 /// checkout). The button cannot start a run while any run of that workflow is queued or in
@@ -28,6 +29,23 @@ final class SBDeploy {
             return FileManager.default.isExecutableFile(atPath: p) ? p : nil
         }
         return SBPRs.gh
+    }()
+
+    /// The installed Switchboard's own bundle id (install-sessions-app.sh). Any other id is a copy:
+    /// a QA copy (com.simplero.ghostty-sessions.qa, GSQA, GSQI, GSQM…) or a build run from build/.
+    nonisolated static let realBundleID = "com.simplero.ghostty-sessions"
+
+    /// Why this app may not start a GitHub workflow, or nil when it may. Only the real Switchboard
+    /// (its own bundle id, the default data folder) deploys. A copy deploys only with
+    /// SWITCHBOARD_QA_ALLOW_DEPLOY=1, for checks with a stand-in gh (SWITCHBOARD_GH): a QA copy's
+    /// phone check once pressed the default button and deployed Simplero to production.
+    nonisolated static let deployBlocked: String? = {
+        let env = ProcessInfo.processInfo.environment
+        if env["SWITCHBOARD_QA_ALLOW_DEPLOY"] == "1" { return nil }
+        let id = Bundle.main.bundleIdentifier ?? ""
+        guard id != realBundleID || SBPaths.overridden else { return nil }
+        return "This is a test copy of Switchboard (\(id.isEmpty ? "no bundle id" : id)\(SBPaths.overridden ? ", its own data folder" : "")): "
+            + "it never starts a GitHub workflow. Deploy from the real Switchboard, or set SWITCHBOARD_QA_ALLOW_DEPLOY=1 with a stand-in gh."
     }()
 
     nonisolated static let idleEvery: Double = Double(ProcessInfo.processInfo.environment["SWITCHBOARD_DEPLOY_EVERY"] ?? "") ?? 60
@@ -303,6 +321,7 @@ final class SBDeploy {
     /// The sidebar's Deploy (after its question): start the workflow, unless a run is queued or in
     /// progress (looked at again first).
     func deploy(_ id: String) async -> (Bool, String) {
+        if let why = Self.deployBlocked { return (false, why) }
         guard let gh = Self.gh else { return (false, "Switchboard cannot find gh (GitHub's command-line tool). Install it with: brew install gh") }
         guard let b = buttons.first(where: { $0.id == id }) ?? (id.isEmpty ? buttons.first : nil) else { return (false, "There is no button “\(id)” in \(Self.path).") }
         var s = state[b.id] ?? State()
@@ -319,6 +338,8 @@ final class SBDeploy {
                 let who = r.by.isEmpty ? "" : " (started by \(r.by))"
                 return (false, "A run of \(b.workflow) is already \(r.status == "in_progress" ? "in progress" : "queued")\(who). Switchboard did not start another one. The button follows that run.")
             }
+            // Checked again right before the one call that starts a run.
+            if let why = Self.deployBlocked { return (false, why) }
             var args = ["workflow", "run", b.workflow, "-R", b.repo, "--ref", b.ref]
             for (k, v) in b.inputs { args += ["-f", "\(k)=\(v)"] }
             guard let r = Self.run(gh, args, timeout: 30) else { return (false, "gh did not answer in 30 s. Look on GitHub whether the run started.") }
@@ -343,7 +364,8 @@ final class SBDeploy {
 
     nonisolated static func loadButtons() -> [Button] {
         var list = SBFiles.readJSON(path) as? [[String: Any]]
-        if list == nil, !FileManager.default.fileExists(atPath: path) {
+        // A test copy gets no default button: it would deploy Simplero to production.
+        if list == nil, !FileManager.default.fileExists(atPath: path), deployBlocked == nil {
             list = defaultButtons
             if let d = try? JSONSerialization.data(withJSONObject: defaultButtons, options: [.prettyPrinted, .sortedKeys]) {
                 _ = SBFiles.writeAtomic(d, path)

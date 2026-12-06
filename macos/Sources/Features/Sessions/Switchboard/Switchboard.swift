@@ -304,11 +304,60 @@ final class Switchboard {
         // Antigravity's names were not read before: the first one seen does not undo a name
         // you gave here. Only a /rename after that renames it.
         if e.agent == "agy", e.rename_seen == nil, e.custom_name == true { e.rename_seen = t; return }
+        // Claude's own name for a copy of the conversation ("… (Branch)", after a login switch)
+        // is not a /rename: the session keeps its name.
+        if e.agent == "claude", SBBackground.isAutoBranchTitle(t), !(e.name ?? "").isEmpty { e.rename_seen = t; return }
         if e.custom_name == true, e.name != t {
             SessionSwitchLog.did("“\(e.name ?? "")” is now “\(t)”: it was renamed in \(e.agent == "agy" ? "Antigravity" : "Claude")")
             e.name = t
         }
         e.rename_seen = t
+    }
+
+    /// Claude's copies of conversations that get the session's name in Claude (/rename), once
+    /// they are free: key → since when.
+    private var copyRenames: [String: Double] = [:]
+    private var copyRenameFreeSince: [String: Double] = [:]
+
+    /// A session whose Claude went on in a copy of its conversation (a new id, named
+    /// "<first message> (Branch)" by Claude Code, which does so when a conversation resumes under
+    /// another login): it keeps the name it had. When its old conversation had a /rename name,
+    /// Claude's copy gets the session's name too, with /rename once it is free.
+    private func keepNameOfCopy(_ e: inout SBEntry, oldKey: String, oldSid: String?, copyTitle: String?) {
+        guard let name = e.name, !name.isEmpty else { return }
+        e.custom_name = true
+        if let t = copyTitle { e.rename_seen = t }
+        SessionSwitchLog.did("“\(name)” keeps its name: Claude went on in a copy of its conversation (\(String(e.session_id?.suffix(4) ?? "")))")
+        // (A copy of a copy that still waited for its name: it waits on.)
+        let waited = copyRenames.removeValue(forKey: oldKey) != nil
+        copyRenameFreeSince[oldKey] = nil
+        let had = oldSid.flatMap { SBBackground.transcript($0).title }
+        if waited || (had.map { !$0.isEmpty && !SBBackground.isAutoBranchTitle($0) } ?? false), copyTitle != Self.sessionLabel(name) {
+            copyRenames[e.key] = now
+        }
+    }
+
+    /// Each scan: a copy that waits for its name in Claude gets `/rename <name>` once its prompt
+    /// is empty and nothing runs (on two looks 3 s apart, 15 s for the one in front). Not when the
+    /// copy has a name of its own by then (a /rename you typed); it gives up after 30 minutes.
+    private func renameCopiesWhenFree() {
+        for (k, since0) in copyRenames {
+            let title = reg.sessions[k].flatMap { agentTitle($0) }
+            guard let e = reg.sessions[k], e.agent == "claude", e.isOpen, let sf = e.surface_id,
+                  let name = Self.sessionLabel(e.name), now - since0 < 1800,
+                  title == nil || SBBackground.isAutoBranchTitle(title) else {
+                copyRenames[k] = nil; copyRenameFreeSince[k] = nil; continue
+            }
+            if switching.contains(k) { continue }
+            guard moveBlocker(k, asked: true) == nil else { copyRenameFreeSince[k] = nil; continue }
+            let front = sf == SessionsStore.shared.focusedSurfaceID
+            guard let since = copyRenameFreeSince[k] else { copyRenameFreeSince[k] = now; continue }
+            guard now - since >= (front ? 15 : 3) else { continue }
+            copyRenames[k] = nil; copyRenameFreeSince[k] = nil
+            if SessionsAPI.sendInput(sf, text: "/rename " + name, enter: true) {
+                SessionSwitchLog.did("“\(name)”: /rename in Claude, so its copy of the conversation has the name too")
+            }
+        }
     }
 
     /// The agent's own name for the conversation now (Claude's or Antigravity's /rename).
@@ -323,8 +372,10 @@ final class Switchboard {
     }
 
     /// Like Claude Code: the name you gave it (/rename), else Claude's own terminal
-    /// title, else the summary's title, else the folder name.
+    /// title, else the summary's title, else the folder name. Claude's name for a copy of
+    /// the conversation ("… (Branch)") does not replace the name the session has.
     private func sessionName(_ e: SBEntry, transcriptTitle: String?, terminalTitle: String) -> String {
+        if e.agent == "claude", SBBackground.isAutoBranchTitle(transcriptTitle), let n = e.name, !n.isEmpty { return n }
         if e.agent == "claude" || e.agent == "agy", let t = transcriptTitle, !t.isEmpty { return t }
         if let t = SBScreen.cleanTerminalTitle(terminalTitle) { return t }
         if let t = e.summary?.title.map(SBScreen.strip), !t.isEmpty { return t }
@@ -358,6 +409,7 @@ final class Switchboard {
         moveWhenFree()
         switchOffFullLogins()
         moveLoginsWhenFree()
+        renameCopiesWhenFree()
         if t0 - remoteAt >= 30, !remoteLooking, !SBMachines.all.isEmpty { remoteAt = t0; lookAtMachines() }
         if t0 - worktreeAt >= 10, !worktreeLooking { worktreeAt = t0; lookAtWorktrees() }
         if let outside { mergeElsewhere(outside) }
@@ -805,10 +857,17 @@ final class Switchboard {
             if reg.sessions[key] == nil,
                let old = reg.sessions.first(where: { $0.value.surface_id == sf && $0.value.isOpen && $0.key != key })?.key,
                var moved = reg.sessions.removeValue(forKey: old) {
+                let oldSid = moved.session_id, oldAgent = moved.agent
                 moved.key = key
                 moved.session_id = a.sid
                 moved.agent = a.kind
                 moved.was = old
+                if a.kind == "claude", oldAgent == "claude", let sid = a.sid, !(moved.name ?? "").isEmpty,
+                   SBBackground.isAutoBranchTitle(a.transcriptTitle) || (oldSid != nil && SBBackground.forkedFrom(sid) == oldSid) {
+                    // Claude Code went on in a copy of the same conversation (it does so when it resumes
+                    // under another login): the session keeps its name, and Claude gets it back too.
+                    keepNameOfCopy(&moved, oldKey: old, oldSid: oldSid, copyTitle: a.transcriptTitle)
+                }
                 reg.sessions[key] = moved
                 SBBoard.shared.follow(old, to: key)
             } else if reg.sessions[key] != nil, !key.hasPrefix("surface:"),

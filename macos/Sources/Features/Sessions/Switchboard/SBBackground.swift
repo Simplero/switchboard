@@ -424,6 +424,28 @@ enum SBBackground {
         return (try? JSONSerialization.jsonObject(with: Data(raw.utf8), options: .fragmentsAllowed)) as? String
     }
 
+    /// Claude's own name for a copy it makes of a conversation: "<its first message> (Branch)",
+    /// "Branched session (Branch 2)". Claude Code copies a conversation to a new id when it
+    /// resumes under another account (a login switch), and on /branch without a name. That
+    /// name is not the one the conversation had: it never replaces the name of a session.
+    static func isAutoBranchTitle(_ t: String?) -> Bool {
+        guard let t else { return false }
+        return t.range(of: #"^.+ \(Branch(?: \d+)?\)$"#, options: .regularExpression) != nil
+    }
+
+    private static let forkedFromRE = try! NSRegularExpression(pattern: #""forkedFrom":\{"sessionId":"([0-9a-f-]{36})""#)
+
+    /// The conversation a Claude conversation is a copy of ("forkedFrom" on its first messages),
+    /// read from the start of its transcript.
+    static func forkedFrom(_ sid: String) -> String? {
+        guard let f = transcriptPath(sid), let fh = FileHandle(forReadingAtPath: f) else { return nil }
+        defer { try? fh.close() }
+        let head = String(decoding: fh.readData(ofLength: 2_000_000), as: UTF8.self)
+        guard let m = forkedFromRE.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)),
+              let r = Range(m.range(at: 1), in: head) else { return nil }
+        return String(head[r])
+    }
+
     /// Find a Claude conversation on this Mac by its id: its folder, title, first ask
     /// and the account it last ran with.
     typealias Conversation = (cwd: String?, title: String?, firstAsk: String?, account: String?)

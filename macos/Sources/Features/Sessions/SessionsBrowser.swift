@@ -53,12 +53,19 @@ final class SessionBrowser: ObservableObject {
     /// modes and places stay; ⌘B, ⌘L or a new link shows it again.
     @Published private(set) var hidden = false { didSet { if hidden != oldValue { SessionsDocPanes.shared.layoutChanged(); changed() } } }
 
-    /// Hide the browser or show it again (⌘B, the toolbar's Hide button, the panel's Browser button).
+    /// The browser was in Bigger when it was hidden: it shows in Bigger again. Its widths (normal
+    /// and Bigger) are the window's, and hiding does not change them (Calvin, 2026-12-05: "Remember
+    /// browser width when I hit cmd-B. If it was expanded, re-open exapnded.").
+    private(set) var bigWhenShown = false
+
+    /// Hide the browser or show it again (⌘B, the toolbar's Hide button, the panel's Browser
+    /// button, a new link). It shows again as it was: in Bigger if it was in Bigger.
     func setHidden(_ on: Bool) {
         guard on != hidden else { return }
         if on {
             let had = hasKeyboardInSession || popWindow?.isKeyWindow == true
             if popped { popIn() }
+            bigWhenShown = big
             big = false
             hidden = true
             // The note goes with the browser (it comes back with it, at its place). It stayed in
@@ -66,7 +73,10 @@ final class SessionBrowser: ObservableObject {
             noteView.removeFromSuperview()
             if had { focusTerminal() }
         } else {
+            let wasBig = bigWhenShown
+            bigWhenShown = false
             hidden = false
+            if wasBig { setBig(true) }   // Bigger takes the keyboard, as ⌘\ does
         }
     }
 
@@ -160,7 +170,7 @@ final class SessionBrowser: ObservableObject {
     /// Open a link as a tab. A tab that shows the same page already comes to the front and loads
     /// it again (the session opens it again after a change).
     func open(_ url: URL, show: Bool = true) {
-        if show { hidden = false }   // a new link shows the browser again
+        if show { setHidden(false) }   // a new link shows the browser again (in Bigger if it was)
         if let same = tab(for: url) {
             if show { front = same }
             same.openedURL = url
@@ -308,6 +318,7 @@ final class SessionBrowser: ObservableObject {
     private func lastTabClosed() {
         noteView.removeFromSuperview()
         big = false
+        bigWhenShown = false
         if popped { popIn() }
         focusTerminal()
     }
@@ -615,6 +626,7 @@ final class SessionBrowser: ObservableObject {
             "note": ["fold": noteFolded] as [String: Any],
             "hidden": hidden,
         ]
+        if hidden && bigWhenShown { d["hb"] = true }   // hidden from Bigger: it shows in Bigger again
         if let p = notePos, var n = d["note"] as? [String: Any] { n["nx"] = Double(p.x); n["ny"] = Double(p.y); d["note"] = n }
         if let f = front, let i = kept.firstIndex(where: { $0 === f }) { d["f"] = i }
         return d
@@ -648,6 +660,7 @@ final class SessionBrowser: ObservableObject {
         let order = shownTabs
         if !order.isEmpty { front = order[min(max(0, st["f"] as? Int ?? 0), order.count - 1)] }
         hidden = st["hidden"] as? Bool ?? false
+        bigWhenShown = hidden && st["hb"] as? Bool == true
         front?.loadIfPending()
         if let n = st["note"] as? [String: Any] {
             noteFolded = n["fold"] as? Bool ?? false
@@ -1005,7 +1018,7 @@ extension SessionsAPI {
         let web = b.front?.currentView
         let keyWindow = b.popWindow?.isKeyWindow == true ? b.popWindow : window
         return [
-            "open": b.isOpen, "key": b.key, "tabs": tabs, "tool": SessionsDocPanes.shared.tool ?? "", "big": b.big, "popped": b.popped, "hidden": b.hidden,
+            "open": b.isOpen, "key": b.key, "tabs": tabs, "tool": SessionsDocPanes.shared.tool ?? "", "big": b.big, "popped": b.popped, "hidden": b.hidden, "big_when_shown": b.bigWhenShown,
             "pop_frame": b.popWindow.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [],
             "page_window": web?.window === b.popWindow && b.popped ? "popout" : web?.window === window ? "session" : web?.window == nil ? "none" : "other",
             "page_frame": web.map { w in let f = w.convert(w.bounds, to: nil); return [f.minX, f.minY, f.width, f.height] } ?? [],

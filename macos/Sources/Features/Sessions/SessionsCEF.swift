@@ -140,7 +140,7 @@ enum SessionsCEF {
             MainActor.assumeIsolated { trackingMenu = note.object as? NSMenu }
         }
         callbacks = Callbacks(event: onEvent, decide: onDecide, ask: onAsk, popup: onPopup)
-        // A key the page did not take goes to Switchboard's own keys (⌃G, ⌘J…) before the
+        // A key the page did not take goes to Switchboard's own keys (⌘J, ⌘O…) before the
         // app's menu: the page has every key first, as in Chrome (SessionsStore.appAction).
         sym("sbcef_set_key_fn", SetKeyFn.self)?(onKey)
         let t0 = Date()

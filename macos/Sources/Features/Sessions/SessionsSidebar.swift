@@ -158,13 +158,8 @@ final class SessionsStore: ObservableObject {
                 if !page.findText.isEmpty { return { page.find(backwards: mods.contains(.shift)) } }
             }
         }
-        // ⌃G: search, the same as ⌘O and ⌘P (Simplero's search key).
-        if mods == .control, key == "g" {
-            return {
-                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
-                SessionsWeb.shared.focusSearch()
-            }
-        }
+        // ⌃G is not Switchboard's: it stays the page's and the terminal's. (Calvin, 2026-12-06:
+        // "Undo the Ctrl-G. I need that in the browser. Cmd-O works.")
         // ⌃1…⌃9: the pins. The same key again goes back to the session you were in.
         if mods == .control, !event.isARepeat, let c = key, c.count == 1, let n = Int(c), (1...9).contains(n), n <= pins.count {
             return { [weak self] in self?.openPin(n) }

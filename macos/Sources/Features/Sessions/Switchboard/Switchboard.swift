@@ -97,6 +97,9 @@ final class Switchboard {
     /// Since when each open session has had a new answer for you (by key): its turn ended in Done
     /// or Answered. The sidebar puts it in Needs you until you look at it.
     private var answeredAt: [String: Double] = [:]
+    /// Sessions on this Mac whose agent's turn is over but whose background shells, monitors or
+    /// agents still run (the last scan). With the working ones they keep the Mac awake (SBKeepAwake).
+    private var backgroundBusy = Set<String>()
     static let answeredStates: Set<String> = ["done", "info"]
 
     static let scanEvery = 1.5
@@ -273,6 +276,14 @@ final class Switchboard {
 
     // MARK: Scan
 
+    /// How many open sessions on this Mac work now: their agent's turn runs, or background
+    /// shells, monitors or agents of theirs still run. Sessions on other machines do not count.
+    func workingHere() -> Int {
+        reg.sessions.values.filter { e in
+            e.isOpen && e.machine == nil && e.agent != "shell" && (e.screen == "working" || backgroundBusy.contains(e.key))
+        }.count
+    }
+
     func stateOf(_ e: SBEntry) -> String {
         if !e.isOpen { return e.parked == true ? "parked" : e.archived == true ? "archived" : "closed" }
         if e.agent == "shell" { return "shell" }
@@ -416,6 +427,7 @@ final class Switchboard {
         if let app { mergeClaudeApp(app) }
         SBSpares.shared.tick()
         publish()
+        SBKeepAwake.shared.update(working: workingHere())
         SBAlerts.shared.tick()
         if t0 - linksAt >= Self.linksEvery { linksAt = t0; refreshLinks() }
     }
@@ -836,6 +848,8 @@ final class Switchboard {
         let byTTY = Dictionary(terms.map { ($0.tty, $0) }, uniquingKeysWith: { a, _ in a })
         var seen = Set<String>()
         var perTab: [String: Int] = [:]
+        var busyNow = Set<String>()
+        defer { backgroundBusy = busyNow }
         let found = agents.compactMap { a in byTTY[a.tty].map { (a, $0) } }
         for (_, t) in found { perTab["g:" + t.tab, default: 0] += 1 }
 
@@ -941,6 +955,7 @@ final class Switchboard {
             if a.kind == "claude", a.machine == nil { noteLoginError(key, e, screen, new: !shownBefore) }
             let st = SBScreen.state(screen)
             e.screen = st
+            if a.machine == nil, st != "working", SBScreen.backgroundBusy(screen) { busyNow.insert(key) }
             e.working_line = st == "working" ? SBScreen.workingLine(screen) : ""
             e.tail = SBScreen.cleanTail(screen)
             e.last_message = nil

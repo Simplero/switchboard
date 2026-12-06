@@ -23,7 +23,7 @@
     --c-blue:#7FA2FF; --c-yellow:#E5B85C; --c-violet:#B39BFF; --c-pink:#F28CB8; --c-aqua:#6FCFDC; --c-lime:#A9D267; --c-gray:#8A8A92;
   }
   #scrim{background:rgba(0,0,0,.35)}
-  #newform,#depform{box-shadow:0 14px 36px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
+  #newform,#depform,#limpop{box-shadow:0 14px 36px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -33,7 +33,7 @@ button{font:inherit;color:inherit;cursor:default}
 .mono{font-family:"SF Mono",ui-monospace,Menlo,monospace}
 
 /* top */
-#top{padding:10px 12px 8px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
+#top{padding:10px 12px 7px;display:flex;flex-direction:column;gap:7px;border-bottom:1px solid var(--line)}
 .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .cap{font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .newbtn{border:0;background:var(--sunk);border-radius:7px;padding:4px 8px;font-weight:600;font-size:12px;display:inline-flex;gap:4px;align-items:center}
@@ -77,27 +77,37 @@ button{font:inherit;color:inherit;cursor:default}
 #depform .dflist .pr.mine .t{font-weight:700}
 #depform .dflist .more{flex:none;padding:6px 8px;color:var(--muted2);font-size:12px;border-top:1px solid var(--line)}
 #depform .ft .newbtn{padding:5px 12px;font-size:12.5px}
-/* Your Claude subscriptions, next to New session: how much of the week is left, and how the
-   week has gone. A click shows only that login's sessions. Room on the right for the sidebar button. */
+/* Room on the right for the sidebar button. */
 #newbtns{padding-right:30px;row-gap:6px;gap:8px}
-#subs{display:flex;gap:6px;flex:1 1 280px;min-width:0;justify-content:flex-end}
-/* More than three logins: the cards get a row of their own under New session, so each name fits. */
-#subs.many{flex-basis:100%;justify-content:stretch}
-#subs.many .subbtn{flex:1 1 0}
-/* Codex, Grok and agy accounts: the same cards, in a row of their own under the Claude logins.
-   A narrow sidebar: two to a line, so the graph and the reset time still fit. */
-#asubs{display:flex;flex-wrap:wrap;gap:6px;flex-basis:100%;min-width:0}
-#asubs .subbtn{flex:1 1 0;min-width:90px;overflow:hidden}
-#asubs .nt{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.subbtn{flex:0 1 auto;min-width:0;border:0;background:var(--sunk);border-radius:8px;padding:4px 8px;display:flex;flex-direction:column;gap:2px;text-align:left}
+/* Usage: one button next to Deploy. It shows the highest weekly use of any login or agent, with
+   ⚠ at 90% or more (never color alone); its tooltip names the login. A click opens the cards. */
+.limbtn{flex:none;align-self:stretch;border:0;background:var(--sunk);border-radius:8px;padding:0 9px;display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12px;font-weight:700;color:var(--ink2);font-variant-numeric:tabular-nums}
+.limbtn:hover{background:var(--line2)}
+.limbtn.hi{color:var(--needs)}
+.limbtn.hi svg.w{color:var(--alert)}
+.limbtn[aria-expanded=true]{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--ink2)}
+/* The cards: Claude logins on one row, the other agents on the next, at most five to a row.
+   It opens under the button, over the list, and may be wider than the sidebar (wideOn). */
+#limpop{position:absolute;left:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
+  box-shadow:0 12px 32px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.08);padding:10px 8px;display:flex;flex-direction:column;gap:8px}
+#limpop .hd{font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+#limpop .ft{font-size:11px;color:var(--muted2)}
+.cgrid{display:flex;flex-direction:column;gap:6px}
+.crowc{display:flex;gap:6px}
+.crowc .subbtn{flex:1 1 0}
+/* Measured with room for each name; a window with less room makes the cards narrower. */
+#limpop.measure .crowc .subbtn{flex:none;min-width:92px}
+.subbtn{min-width:0;border:0;background:var(--sunk);border-radius:8px;padding:4px 7px;display:flex;flex-direction:column;gap:1px;text-align:left}
 .subbtn:hover{background:var(--line2)}
 .subbtn[aria-pressed=true]{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
-.subbtn .ln{display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}
+.subbtn .ln{display:flex;align-items:center;gap:4px;min-width:0;white-space:nowrap}
+.subbtn .ln .sp{flex:1}
 .subbtn .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:3px;font-size:10.5px;font-weight:600;color:var(--muted)}
+.subbtn .nt{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .subbtn[aria-pressed=true] .nm{color:var(--ink)}
 .subbtn .rs{display:inline-flex;align-items:center;gap:2px;font-size:10px;color:var(--muted2);font-variant-numeric:tabular-nums}
-.subbtn svg.wk{flex:1 1 34px;min-width:0;height:15px;color:var(--accent)}
-.subbtn .pct{flex:none;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+.subbtn svg.wk{flex:1 1 0;width:0;min-width:0;height:12px;color:var(--accent)}
+.subbtn .pct{flex:none;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums}
 .subbtn.hi svg.wk,.subbtn.hi .pct{color:var(--needs)}
 .subbtn .rs.gr{color:var(--done);font-weight:600}
 
@@ -151,12 +161,6 @@ html.wideform #newform textarea{min-height:132px}
 .dirbtn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);background:transparent;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:600;color:var(--ink2);max-width:240px}
 .dirbtn span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dirbtn:hover{border-color:var(--accent)}
-/* A column's folder filter: "All folders", or the one folder it shows (then it stands out). */
-.colfolder{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line2);background:transparent;border-radius:6px;padding:1px 7px;font-size:10.5px;font-weight:500;color:var(--muted2);max-width:100%;min-width:0}
-.colfolder span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.colfolder:hover{color:var(--ink);border-color:var(--accent)}
-.colfolder.on{color:var(--ink);font-weight:650;border-color:var(--ink)}
-.colfolder .x{margin-left:2px;font-weight:600}
 .idhit{margin:6px 10px 10px;border:1px solid var(--line2);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
 .idhit .t{font-weight:700;font-size:13.5px}
 .idhit .m{font-size:12px;color:var(--muted)}
@@ -199,37 +203,47 @@ html.wideform #newform textarea{min-height:132px}
 .item.approve .ico{color:var(--alert)!important}
 .item.approve .word{color:var(--alert)!important;font-weight:800}
 .item.approve.sel .word,.item.approve.sel .ico{color:inherit!important}
-.pin.approve:not(.sel){border:2px solid var(--alert);background:var(--alert-soft)}
-.pin.approve:not(.sel) .w,.pin.approve:not(.sel) .pi{color:var(--alert)!important}
 /* Pinned: sessions that stay (Chief of staff, lazygit). Not in the lists below. ⌃1…⌃9 open them. */
 .newq{display:flex;align-items:center;gap:8px;width:calc(100% - 12px);margin:8px 6px;padding:9px 12px;border:1.5px dashed var(--line2);border-radius:9px;background:none;color:var(--ink2);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .newq:hover{border-color:var(--accent);color:var(--ink)}
 .newq .plus{font-weight:800;color:var(--accent)}
 .newq b{font-weight:650;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.pins{display:flex;flex-direction:column;gap:6px}
-.pinrow{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
-.pin{display:flex;align-items:center;gap:8px;border:1px solid var(--line2);background:var(--surface);border-radius:9px;padding:6px 8px;min-width:0;text-align:left;color:var(--ink);font:inherit}
-.pin:hover{border-color:var(--muted2)}
-.pin .pi{display:inline-flex;flex:none}
-.pin .pt{display:flex;flex-direction:column;min-width:0;line-height:1.3}
-.pin b{font-size:12.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pin small{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pin small .w{font-weight:650}
-.pin kbd{margin-left:auto;flex:none;font:600 10.5px ui-monospace,SFMono-Regular,monospace;color:var(--muted2);border:1px solid var(--line2);border-radius:4px;padding:1px 4px}
-.pin.off b{color:var(--muted)}
-.pin.sel{background:var(--sel);border-color:var(--sel);color:var(--sel-ink)}
-.pin.sel small,.pin.sel kbd{color:#E3E8FF}
-.pin.sel kbd{border-color:rgba(255,255,255,.45)}
-.pin.dragging{position:relative;z-index:2;box-shadow:0 8px 22px rgba(0,0,0,.22)}
+/* Pinned. Folded: one strip that scrolls sideways; the right edge fades while more pins are
+   there. Open (the chevron, "Show all pins"): every pin, one line each, as many across as fit.
+   Remembered (pinsOpen). Drag a pin to move it: a bar shows where it goes. */
+.pins{display:flex;align-items:flex-start;gap:4px;min-width:0}
+.pstrip{flex:1;min-width:0;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+.pstrip::-webkit-scrollbar{display:none}
+.pstrip.more{-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent);mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.pstrip .pin1{flex:none;max-width:170px}
+.pgrid{flex:1;min-width:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:4px}
+.pmore{flex:none;border:0;background:transparent;color:var(--muted);width:24px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center}
+.pmore:hover{background:var(--sunk);color:var(--ink)}
+.pmore[aria-expanded=true] svg{transform:rotate(180deg)}
+/* A pin on one line: state icon, name, key. The icon's shape says the state; the words are in its tooltip. */
+.pin1{display:flex;align-items:center;gap:6px;border:1px solid var(--line2);background:var(--surface);border-radius:7px;padding:4px 7px;min-width:0;text-align:left;color:var(--ink);font:inherit;height:28px}
+.pin1:hover{border-color:var(--muted2)}
+.pin1 .pi{display:inline-flex;flex:none}
+.pin1 b{flex:1;min-width:0;font-size:12px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pin1 .key{flex:none;font:600 10px ui-monospace,SFMono-Regular,monospace;color:var(--muted2)}
+.pin1.off b{color:var(--muted)}
+.pin1.sel{background:var(--sel);border-color:var(--sel);color:var(--sel-ink)}
+.pin1.sel .key{color:#E3E8FF}
+.pin1.need{border-color:var(--needs);border-width:1.5px}
+.pin1.sel.need{border-color:var(--sel)}
+.pin1.approve:not(.sel){border:2px solid var(--alert);background:var(--alert-soft)}
+.pin1.approve:not(.sel) .pi{color:var(--alert)!important}
+/* Dragging a pin: it stays in its place, faded and dashed; a copy follows the pointer; a bar
+   (with a dot at each end: a shape, not color alone) shows where it goes. */
+.pin1.dragsrc{opacity:.45;border-style:dashed}
+.pinghost{position:fixed;z-index:40;pointer-events:none;box-shadow:0 8px 22px rgba(0,0,0,.25)}
+#pindrop{position:absolute;z-index:41;width:3px;border-radius:2px;background:var(--accent);pointer-events:none}
+#pindrop::before,#pindrop::after{content:"";position:absolute;left:-3px;width:9px;height:9px;border-radius:5px;background:var(--accent)}
+#pindrop::before{top:-5px}
+#pindrop::after{bottom:-5px}
 body.dragging-pins,body.dragging-pins *{cursor:grabbing!important}
 #search input{flex:1;border:0;outline:0;background:transparent;color:var(--ink);font:inherit;font-size:13px;user-select:text;-webkit-user-select:text}
 #search .key{font-size:10.5px;color:var(--faint);border:1px solid var(--line2);border-radius:4px;padding:0 4px}
-.seg{display:inline-flex;gap:1px}
-.seg button{border:0;background:transparent;border-radius:5px;padding:2px 4px;font-size:10.5px;color:var(--muted2);white-space:nowrap}
-.ctrl .row{flex-wrap:nowrap}
-.ctrl .seg{flex-wrap:wrap}
-.seg button[aria-pressed=true]{background:var(--sunk);color:var(--ink);font-weight:600}
-.seg button:hover{color:var(--ink)}
 
 /* now card */
 #now{margin:10px 12px 0;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:12px 14px;display:none;flex-direction:column;gap:8px}
@@ -261,16 +275,21 @@ body.dragging-pins,body.dragging-pins *{cursor:grabbing!important}
 #cols{flex:1;min-height:0;display:flex;gap:0}
 .col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;min-height:0}
 .col + .col{border-left:1px solid var(--line)}
-.ctrl{padding:8px 12px 6px;display:flex;flex-direction:column;gap:4px}
-.chips{display:flex;gap:4px;flex-wrap:wrap}
-.fchip{border:0;border-radius:6px;padding:3px 8px;font-size:11.5px;background:var(--sunk);color:var(--muted)}
-.fchip[aria-pressed=true]{background:var(--sel);color:var(--sel-ink);font-weight:600}
-[data-w].fchip{background:transparent;border:1px solid var(--line2)}
-[data-w].fchip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-/* Priority and Uncommitted: on/off filters that go with the others. */
-.tchip{border:1px dashed var(--line2);border-radius:6px;padding:2px 8px;font-size:11.5px;background:transparent;color:var(--muted);display:inline-flex;align-items:center;gap:4px}
-.tchip[aria-pressed=true]{border-style:solid;border-color:var(--ink);color:var(--ink);font-weight:650}
-.tchip[aria-pressed=true]::before{content:"✓"}
+/* A column's toolbar over its list: one menu for each kind of choice (where it runs, the
+   agent's state, sort and group, the other filters), all in one look: a gray track. A menu in use
+   is raised, bold and outlined (not color alone). Columns 1 | 2 at the right. The menus are native. */
+.tbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:6px 12px;border-bottom:1px solid var(--line);min-width:0}
+.tbar .sp{flex:1}
+.tbar > .sg{flex:0 1 auto}
+.tbar > .sg.cols{flex:none}
+.sg{display:inline-flex;gap:1px;padding:2px;border-radius:7px;background:var(--sunk);max-width:100%;min-width:0;vertical-align:middle}
+.sg button{border:0;background:transparent;border-radius:5px;padding:2px 7px;font-size:11.5px;line-height:1.45;color:var(--muted);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;min-width:0}
+.sg button:hover{color:var(--ink)}
+.sg button[aria-pressed=true]{background:var(--surface);color:var(--ink);font-weight:700;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.sg .n{font-weight:500;color:var(--muted2);font-variant-numeric:tabular-nums}
+.sg button[aria-pressed=true] .n{color:var(--ink2);font-weight:600}
+.sg .tx{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sg button > svg{flex:none}
 /* Uncommitted work: on the meta line (open rows) or before the time (closed rows), never next to the name. */
 .ucm{flex:none;color:var(--needs);font-weight:650}
 .item.sel .ucm{color:inherit}
@@ -390,7 +409,6 @@ svg{flex-shrink:0}
     <div id="signin" class="oklist" hidden></div>
     <div id="approve" class="oklist" hidden></div>
     <div id="pins" class="pins" hidden></div>
-    <div class="row" title="One column (⌘1) or two (⌘2)"><span class="cap">Columns</span><span class="seg" id="colseg"></span></div>
   </div>
   <div id="cols"></div>
   <div id="scrim" hidden></div>
@@ -408,6 +426,8 @@ svg{flex-shrink:0}
     <div class="ft"><span class="hint"><kbd>↩</kbd> start · <kbd>⇧↩</kbd> new line · drop or paste files</span><button class="go" data-nf="go">Start</button></div>
     <div class="dropnote">Drop to attach</div>
   </div>
+  <div id="limpop" hidden role="dialog" aria-label="Limits this week"></div>
+  <div id="pindrop" hidden></div>
   <div id="depform" hidden role="dialog" aria-labelledby="dfhead">
     <div class="hd"><span id="dfhead"></span></div>
     <div class="dflist" id="dflist"></div>
@@ -496,6 +516,9 @@ const ICON = {
   bolt:'<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
   clip:'<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
   board:'<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>',
+  gauge:'<path d="M12 14l4-4"/><path d="M3.3 17a9 9 0 1 1 17.4 0"/>',
+  sort:'<path d="M7 4v16"/><polyline points="3 16 7 20 11 16"/><path d="M14 6h7"/><path d="M14 12h5"/><path d="M14 18h3"/>',
+  filter:'<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
 };
 const ic = (n, s=14, w=2.1, cls='') => `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -639,11 +662,9 @@ window.Sessions = {
     // ⌘↑ ⌘↓ (or any other switch) can select a row that is scrolled out of view: bring it in.
     if (moved) document.querySelectorAll('#cols .item.sel, #cols .item.sel-ring').forEach(reveal);
   },
+  // A pick in a native menu the page asked for (pageMenu): its menu's id and the item's value.
+  menuPick(id, v){ const f = menuPicks.get(id); menuPicks.clear(); if (f) f(v); },
   // The folder menu (native) picked a folder for new sessions.
-  // A column's folder filter, from its menu ("" = all folders).
-  setColFolder(ci, p){ const c = colState[ci]; if (!c) return; if (p) c.dir = p; else delete c.dir; store.set('col' + ci, c); render(); },
-  // A column's Board column filter, from its menu ("" = any column, "-" = not on the Board).
-  setColBoard(ci, id){ const c = colState[ci]; if (!c) return; if (id) c.bcol = id; else delete c.bcol; store.set('col' + ci, c); render(); },
   setFolder(p){ if (p){ newCwd = p; if (!nfMachine()) bridge('newFolder', {cwd: p}); render(); if (nf.open) nfStatus(); } },
   // Files dropped on the page (the app knows their paths; the page only their names).
   droppedFiles(paths){ $('#newform').classList.remove('drop'); if (nf.open) addFiles(paths); },
@@ -1064,11 +1085,6 @@ function deepHTML(){
 
 // One column or two (the 1 | 2 switch, or ⌘1 ⌘2): 2 → 1 halves the sidebar, 1 → 2 doubles it.
 function setCols(v){ if (v !== cols) bridge('colsWidth', {factor: v / cols}); cols = v; store.set('cols', v); render(); }
-function seg(id, options, value, onPick){
-  const el = $(id);
-  el.innerHTML = options.map(([v, label]) => `<button aria-pressed="${v===value}" data-v="${v}">${label}</button>`).join('');
-  el.onclick = e => { const b = e.target.closest('button'); if (b) onPick(isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v); };
-}
 
 // A column can show the sessions of one folder (and its subfolders): c.dir, "~/Brain".
 const inDir = (c, s) => !c.dir || s.cwd === c.dir || (s.cwd || '').startsWith(c.dir + '/');
@@ -1088,29 +1104,89 @@ function colMachines(){
   for (const s of (data && data.s) || []) if (s.m && !n.includes(s.m)) n.push(s.m);
   return n;
 }
-function colControls(ci){
-  const c = colState[ci], count = f => data.s.filter(s => s.o && !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s) && f(s)).length;
-  // Counts for Priority and Uncommitted: the sessions of the list you look at, without that filter.
+// ---------- a column's toolbar: one native menu for each kind of choice ----------
+const WHERE = {here: 'Running', off: 'Not running', archive: 'Archive', any: 'Anywhere'};
+const STATE = {needs: 'Needs you', working: 'Busy', done: 'Finished', all: 'All'};
+const GROUPS = {none: 'None', class: 'Class', login: 'Login', folder: 'Folder', machine: 'Machine'};
+const SORTS = {needs: 'Needs', visited: 'Visited', active: 'Active', manual: 'Manual', name: 'A–Z'};
+// The numbers each choice shows.
+function colFacts(ci){
+  const c = colState[ci];
+  const count = f => data.s.filter(s => s.o && !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s) && f(s)).length;
+  // Counts for Priority, Uncommitted and Machine: the sessions of the list you look at, without that filter.
   const inWhere = s => c.where === 'any' ? true : c.where === 'here' ? ((s.o && s.be === 'ghostty') || s.el) : c.where === 'off' ? (!s.o && !s.el && !s.ar) : (!s.o && !s.el && s.ar);
   const tcount = (key, f) => data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s) && inWhere(s) && extraOk({...c, [key]: false}, s) && f(s)).length;
-  const bcols = (data.boardCols || []), machs = colMachines();
-  const bcolName = c.bcol === '-' ? 'Not on the Board' : (bcols.find(x => x.i === c.bcol) || {}).n || (c.bcol ? 'Board column' : 'Any Board column');
-  const fchip = (v, label, n, tip) => `<button class="fchip" data-f="${v}" aria-pressed="${c.filter===v}"${tip ? ` title="${tip}"` : ''}>${label} ${n}</button>`;
-  const pills = (key, opts) => `<span class="seg">${opts.map(([v,l]) => `<button data-${key}="${v}" aria-pressed="${c[key]===v}">${l}</button>`).join('')}</span>`;
-  const wcount = w => data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s)).filter(s => w === 'here' ? ((s.o && s.be === 'ghostty') || s.el) : w === 'cmux' ? (s.o && s.be !== 'ghostty') : w === 'off' ? (!s.o && !s.el && !s.ar) : w === 'archive' ? (!s.o && !s.el && s.ar) : true).length;
-  const wchip = (v, label) => `<button class="fchip" data-w="${v}" aria-pressed="${c.where===v}">${label} ${v === 'any' ? '' : wcount(v)}</button>`;
+  const wcount = w => data.s.filter(s => !isPin(s) && inDir(c, s) && loginOk(s) && extraOk(c, s)).filter(s => w === 'here' ? ((s.o && s.be === 'ghostty') || s.el) : w === 'off' ? (!s.o && !s.el && !s.ar) : w === 'archive' ? (!s.o && !s.el && s.ar) : true).length;
+  const states = {needs: count(wantsYou), working: count(s => stateOf(s) === 'working'), done: count(isFinished), all: count(() => true)};
+  const bcols = data.boardCols || [];
+  const bcol = c.bcol === '-' ? 'Not on the Board' : (bcols.find(x => x.i === c.bcol) || {}).n || (c.bcol ? 'Board column' : 'Any');
+  const lf = loginFilter ? cardName(loginFilter) : 'All';
   // Not running and Archive list closed sessions, newest first: the state, group and sort
-  // controls are for running sessions, so they are not shown there.
+  // choices are for running sessions, so they are not shown there.
   const stopped = c.where === 'off' || c.where === 'archive';
-  return `<div class="ctrl">
-    <div class="chips" title="Where it runs">${wchip('here','Running')}${wchip('off','Not running')}${wchip('archive','Archive')}${wchip('any','Anywhere')}</div>
-    ${stopped ? '' : `<div class="chips">${fchip('needs','Needs you',count(wantsYou),'The agent asks you something, or has a new answer you have not looked at yet')}${fchip('working','Busy',count(s=>stateOf(s)==='working'))}${fchip('done','Finished',count(isFinished),'The agent finished what you asked: Done, Answered, or marked as handled')}${fchip('all','All',count(()=>true))}</div>
-    <div class="row" title="Group">${pills('group',[['none','Flat'],['class','Class'],['login','Login'],['folder','Dir'],['machine','Machine']])}</div>`}
-    <div class="chips"><button class="tchip" data-tf="pri" aria-pressed="${!!c.pri}" title="Only priority sessions: marked as priority, or in a priority column of the Board">★ Priority ${tcount('pri', s => s.pri)}</button><button class="tchip" data-tf="unc" aria-pressed="${!!c.unc}" title="Only sessions that left changes that are not committed in their work tree (in the shared checkout: files they changed themselves)">⚠ Uncommitted ${tcount('unc', s => s.uc > 0)}</button><button class="colfolder${c.bcol ? ' on' : ''}" data-colboard="${ci}" title="${c.bcol ? 'Only sessions in ' + esc(bcolName) + '. Click to pick another Board column or all of them.' : 'Only sessions in one column of the Board (⌘⇧B): click to pick it.'}">${ic('board',10,2.2)}<span>${esc(bcolName)}</span>${ic('chev',8,2.6)}</button></div>
-    <div class="row"><button class="colfolder${c.dir ? ' on' : ''}" data-colfolder="${ci}" title="${c.dir ? 'Only sessions in ' + esc(c.dir) + '. Click to pick another folder or all of them.' : 'Only sessions in one folder: click to pick it.'}">${ic('folder',10,2.2)}<span>${esc(c.dir || 'All folders')}</span>${ic('chev',8,2.6)}</button></div>
-    ${machs.length > 1 ? `<div class="chips" title="Where the session runs">${machs.map(v => `<button class="fchip" data-mach="${esc(v)}" aria-pressed="${c.mach===v}" title="Only sessions that run on ${esc(machName(v))}">${v === '-' ? '' : ic('server',10,2.2) + ' '}${esc(machName(v))} ${tcount('mach', s => (s.m || '-') === v)}</button>`).join('')}<button class="fchip" data-mach="" aria-pressed="${!c.mach}">All machines</button></div>` : ''}
-    ${stopped ? '' : `<div class="row" title="Sort. Manual: drag rows to put them in your order.">${pills('sort',[['needs','Needs'],['visited','Visited'],['active','Active'],['manual','Manual'],['name','A–Z']])}</div>`}
+  const filters = [c.pri, c.unc, c.bcol, c.dir, c.mach, loginFilter].filter(Boolean).length;
+  return {c, count, tcount, wcount, states, bcol, lf, stopped, filters, machs: colMachines()};
+}
+// A menu button of the toolbar: its value, a count, ▾. In use: the outline.
+const menuBtn = (kind, ci, icon, value, n, used, tip) => `<span class="sg"><button data-cmenu="${kind}" data-ci="${ci}" aria-pressed="${used}" aria-haspopup="menu" title="${esc(tip)}">${icon ? ic(icon, 11, 2.2) : ''}<span class="tx">${esc(value)}</span>${n != null ? `<span class="n">${n}</span>` : ''}${ic('chev', 8, 2.6)}</button></span>`;
+function colToolbar(ci){
+  const F = colFacts(ci), c = F.c;
+  return `<div class="tbar">
+    ${menuBtn('where', ci, '', WHERE[c.where], c.where === 'any' ? null : F.wcount(c.where), c.where !== 'any', 'Where it runs: Running, Not running, Archive or Anywhere')}
+    ${F.stopped ? '' : menuBtn('state', ci, '', STATE[c.filter] || 'All', F.states[c.filter], c.filter !== 'all', 'The agent’s state: Needs you, Busy, Finished or All')}
+    ${F.stopped ? '' : menuBtn('sort', ci, 'sort', SORTS[c.sort] + (c.group !== 'none' ? ' · ' + GROUPS[c.group] : ''), null, false, 'Sort and group. Manual: drag rows to put them in your order.')}
+    ${menuBtn('filter', ci, 'filter', F.filters ? 'Filters' : 'Filter', F.filters || null, !!F.filters, 'Show only: Priority, Uncommitted, a Board column, a folder, a machine or a login')}
+    <span class="sp"></span>
+    ${ci === cols - 1 ? `<span class="sg cols" title="One column (⌘1) or two (⌘2)"><button data-cols="1" aria-pressed="${cols === 1}">1</button><button data-cols="2" aria-pressed="${cols === 2}">2</button></span>` : ''}
   </div>`;
+}
+// The items of a toolbar menu. An item: {t: title, v: value it gives back, on: checked, tip},
+// {head: title}, {sep: true}, or {t, on, sub: [items]}.
+function colMenuItems(kind, ci){
+  const F = colFacts(ci), c = F.c, n = x => x != null ? `  (${x})` : '';
+  if (kind === 'where') return [{head: 'Where it runs:'},
+    ...['here', 'off', 'archive', 'any'].map(w => ({t: WHERE[w] + (w === 'any' ? '' : n(F.wcount(w))), v: 'w:' + w, on: c.where === w}))];
+  if (kind === 'state') return [{head: 'The agent’s state:'},
+    {t: 'Needs you' + n(F.states.needs), v: 'f:needs', on: c.filter === 'needs', tip: 'The agent asks you something, or has a new answer you have not looked at yet'},
+    {t: 'Busy' + n(F.states.working), v: 'f:working', on: c.filter === 'working'},
+    {t: 'Finished' + n(F.states.done), v: 'f:done', on: c.filter === 'done', tip: 'The agent finished what you asked: Done, Answered, or marked as handled'},
+    {t: 'All' + n(F.states.all), v: 'f:all', on: c.filter === 'all'}];
+  if (kind === 'sort') return [{head: 'Sort:'},
+    ...Object.entries(SORTS).map(([v, t]) => ({t, v: 'sort:' + v, on: c.sort === v, tip: v === 'manual' ? 'Drag rows to put them in your order' : ''})),
+    {sep: true}, {head: 'Group:'},
+    ...Object.entries(GROUPS).map(([v, t]) => ({t, v: 'group:' + v, on: c.group === v}))];
+  const bcols = data.boardCols || [], logins = [...LOGINS.map(d => [d, loginName(d)]), ...(data.ause || []).map(a => ['agent:' + a.id, a.n || a.pr])];
+  return [{head: 'Show only:'},
+    {t: 'Priority' + n(F.tcount('pri', s => s.pri)), v: 'tf:pri', on: !!c.pri, tip: 'Only priority sessions: marked as priority, or in a priority column of the Board'},
+    {t: 'Uncommitted' + n(F.tcount('unc', s => s.uc > 0)), v: 'tf:unc', on: !!c.unc, tip: 'Only sessions that left changes that are not committed in their work tree (in the shared checkout: files they changed themselves)'},
+    {sep: true},
+    {t: 'Board column: ' + F.bcol, on: !!c.bcol, sub: [{t: 'Any Board column', v: 'bcol:', on: !c.bcol}, {sep: true},
+      ...bcols.map(b => ({t: b.n, v: 'bcol:' + b.i, on: c.bcol === b.i})), {sep: true}, {t: 'Not on the Board', v: 'bcol:-', on: c.bcol === '-'}]},
+    {t: 'Folder: ' + (c.dir || 'All'), on: !!c.dir, sub: [{t: 'All folders', v: 'dir:', on: !c.dir}, {sep: true},
+      ...(c.dir && !colFolders().some(f => f[0] === c.dir) ? [{t: c.dir + '  (0)', v: 'dir:' + c.dir, on: true}] : []),
+      ...colFolders().map(([f, k]) => ({t: f + n(k), v: 'dir:' + f, on: c.dir === f}))]},
+    ...(F.machs.length > 1 ? [{t: 'Machine: ' + (c.mach ? machName(c.mach) : 'All'), on: !!c.mach, sub: [{t: 'All machines', v: 'mach:', on: !c.mach}, {sep: true},
+      ...F.machs.map(m => ({t: machName(m) + n(F.tcount('mach', s => (s.m || '-') === m)), v: 'mach:' + m, on: c.mach === m}))]}] : []),
+    {t: 'Login: ' + F.lf, on: !!loginFilter, tip: 'The same login in both columns', sub: [{t: 'All logins', v: 'login:', on: !loginFilter}, {sep: true},
+      ...logins.map(([id, t]) => ({t, v: 'login:' + id, on: loginFilter === id}))]}];
+}
+// A pick in a toolbar menu: "key:value".
+function colMenuPick(ci, v){
+  const c = colState[ci], i = v.indexOf(':'), k = v.slice(0, i), x = v.slice(i + 1);
+  if (k === 'login'){ loginFilter = x || null; store.set('loginFilter', loginFilter); render(); return; }
+  if (k === 'w') c.where = x; else if (k === 'f') c.filter = x; else if (k === 'sort') c.sort = x; else if (k === 'group') c.group = x;
+  else if (k === 'tf'){ c[x] = !c[x]; if (!c[x]) delete c[x]; }
+  else if (['bcol', 'dir', 'mach'].includes(k)){ if (x) c[k] = x; else delete c[k]; }
+  store.set('col' + ci, c); render();
+}
+// A native menu (NSMenu) under a button of the page: the page says what is in it, and a pick
+// comes back (Sessions.menuPick). It is never squeezed into the sidebar's width.
+const menuPicks = new Map();
+let menuSeq = 0;
+function pageMenu(btn, items, onPick){
+  const id = 'm' + (++menuSeq), r = btn.getBoundingClientRect();
+  menuPicks.clear(); menuPicks.set(id, onPick);
+  bridge('pageMenu', {id, items, x: r.left, y: r.bottom + 4});
 }
 
 function nowCard(){
@@ -1169,7 +1245,9 @@ function folderChoices(machine){
 }
 
 // ---------- Pinned ----------
-function pinTile(s, i){
+// A pin on one line: state icon, name, ⌃N. The state is the icon's shape (and its color); the
+// words are in its tooltip. A pin that needs you gets a thicker orange border.
+function pinLine(s, i){
   const st = stateOf(s), L = LOOK[st] || LOOK.info;
   const front = s.o && s.sf && s.sf === focusSf;
   let icon = L[0], color = L[3], word = L[1], rest = s.ns || s.t || '', tip = TIP[st] || '';
@@ -1179,12 +1257,11 @@ function pinTile(s, i){
   else if (!s.o){ icon = 'moon'; color = '--faint'; word = 'Not running'; rest = s.a === 'shell' ? s.cwd : ''; tip = 'Not running. Click to start it.'; }
   else if (s.a === 'shell'){ word = ''; rest = s.cwd; }
   else if (st === 'working'){ rest = s.wl || s.ns || ''; }
+  const need = s.o && !s.el && (st === 'urgent' || NEEDS.has(st));
   const key = i < 9 ? `⌃${i + 1}` : '';
-  const title = `${s.n}${tip ? ' · ' + tip : ''}${s.o && s.ns && s.a !== 'shell' ? '\n' + s.ns : ''}${key ? `\n${key} opens it. ${key} again takes you back.` : ''}\nDrag to change the order. Right-click to unpin or turn it off.`;
-  const small = (word ? `<span class="w" style="color:${front ? 'inherit' : `var(${color === '--faint' ? '--muted' : color})`}">${word}</span>` : '') + (word && rest ? ' · ' : '') + esc(rest);
-  return `<button class="pin${front ? ' sel' : ''}${s.o ? '' : ' off'}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}" title="${esc(title)}">
-    <span class="pi" style="color:${front ? 'inherit' : `var(${color})`}">${ic(icon, 14, 2.2, st === 'working' && s.o ? 'spin' : '')}</span>
-    <span class="pt"><b>${esc(s.n)}</b><small>${small || '&nbsp;'}</small></span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
+  const title = `${s.n}${word ? ' · ' + word : ''}${rest ? ' · ' + rest : ''}${tip ? '\n' + tip : ''}${key ? `\n${key} opens it. ${key} again takes you back.` : ''}\nDrag to change the order (or right-click › Move left, Move right). Right-click to unpin or turn it off.`;
+  return `<button class="pin1${front ? ' sel' : ''}${s.o ? '' : ' off'}${need ? ' need' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}" title="${esc(title)}">
+    <span class="pi" style="color:${front ? 'inherit' : `var(${color})`}">${ic(icon, 13, 2.3, st === 'working' && s.o ? 'spin' : '')}</span><b>${esc(s.n)}</b>${key ? `<span class="key">${key}</span>` : ''}</button>`;
 }
 // Sessions that wait for your OK to run something (the agent's permission dialog).
 const asksOK = s => s.o && !s.el && s.st === 'permission';
@@ -1229,55 +1306,131 @@ function renderSignIns(){
     return `<button class="sibtn${x.out ? '' : ' soon'}" data-signin="${d}" title="${esc(tip)}">${ic(x.out ? 'warn' : 'clock', 18, 2.4)}<span class="pt"><b>${esc(head)}</b><small>${esc(sub)}</small></span><span class="go">Sign in again</span></button>`;
   }).join('');
 }
+// Folded: one strip (pinsOpen false). Open: every pin. Remembered across restarts.
+let pinsOpen = store.get('pinsOpen', false);
+// The order you just dragged to, until the app sends it back (a moment), so the pins do not jump back.
+let pinLocal = null;
+function pinList(){
+  const pins = data.s.filter(isPin).sort((a, b) => a.pn - b.pn);
+  if (pinLocal && Date.now() < pinLocal.until && pinLocal.keys.length === pins.length && pins.every(s => pinLocal.keys.includes(s.k))){
+    if (pins.map(s => s.k).join(',') === pinLocal.keys.join(',')) pinLocal = null;
+    else return pinLocal.keys.map(k => pins.find(s => s.k === k));
+  }
+  return pins;
+}
 function renderPins(){
   renderSignIns();
   renderApprove();
   const el = $('#pins');
-  const pins = data.s.filter(isPin).sort((a, b) => a.pn - b.pn);
+  const pins = pinList();
   el.hidden = !pins.length;
-  el.innerHTML = pins.length ? `<span class="cap">Pinned</span><div class="pinrow">${pins.map(pinTile).join('')}</div>` : '';
+  // The strip keeps where you scrolled it to.
+  const was = $('#pins .pstrip')?.scrollLeft || 0;
+  el.innerHTML = pins.length ? `<div class="${pinsOpen ? 'pgrid' : 'pstrip'}">${pins.map(pinLine).join('')}</div>`
+    + `<button class="pmore" data-pinmore aria-expanded="${pinsOpen}" title="${pinsOpen ? 'Show the pins on one line' : 'Show all pins'}" aria-label="${pinsOpen ? 'Show the pins on one line' : 'Show all pins'}">${ic('chev', 12, 2.6)}</button>` : '';
+  const strip = $('#pins .pstrip');
+  if (strip){ strip.scrollLeft = was; pinFade(); }
 }
+// The right edge of the strip fades while more pins are there.
+function pinFade(){
+  const st = $('#pins .pstrip');
+  if (st) st.classList.toggle('more', st.scrollLeft + st.clientWidth < st.scrollWidth - 1);
+}
+document.addEventListener('scroll', e => { if (e.target.classList?.contains('pstrip')) pinFade(); }, true);
+addEventListener('resize', () => pinFade());
 
-// Drag a pin to change the order (left and right, and across lines).
+// Drag a pin to change the order, in the strip and in the grid: it stays in its place (faded),
+// a copy follows the pointer, and a bar shows where it goes. The strip scrolls at its edges.
+// ⌃1…⌃9 follow the new order.
 let pinDrag = null;
-function endPinDrag(){
+const pinEls = () => [...document.querySelectorAll('#pins .pin1[data-k]')];
+// Where the pin would go: the slot (0 … n) nearest the pointer, and where its bar is.
+function pinSlot(x, y){
+  const els = pinEls(), gap = 4;
+  let best = null;
+  els.forEach((el, i) => {
+    const b = el.getBoundingClientRect();
+    const next = els[i + 1] && els[i + 1].getBoundingClientRect();
+    const cands = [[i, b.left - gap / 2]];
+    // The last pin of a line (or of all): a slot after it, too.
+    if (!next || next.top > b.top + 2) cands.push([i + 1, b.right + gap / 2]);
+    for (const [slot, bx] of cands){
+      const dy = y < b.top ? b.top - y : y > b.bottom ? y - b.bottom : 0;
+      const d = Math.abs(x - bx) + dy * 4;
+      if (!best || d < best.d) best = {d, slot, x: bx, top: b.top, h: b.height};
+    }
+  });
+  return best;
+}
+function pinDragMove(x, y){
+  const d = pinDrag;
+  d.x = x; d.y = y;
+  d.ghost.style.left = (x - d.dx) + 'px';
+  d.ghost.style.top = (y - d.dy) + 'px';
+  const at = pinSlot(x, y), mark = $('#pindrop');
+  // Its own place (before or after itself) moves nothing: no bar.
+  if (!at || at.slot === d.i || at.slot === d.i + 1){ d.slot = null; mark.hidden = true; return; }
+  const strip = $('#pins .pstrip'), sr = strip && strip.getBoundingClientRect();
+  if (sr && (at.x < sr.left - 1 || at.x > sr.right + 1)){ d.slot = null; mark.hidden = true; return; }
+  d.slot = at.slot;
+  mark.hidden = false;
+  mark.style.left = (at.x - 1.5) + 'px';
+  mark.style.top = (at.top - 2) + 'px';
+  mark.style.height = (at.h + 4) + 'px';
+}
+function endPinDrag(drop){
   const d = pinDrag;
   pinDrag = null;
   if (!d || !d.on) return;
-  d.el.classList.remove('dragging');
+  clearInterval(d.timer);
+  d.ghost.remove();
+  d.el.classList.remove('dragsrc');
+  $('#pindrop').hidden = true;
   document.body.classList.remove('dragging-pins');
-  const order = [...document.querySelectorAll('#pins .pin[data-k]')].map(t => t.dataset.k);
-  if (order.join(',') !== d.before){
-    justDragged = true;
-    setTimeout(() => { justDragged = false; }, 0);
-    op({op: 'pin_order', keys: order});
-  }
+  // A drag swallows its click, whether it moved the pin or not.
+  justDragged = true;
+  setTimeout(() => { justDragged = false; }, 0);
+  if (!drop || d.slot == null) return;
+  const keys = pinEls().map(t => t.dataset.k), k = keys[d.i];
+  keys.splice(d.slot, 0, k);
+  keys.splice(d.slot < d.i ? d.i + 1 : d.i, 1);
+  pinLocal = {keys, until: Date.now() + 3000};
+  op({op: 'pin_order', keys});
+  renderPins();
 }
 document.addEventListener('mousedown', e => {
-  const t = e.button === 0 && e.target.closest('#pins .pin[data-k]');
+  const t = e.button === 0 && e.target.closest('#pins .pin1[data-k]');
   if (!t) return;
-  pinDrag = {el: t, x0: e.clientX, y0: e.clientY, on: false, before: [...document.querySelectorAll('#pins .pin[data-k]')].map(x => x.dataset.k).join(',')};
+  pinDrag = {el: t, i: pinEls().indexOf(t), x0: e.clientX, y0: e.clientY, on: false, slot: null};
 });
 document.addEventListener('mousemove', e => {
   const d = pinDrag;
   if (!d) return;
-  if (!e.buttons){ endPinDrag(); return; }
+  if (!e.buttons){ endPinDrag(false); return; }
   if (!d.on){
     if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 6) return;
     d.on = true;
-    d.el.classList.add('dragging');
+    const b = d.el.getBoundingClientRect();
+    d.dx = d.x0 - b.left; d.dy = d.y0 - b.top;
+    d.ghost = d.el.cloneNode(true);
+    d.ghost.classList.add('pinghost');
+    d.ghost.removeAttribute('title');
+    d.ghost.style.width = b.width + 'px';
+    document.body.appendChild(d.ghost);
+    d.el.classList.add('dragsrc');
     document.body.classList.add('dragging-pins');
+    // Near an edge of the strip: it scrolls.
+    d.timer = setInterval(() => {
+      const st = pinDrag && $('#pins .pstrip');
+      if (!st) return;
+      const r = st.getBoundingClientRect(), v = pinDrag.x < r.left + 28 ? -1 : pinDrag.x > r.right - 28 ? 1 : 0;
+      if (v){ st.scrollLeft += v * 8; pinDragMove(pinDrag.x, pinDrag.y); }
+    }, 16);
   }
   e.preventDefault();
-  for (const t of document.querySelectorAll('#pins .pin[data-k]')){
-    if (t === d.el) continue;
-    const b = t.getBoundingClientRect();
-    if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) continue;
-    if (e.clientX < b.left + b.width / 2){ if (t.previousElementSibling !== d.el) t.before(d.el); }
-    else if (t.nextElementSibling !== d.el) t.after(d.el);
-    break;
-  }
+  pinDragMove(e.clientX, e.clientY);
 });
+document.addEventListener('keydown', e => { if (pinDrag && pinDrag.on && e.key === 'Escape'){ e.preventDefault(); endPinDrag(false); } });
 
 // While you are in another app: did the rows move? (The app then lets a click that brings
 // Switchboard back only bring it back, not open the row now under the pointer.)
@@ -1313,9 +1466,9 @@ function weekGraph(hist, used){
   return graph + '</svg>';
 }
 
-// One subscription, as the panel above a session shows it: how much of this week is used,
-// a graph of the weekly use over the last 7 days, when the week resets, and the full week
-// resets the account has left (↻ 1: one).
+// One subscription, as the panel above a session shows it: its name, how much of this week is
+// used and when the week resets, then a graph of the weekly use over the last 7 days, and the
+// full week resets the account has left (↻ 1: one).
 function subHTML(d){
   const name = loginName(d), u = (data.use || {})[d] || {}, wk = u.wk, on = loginFilter === d;
   const used = wk && wk.p != null ? wk.p : null;
@@ -1342,12 +1495,12 @@ function subHTML(d){
     + `<span class="ln"><span class="nm">${on ? ic('check', 9, 3) : ''}${esc(name)}</span>`
     + (si ? `<span class="rs so${si.out ? '' : ' soon'}" aria-label="${si.out ? 'signed out' : 'sign-in can end ' + endWords(si.left)}">${ic('warn', 10, 2.6)}</span>` : '')
     + (full ? `<span class="rs gr" aria-label="${full} full week ${full === 1 ? 'reset' : 'resets'} left">${ic('reset', 9, 2.4)}${full}</span>` : '')
-    + `</span><span class="ln">${graph}<span class="pct">${used == null ? '–' : used + '%'}</span>`
-    + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inT(reset)}</span>` : '') + `</span></button>`;
+    + `</span><span class="ln"><span class="pct">${used == null ? '–' : used + '%'}</span><span class="sp"></span>`
+    + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inT(reset)}</span>` : '') + `</span><span class="ln">${graph}</span></button>`;
 }
 
-// A Codex, Grok or agy account (data.ause), the same card: its name, the week's graph, the %
-// of the week used and the time to the reset. A click shows only the sessions of that agent.
+// A Codex, Grok or agy account (data.ause), the same card: its name, the % of the week used,
+// the time to the reset and the week's graph. A click shows only the sessions of that agent.
 function agentSubHTML(a){
   const f = 'agent:' + a.id, on = loginFilter === f, now = Date.now() / 1000;
   const used = a.wk && a.wk.p != null ? a.wk.p : null, per = a.wl || 'week';
@@ -1368,8 +1521,8 @@ function agentSubHTML(a){
   return `<button class="subbtn${used != null && used >= 90 ? ' hi' : ''}" data-asub="${esc(f)}" aria-pressed="${on}" title="${esc(tip)}">`
     + `<span class="ln"><span class="nm">${on ? ic('check', 9, 3) : ''}<span class="nt">${esc(a.n || a.pr)}</span></span>`
     + (end ? `<span class="rs so" aria-label="${end.why === 'expired' ? 'sign-in token ran out' : 'signed out'}">${ic('warn', 10, 2.6)}</span>` : '')
-    + `</span><span class="ln">${weekGraph(a.hist, used)}<span class="pct">${used == null ? '–' : used + '%'}</span>`
-    + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inShort(reset)}</span>` : '') + `</span></button>`;
+    + `</span><span class="ln"><span class="pct">${used == null ? '–' : used + '%'}</span><span class="sp"></span>`
+    + (reset ? `<span class="rs">${ic('clock', 9, 2.4)}${inShort(reset)}</span>` : '') + `</span><span class="ln">${weekGraph(a.hist, used)}</span></button>`;
 }
 
 // ---------- the Deploy button (SBDeploy) ----------
@@ -1417,6 +1570,7 @@ function depHTML(b){
 function openDep(id){
   const b = (data && data.dep || []).find(x => x.id === id);
   if (!b) return;
+  closeLim();
   depOpen = id;
   const to = b.to ? ' to ' + b.to : '';
   $('#dfhead').textContent = b.n != null ? `${b.l} ${plural(b.n, 'commit')}${to}?` : b.to ? `${b.l}${to}?` : `Run “${b.l}”?`;
@@ -1480,6 +1634,68 @@ function closeDep(){
 setInterval(() => document.querySelectorAll('#deprow .tm[data-since]').forEach(el => { el.textContent = mss(Date.now() / 1000 - +el.dataset.since); }), 1000);
 document.addEventListener('keydown', e => { if (depOpen && e.key === 'Escape'){ e.preventDefault(); closeDep(); } });
 
+// ---------- usage: one button next to Deploy, and its cards ----------
+// The button shows the highest weekly use of any login or agent you did not hide, with ⚠ at
+// 90% or more; its tooltip names the login. A click opens the cards: the Claude logins on one
+// row, the other agents on the next, at most five to a row. A click on a card shows only that
+// login's sessions (and closes the cards); a right-click hides it. Never squeezed into the
+// sidebar's width (wideOn).
+let limOpen = false;
+const rowsOf = (items, max = 5) => { const out = []; for (let i = 0; i < items.length; i += max) out.push(items.slice(i, i + max)); return out; };
+function limTop(){
+  const all = [...shownLogins().map(d => [loginName(d), (((data.use || {})[d] || {}).wk || {}).p]), ...shownAgents().map(a => [a.n || a.pr, (a.wk || {}).p])];
+  const known = all.filter(x => x[1] != null).sort((a, b) => b[1] - a[1]);
+  return {top: known[0] || null, n: all.length};
+}
+function limBtnHTML(){
+  const {top, n} = limTop(), hi = !!top && top[1] >= 90;
+  const tip = `Limits: weekly use of every login and agent.${top ? ` Highest: ${top[0]} ${top[1]}%.` : ''} Click to see all ${n}.`;
+  // At 90% or more the ⚠ takes the gauge's place ("⚠ 98%"), so Deploy keeps its words.
+  return `<button class="limbtn${hi ? ' hi' : ''}" data-lim aria-expanded="${limOpen}" aria-haspopup="dialog" title="${esc(tip)}">`
+    + (hi ? `<svg class="w" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-label="90% or more">${ICON.warn}</svg>` : ic('gauge', 13, 2.3))
+    + `${top ? top[1] + '%' : '–'}</button>`;
+}
+function limCards(){
+  const rows = [...rowsOf(shownLogins().map(subHTML)), ...rowsOf(shownAgents().map(agentSubHTML))];
+  $('#limpop').innerHTML = `<span class="hd">Limits this week</span><div class="cgrid">${rows.map(r => `<div class="crowc">${r.join('')}</div>`).join('')}</div>`
+    + `<span class="ft">Click a card to show only its sessions. Right-click to hide it.</span>`;
+}
+const LIM_MAX = 760;
+function openLim(){
+  if (nf.open) closeNew(false);
+  closeDep();
+  limOpen = true;
+  render();
+  const f = $('#limpop'), btn = $('[data-lim]');
+  limCards();
+  // As wide as its cards need (each name whole), at least the sidebar's width: measured unseen,
+  // then the page is made that wide, then it shows.
+  f.style.visibility = 'hidden'; f.hidden = false;
+  f.classList.add('measure'); f.style.width = 'max-content';
+  limW = Math.min(LIM_MAX, Math.max(innerWidth - 20, Math.ceil(f.getBoundingClientRect().width) + 2));
+  f.classList.remove('measure');
+  const r = btn.getBoundingClientRect();
+  f.style.top = (r.bottom + 6) + 'px';
+  $('#scrim').style.top = (r.bottom + 2) + 'px';
+  wideOn('lim', 10 + limW + 10, () => {
+    if (!limOpen) return;
+    f.style.width = Math.min(limW, innerWidth - 20) + 'px';
+    f.style.visibility = '';
+    $('#scrim').hidden = false;
+  });
+}
+let limW = 0;
+addEventListener('resize', () => { if (limOpen && $('#limpop').style.visibility !== 'hidden') $('#limpop').style.width = Math.min(limW, innerWidth - 20) + 'px'; });
+function closeLim(){
+  if (!limOpen) return;
+  limOpen = false;
+  $('#limpop').hidden = true; $('#limpop').style.visibility = '';
+  if (!nf.open && !depOpen) $('#scrim').hidden = true;
+  wideOff('lim');
+  render();
+}
+document.addEventListener('keydown', e => { if (limOpen && e.key === 'Escape'){ e.preventDefault(); closeLim(); } });
+
 // ---------- usage cards you hid ----------
 // Right-click a card › Hide this card. The page remembers them; a right-click on any card
 // shows them again (Show <name>). The last card you see cannot hide, so one is always there.
@@ -1511,15 +1727,13 @@ function render(){
 function renderNow(){
   if (!data) return;
   // Not while the mouse button is down: a row rebuilt under the mouse loses the click.
-  if (drag || pressing){ renderLater = true; return; }
+  if (drag || pressing || pinDrag?.on){ renderLater = true; return; }
   const dep = data.dep || [];
   $('#newbtns').innerHTML = `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
-    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + `</span>`
-    + `<span id="subs"${shownLogins().length > 3 ? ' class="many"' : ''}>${shownLogins().map(subHTML).join('')}</span>`
-    + (shownAgents().length ? `<span id="asubs">${shownAgents().map(agentSubHTML).join('')}</span>` : '');
+    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + limBtnHTML() + `</span>`;
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
-  seg('#colseg', [[1,'1'],[2,'2']], cols, setCols);
+  if (limOpen) limCards();
   renderPins();
 
   const host = $('#cols');
@@ -1548,7 +1762,7 @@ function renderNow(){
   for (let ci = 0; ci < cols; ci++){
     const rows = rowsFor(ci);
     if (ci === navColOf()) rows.forEach(r => r.s && r.s.o && !r.aside && nav.push(r.s.k));
-    html += `<div class="col${colState[ci].sort === 'manual' ? ' manual' : ''}" data-col="${ci}">${colControls(ci)}<div class="list">` + rows.map(r =>
+    html += `<div class="col${colState[ci].sort === 'manual' ? ' manual' : ''}" data-col="${ci}">${colToolbar(ci)}<div class="list">` + rows.map(r =>
       r.h ? `<div class="group${folded[r.h] ? ' folded' : ''}" data-fold="${esc(r.h)}"><span class="chev">${ic('chev',10,2.6)}</span>${esc(r.h)} <span class="n">${r.n}</span></div>`
       : r.empty ? `<div class="empty">${esc(r.empty)}</div>` : r.card ? parkedHTML(r.s) : itemHTML(r.s, ci)).join('') + `</div></div>`;
   }
@@ -1643,6 +1857,7 @@ function addFiles(paths){
 function nfGrow(){ nfMsg.style.height = 'auto'; nfMsg.style.height = Math.min(nfMsg.scrollHeight + 2, 240) + 'px'; }
 function openNew(login){
   const was = nf.open;
+  closeLim();
   nf.open = true; nf.login = login || (was ? nf.login : '') || lastLogin();
   if (!was){ nf.machine = lastMachine(); nf.agent = login ? 'claude' : lastAgent(); nf.tmux = store.get('newTmux', false) === true; }
   login = nf.login;
@@ -1794,8 +2009,8 @@ function endPress(){
     if (renderLater && !drag){ renderLater = false; render(); }
   }, 0);
 }
-document.addEventListener('mouseup', () => { if (pinDrag) endPinDrag(); if (drag) endDrag(); endPress(); });
-window.addEventListener('blur', () => { if (pinDrag) endPinDrag(); if (drag) endDrag(); endPress(); });
+document.addEventListener('mouseup', () => { if (pinDrag) endPinDrag(true); if (drag) endDrag(); endPress(); });
+window.addEventListener('blur', () => { if (pinDrag) endPinDrag(false); if (drag) endDrag(); endPress(); });
 
 // ---------- events ----------
 document.addEventListener('click', e => {
@@ -1806,7 +2021,7 @@ document.addEventListener('click', e => {
   if (t.closest('#navFwd')){ bridge('histForward'); return; }
   if (t.closest('#navHist')){ const r = $('#navHist').getBoundingClientRect(); bridge('histMenu', {x: r.left, y: r.bottom + 4}); return; }
   // The scrim, or the clear part of the page over the window (a dropdown is open): it closes.
-  if (t.closest('#scrim') || (document.documentElement.classList.contains('wide') && !t.closest('#app'))){ closeDep(); closeNew(); return; }
+  if (t.closest('#scrim') || (document.documentElement.classList.contains('wide') && !t.closest('#app') && !t.closest('#limpop'))){ closeDep(); closeNew(); closeLim(); return; }
   const df = t.closest('[data-df]');
   if (df){ if (df.dataset.df === 'go' && depOpen) op({op: 'deploy', id: depOpen}); closeDep(); return; }
   const pu = t.closest('#depform [data-prurl]'); if (pu){ e.preventDefault(); bridge('openLink', {url: pu.dataset.prurl}); return; }
@@ -1850,22 +2065,16 @@ document.addEventListener('click', e => {
   if (t.closest('[data-newq]')){ newFromQuery(); return; }
   const si = t.closest('[data-signin]');
   if (si){ op({op: 'signin', login: si.dataset.signin}); return; }
-  const sb = t.closest('[data-sub]');
-  if (sb){ loginFilter = loginFilter === sb.dataset.sub ? null : sb.dataset.sub; store.set('loginFilter', loginFilter); render(); return; }
-  const ab = t.closest('[data-asub]');
-  if (ab){ loginFilter = loginFilter === ab.dataset.asub ? null : ab.dataset.asub; store.set('loginFilter', loginFilter); render(); return; }
-  const cb = t.closest('[data-colboard]');
-  if (cb){
-    const ci = +cb.dataset.colboard, r = cb.getBoundingClientRect();
-    bridge('colBoardMenu', {col: ci, current: colState[ci].bcol || '', x: r.left, y: r.bottom + 4});
-    return;
-  }
-  const cf = t.closest('[data-colfolder]');
-  if (cf){
-    const ci = +cf.dataset.colfolder, r = cf.getBoundingClientRect();
-    bridge('colFolderMenu', {col: ci, folders: colFolders(), current: colState[ci].dir || '', x: r.left, y: r.bottom + 4});
-    return;
-  }
+  // A usage card: only that login's sessions (a second click: every login's). The cards close.
+  const sb = t.closest('[data-sub], [data-asub]');
+  if (sb){ const id = sb.dataset.sub || sb.dataset.asub; loginFilter = loginFilter === id ? null : id; store.set('loginFilter', loginFilter); closeLim(); render(); return; }
+  if (t.closest('[data-lim]')){ if (limOpen) closeLim(); else openLim(); return; }
+  if (t.closest('#limpop')) return;
+  if (t.closest('[data-pinmore]')){ pinsOpen = !pinsOpen; store.set('pinsOpen', pinsOpen); renderPins(); return; }
+  // A toolbar menu (native), or Columns 1 | 2.
+  const cm = t.closest('[data-cmenu]');
+  if (cm){ const ci = +cm.dataset.ci; pageMenu(cm, colMenuItems(cm.dataset.cmenu, ci), v => colMenuPick(ci, v)); return; }
+  const cl = t.closest('[data-cols]'); if (cl){ setCols(+cl.dataset.cols); return; }
   const rs = t.closest('[data-resume]');
   if (rs){
     op({op:'resume_id', id: rs.dataset.resume, login: rs.dataset.login || null});
@@ -1874,17 +2083,6 @@ document.addEventListener('click', e => {
   }
   const fold = t.closest('[data-fold]'); if (fold){ const g = fold.dataset.fold; folded[g] = !folded[g]; store.set('folded', folded); render(); return; }
   const col = t.closest('[data-col]');
-  if (col){
-    const c = colState[+col.dataset.col];
-    const f = t.closest('[data-f]'), g = t.closest('[data-group]'), so = t.closest('[data-sort]'), w = t.closest('[data-w]');
-    const tf = t.closest('[data-tf]'), mc = t.closest('[data-mach]');
-    if (mc){ if (mc.dataset.mach) c.mach = mc.dataset.mach; else delete c.mach; store.set('col' + col.dataset.col, c); render(); return; }
-    if (tf){ c[tf.dataset.tf] = !c[tf.dataset.tf]; if (!c[tf.dataset.tf]) delete c[tf.dataset.tf]; store.set('col' + col.dataset.col, c); render(); return; }
-    if (f || g || so || w){
-      if (f) c.filter = f.dataset.f; if (g) c.group = g.dataset.group; if (so) c.sort = so.dataset.sort; if (w) c.where = w.dataset.w;
-      store.set('col' + col.dataset.col, c); render(); return;
-    }
-  }
   const row = t.closest('[data-k]');
   if (justDragged) return;
   if (row && row.dataset.k === '__deep'){ runDeep(true); return; }

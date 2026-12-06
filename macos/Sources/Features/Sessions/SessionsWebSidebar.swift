@@ -184,16 +184,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
 
     // MARK: App → page
 
-    func setColFolder(_ col: Int, _ path: String) {
-        guard let data = try? JSONSerialization.data(withJSONObject: [path]),
+    /// A pick in a menu the page asked for (pageMenu): back to the page, with the menu's id.
+    func pageMenuPick(_ id: String, _ value: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [id, value]),
               let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.Sessions && Sessions.setColFolder(\(col), \(json)[0])")
-    }
-
-    func setColBoard(_ col: Int, _ id: String) {
-        guard let data = try? JSONSerialization.data(withJSONObject: [id]),
-              let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.Sessions && Sessions.setColBoard(\(col), \(json)[0])")
+        webView.evaluateJavaScript("window.Sessions && Sessions.menuPick && Sessions.menuPick(...\(json))")
     }
 
     /// Move all to: a list that shows only one login shows every login again.
@@ -342,50 +337,18 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         case "open":
             guard let k = body["k"] as? String else { return }
             store.open(key: k, via: body["via"] as? String ?? "a click on the sidebar")
-        case "colFolderMenu":
-            // A column shows the sessions of one folder, or of all folders.
-            let col = body["col"] as? Int ?? 0
-            let folders = (body["folders"] as? [[Any]] ?? []).compactMap { f -> (String, Int)? in
-                guard f.count == 2, let p = f[0] as? String else { return nil }
-                return (p, (f[1] as? Int) ?? 0)
-            }
-            let current = body["current"] as? String ?? ""
+        case "pageMenu":
+            // A menu the page describes: the toolbar menus over each column of the sidebar (where
+            // it runs, the agent's state, sort and group, the filters). Native, so it is never
+            // squeezed into the sidebar's width; a pick goes back to the page (pageMenuPick).
+            guard let id = body["id"] as? String else { return }
             menuActions = []
-            let menu = NSMenu()
-            let head = NSMenuItem(title: "Show the sessions in:", action: nil, keyEquivalent: "")
-            head.isEnabled = false
-            menu.addItem(head)
-            menu.addItem(item("All folders", checked: current.isEmpty) { [weak self] in self?.setColFolder(col, "") })
-            menu.addItem(.separator())
-            if !current.isEmpty && !folders.contains(where: { $0.0 == current }) {
-                menu.addItem(item("\(current)  (0)", checked: true) {})
-            }
-            for (f, n) in folders {
-                menu.addItem(item("\(f)  (\(n))", checked: f == current) { [weak self] in self?.setColFolder(col, f) })
-            }
+            let menu = pageMenu(body["items"] as? [[String: Any]] ?? [], id: id)
+            lastPageMenu = menu
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
             menu.popUp(positioning: nil, at: point, in: webView)
-        case "colBoardMenu":
-            // A column of the sidebar shows the sessions of one column of the Board (⌘⇧B).
-            let col = body["col"] as? Int ?? 0
-            let current = body["current"] as? String ?? ""
-            menuActions = []
-            let menu = NSMenu()
-            let head = NSMenuItem(title: "Show the sessions in this Board column:", action: nil, keyEquivalent: "")
-            head.isEnabled = false
-            menu.addItem(head)
-            menu.addItem(item("Any Board column", checked: current.isEmpty) { [weak self] in self?.setColBoard(col, "") })
-            menu.addItem(.separator())
-            for c in SBBoard.shared.columns {
-                guard let id = c["id"] else { continue }
-                menu.addItem(item(c["name"] ?? "Column", checked: id == current) { [weak self] in self?.setColBoard(col, id) })
-            }
-            menu.addItem(.separator())
-            menu.addItem(item("Not on the Board", checked: current == "-") { [weak self] in self?.setColBoard(col, "-") })
-            let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
-            let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
-            menu.popUp(positioning: nil, at: point, in: webView)
+            if lastPageMenu === menu { lastPageMenu = nil }
         case "folderMenu":
             // Where new sessions start: your usual folders, or any folder.
             let folders = body["folders"] as? [String] ?? []
@@ -558,6 +521,35 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     // MARK: Native right-click menu
 
     private var menuActions: [() -> Void] = []
+    /// The page's menu while it is open (for checks: /sb/sessionmenu {"page": true}).
+    var lastPageMenu: NSMenu?
+
+    /// A menu from the page's items: {t, v, on, tip}, {head}, {sep}, or {t, on, sub: [items]}.
+    private func pageMenu(_ items: [[String: Any]], id: String) -> NSMenu {
+        let menu = NSMenu()
+        for it in items {
+            if it["sep"] as? Bool == true { menu.addItem(.separator()); continue }
+            if let head = it["head"] as? String {
+                let h = NSMenuItem(title: head, action: nil, keyEquivalent: "")
+                h.isEnabled = false
+                menu.addItem(h)
+                continue
+            }
+            let title = it["t"] as? String ?? ""
+            let i: NSMenuItem
+            if let sub = it["sub"] as? [[String: Any]] {
+                i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                i.submenu = pageMenu(sub, id: id)
+            } else {
+                let v = it["v"] as? String ?? ""
+                i = item(title) { [weak self] in self?.pageMenuPick(id, v) }
+            }
+            i.state = it["on"] as? Bool == true ? .on : .off
+            if let tip = it["tip"] as? String, !tip.isEmpty { i.toolTip = tip }
+            menu.addItem(i)
+        }
+        return menu
+    }
 
     @objc private func runMenuItem(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < menuActions.count else { return }
@@ -775,6 +767,21 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                 })
             }
             menu.addItem(item("Unpin" + (n <= 9 ? "  (⌃\(n))" : "")) { store.send(["op": "unpin", "k": s.k]) })
+            // Its place among the pins (⌃1…⌃9 follow it). Dragging a pin does the same.
+            let keys = store.pins.map(\.k)
+            if let i = keys.firstIndex(of: s.k) {
+                let move = { (to: Int) -> NSMenuItem in
+                    let it = self.item(to < i ? "Move left" : "Move right") {
+                        var order = keys
+                        order.swapAt(i, to)
+                        store.send(["op": "pin_order", "keys": order])
+                    }
+                    if !keys.indices.contains(to) { it.action = nil }
+                    return it
+                }
+                menu.addItem(move(i - 1))
+                menu.addItem(move(i + 1))
+            }
         } else if s.isOpen || s.a != "shell" {
             let n = store.pins.count + 1
             menu.addItem(item("Pin" + (n <= 9 ? "  (⌃\(n) opens it)" : "")) { store.send(["op": "pin", "k": s.k]) })

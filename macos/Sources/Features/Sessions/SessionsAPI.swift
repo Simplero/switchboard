@@ -822,8 +822,13 @@ final class SessionsAPI {
             // "pick": ["Submenu", "Item"], it runs that item as a click would.
             // {"login": "~/.claude-ccl"}: a login card's menu instead. {"k", "pill": true}: the
             // panel's login button menu of that session.
+            // {"page": true}: the page's menu that is open now (a toolbar menu over a column); a
+            // pick closes it.
             let menu: NSMenu
-            if let d = req.json["login"] as? String {
+            if req.json["page"] as? Bool == true {
+                guard let m = SessionsWeb.shared.lastPageMenu else { return (404, ["error": "no page menu open"]) }
+                menu = m
+            } else if let d = req.json["login"] as? String {
                 menu = SessionsWeb.shared.loginCardMenu(for: d)
             } else if req.json["pill"] as? Bool == true, let k = req.json["k"] as? String {
                 menu = SessionsWeb.shared.loginPillMenu(k, current: Switchboard.shared.entry(k)?.login_dir ?? "")
@@ -844,9 +849,11 @@ final class SessionsAPI {
                     guard let i = m.items.firstIndex(where: { $0.title == title }) else { return (404, ["error": "no item \(title)"]) }
                     if n == pick.count - 1 { m.performActionForItem(at: i) } else if let sub = m.items[i].submenu { m = sub }
                 }
+                if req.json["page"] as? Bool == true { menu.cancelTracking() }
                 return (200, ["picked": pick, "board": SBBoard.shared.summary,
                               "loginMoves": Switchboard.shared.loginMoves])
             }
+            if req.json["page"] as? Bool == true, req.json["close"] as? Bool == true { menu.cancelTracking() }
             return (200, ["menu": rows(menu)])
         case ("POST", "/sb/boardprio"):
             // For checks: mark a session ({"k", "on"}) or a column ({"col", "on"}) as a priority.

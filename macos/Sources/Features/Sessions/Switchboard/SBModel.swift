@@ -224,6 +224,10 @@ struct SBEntry: Codable {
     /// Runs in tmux on this Mac (SBLocalTmux): the id its tmux session started with (sb-<id>).
     /// It keeps running when Switchboard quits. Nil: it runs in its terminal.
     var tmux: String?
+    /// The login Switchboard moved it off by itself because that login ran out of plan use. When
+    /// that login has room again (a reset), it goes back there. Nil once it is back, or once you
+    /// switch its login yourself.
+    var login_home: String?
 
     /// The end of the terminal, for the summary. Not saved.
     var tail: String? = nil
@@ -233,7 +237,8 @@ struct SBEntry: Codable {
              closed_at, closed_reason, opening_at, workspace_id, surface_id, pid, last_seen, resume_cmd, backend,
              screen, working_line, last_message, last_message_at, last_activity, artifacts, summary, summary_key,
              split, state, parked, archived, archived_at, ack_key, was, closing, tab_title, shared_ws,
-             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen, wt_folder, owner, tmux
+             pinned, pin_cmd, app_only, park_branch, move_to, machine, move_stage, rename_seen, wt_folder, owner, tmux,
+             login_home
     }
 
     init(key: String, agent: String?) {
@@ -257,8 +262,10 @@ struct SBEntry: Codable {
         ack_key = v(.ack_key); was = v(.was); closing = v(.closing); tab_title = v(.tab_title); shared_ws = v(.shared_ws)
         pinned = v(.pinned); pin_cmd = v(.pin_cmd); app_only = v(.app_only); park_branch = v(.park_branch)
         move_to = v(.move_to); machine = v(.machine); move_stage = v(.move_stage)
-        rename_seen = v(.rename_seen)
-        tmux = v(.tmux)
+        rename_seen = v(.rename_seen); wt_folder = v(.wt_folder)
+        // Its id for simplero-slot stays the same after a restart, so its slot stays its own.
+        owner = v(.owner)
+        tmux = v(.tmux); login_home = v(.login_home)
     }
 
     var isOpen: Bool { open == true }

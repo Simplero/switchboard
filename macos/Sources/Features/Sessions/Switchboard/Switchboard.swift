@@ -419,8 +419,10 @@ final class Switchboard {
         closeAwaySessions()
         moveWhenFree()
         switchOffFullLogins()
+        moveBackWhenRoom()
         moveLoginsWhenFree()
         renameCopiesWhenFree()
+        writeSlotOwners()
         if t0 - remoteAt >= 30, !remoteLooking, !SBMachines.all.isEmpty { remoteAt = t0; lookAtMachines() }
         if t0 - worktreeAt >= 10, !worktreeLooking { worktreeAt = t0; lookAtWorktrees() }
         if let outside { mergeElsewhere(outside) }
@@ -787,11 +789,14 @@ final class Switchboard {
         let now = self.now
         var listed = Set<String>()
         var changed = false
+        // Conversations a session went on from in a copy (Claude Code copies a conversation to a new
+        // id when it resumes under another login): that session is this one, not a second row.
+        let copied = Set(reg.sessions.values.compactMap { $0.was })
         for s in app.sessions {
             let key = "claude:\(s.sid)"
             listed.insert(key)
             let known = reg.sessions[key]
-            if known == nil && removedFromApp.contains(s.sid) { continue }
+            if known == nil && (removedFromApp.contains(s.sid) || copied.contains(key)) { continue }
             // Running here, opening here, in a login switch, running in the app (mergeElsewhere
             // has it), or a Switchboard session that has not been in the app since.
             if let x = known, x.isOpen || now - (x.opening_at ?? 0) < 25 || switching.contains(key)
@@ -825,6 +830,13 @@ final class Switchboard {
                 changed = true
             }
         }
+        // A row the Claude app's list made for a conversation a session went on from in a copy goes.
+        let ghosts = reg.sessions.filter { k, e in
+            copied.contains(k) && e.app_only == true && e.backend == "claude-app" && !e.isOpen && e.pinned == nil
+                && !elsewhereKeys.contains(k) && now - (e.opening_at ?? 0) >= 25 && !switching.contains(k)
+        }.keys
+        for k in ghosts { reg.sessions.removeValue(forKey: k) }
+        if !ghosts.isEmpty { changed = true }
         if app.complete {
             let gone = reg.sessions.filter { k, e in
                 e.app_only == true && e.backend == "claude-app" && !e.isOpen && e.pinned == nil && !listed.contains(k)
@@ -1687,11 +1699,19 @@ final class Switchboard {
     private var slotOwnersAt: Double = 0
     private func writeSlotOwners() {
         var convs: [String: [String: Any]] = [:]
+        let me = Int(ProcessInfo.processInfo.processIdentifier)
         for e in reg.sessions.values where e.machine == nil && e.agent != nil && e.agent != "shell" && e.archived != true {
-            var v: [String: Any] = ["open": e.isOpen, "name": e.name ?? ""]
-            if e.isOpen, let pid = e.pid { v["pid"] = pid }
+            // Between its old agent and its new one (Switch login, a login that runs out, Restart, a
+            // move): it runs on. Switchboard's own process stands in for it, so simplero-slot does not
+            // take it for ended and stop its slot's server.
+            let between = switching.contains(e.key) || (!e.isOpen && now - (e.opening_at ?? 0) < 60)
+            var v: [String: Any] = ["open": e.isOpen || between, "name": e.name ?? ""]
+            if between { v["pid"] = me } else if e.isOpen, let pid = e.pid { v["pid"] = pid }
             if let w = e.wt_folder { v["wt"] = SBPaths.expand(w) }
             if e.agent == "claude", let sid = e.session_id { convs["claude:" + sid] = v }
+            // Claude went on in a copy of its conversation (a new id, after a login switch): the slot
+            // that the old id claimed is still this session's.
+            if e.agent == "claude", let was = e.was, was.hasPrefix("claude:"), reg.sessions[was] == nil, convs[was] == nil { convs[was] = v }
             if let o = e.owner { convs["sb:" + o] = v }
         }
         guard let body = try? JSONSerialization.data(withJSONObject: convs, options: [.sortedKeys]) else { return }
@@ -1701,7 +1721,8 @@ final class Switchboard {
         slotOwnersWritten = text
         slotOwnersAt = now
         let out = "{\"at\":\(Int(now)),\"convs\":\(text)}"
-        let dir = SBPaths.home + "/.cache/simplero-slot"
+        // A test copy writes its list in its own data folder: the real slots on that Mac are not its.
+        let dir = SBPaths.overridden ? SBPaths.data + "/simplero-slot" : SBPaths.home + "/.cache/simplero-slot"
         SBFiles.queue.async {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             _ = SBFiles.writeAtomic(Data(out.utf8), dir + "/switchboard.json")
@@ -1757,7 +1778,14 @@ final class Switchboard {
         case "close": return close(k, park: false)
         case "done": return done(k)
         case "unarchive": return unarchive(k)
-        case "switch": return await switchLogin(k, msg["login"] as? String ?? "", focus: focus)
+        case "switch":
+            // You chose its login: it no longer goes back by itself after a reset.
+            let to = msg["login"] as? String ?? ""
+            youChoseLogin(k)
+            let name = reg.sessions[k]?.name ?? "This session", from = SBLogins.short(reg.sessions[k]?.login_dir)
+            let r = await switchLogin(k, to, focus: focus)
+            loginLog("“\(name)” \(from) → \(SBLogins.short(to)) (Switch login)" + (r.0 ? "" : ": " + r.1))
+            return r
         case "restart": return await restart(k, focus: focus)
         case "move": return await moveSession(k, to: msg["cwd"] as? String ?? "", now: msg["now"] as? Bool == true)
         case "move_cancel": return cancelMove(k)
@@ -1844,8 +1872,9 @@ final class Switchboard {
         // Its login is almost out or signed out: it starts with the login that has room (see switchOffFullLogins).
         if e.agent == "claude", e.backend != "claude-app", !switching.contains(k), SBLocalTmux.running(e) == nil,
            leaves(SBLogins.norm(e.login_dir), remote: e.machine != nil), let to = loginWithRoom {
-            SessionSwitchLog.line("“\(e.name ?? k)” starts on \(SBLogins.short(to)): \(leaveReason(SBLogins.norm(e.login_dir)))")
-            update(k) { $0.login_dir = to }
+            let from = SBLogins.norm(e.login_dir)
+            SessionSwitchLog.line("“\(e.name ?? k)” starts on \(SBLogins.short(to)): \(leaveReason(from))")
+            update(k) { $0.login_dir = to; $0.login_home = Self.loginHome(after: $0.login_home ?? from, to: to) }
             e.login_dir = to
         }
         guard let cmd = resumeCommand(e) else {
@@ -2127,6 +2156,8 @@ final class Switchboard {
         guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
         switching.insert(k)
         defer { switching.remove(k) }
+        // Before its old agent ends: simplero-slot sees it runs on, so its slot's server stays.
+        writeSlotOwners()
         let mate = e.isOpen ? sessionTabMate(e) : nil
         if login == nil && e.isOpen {
             restartNote(k, "Restarting…", for: 60)
@@ -2599,6 +2630,50 @@ final class Switchboard {
     /// to): key → login. Each moves when its turn is over, as for a login that is almost out.
     private(set) var loginMoves: [String: String] = [:]
     private var loginMoveFreeSince: [String: Double] = [:]
+    /// The waiting moves that take a session back to the login it left when that login ran out.
+    private var loginMoveBack = Set<String>()
+
+    /// A login change in the switch log (switches.log), so a move can be traced afterwards.
+    private func loginLog(_ text: String) {
+        SessionSwitchLog.did(text)
+        SessionSwitchLog.line(text)
+    }
+
+    /// You chose a session's login (Switch login, Move all to, the phone): it stays where you put
+    /// it, and no longer goes back by itself to the login it left when that login ran out.
+    private func youChoseLogin(_ k: String) {
+        if loginMoveBack.remove(k) != nil { loginMoves[k] = nil; loginMoveFreeSince[k] = nil }
+        if reg.sessions[k]?.login_home != nil { update(k) { $0.login_home = nil } }
+    }
+
+    /// Each scan: a session that Switchboard moved off a login because it ran out goes back to it
+    /// once that login has room again (you used a reset, or its week or 5 hours reset). Each goes
+    /// when its turn is over, as with Move all to, and shows as a waiting move meanwhile. Not one
+    /// you moved yourself since then (`youChoseLogin`). If that login runs out again first, it stays.
+    private func moveBackWhenRoom() {
+        for (k, e) in reg.sessions {
+            guard let home = e.login_home else { continue }
+            guard SBLogins.norm(e.login_dir) != home, SBLogins.dirs.contains(home), e.agent == "claude", e.session_id != nil,
+                  e.backend != "claude-app" else {
+                if loginMoveBack.remove(k) != nil, loginMoves[k] == home { loginMoves[k] = nil; loginMoveFreeSince[k] = nil }
+                update(k) { $0.login_home = nil }
+                continue
+            }
+            let room = hasRoom(home, remote: e.machine != nil)
+            if loginMoveBack.contains(k) {
+                guard !room else { continue }
+                loginMoveBack.remove(k)
+                if loginMoves[k] == home { loginMoves[k] = nil; loginMoveFreeSince[k] = nil }
+                loginLog("“\(e.name ?? k)” stays on \(SBLogins.short(e.login_dir)): \(SBLogins.short(home)) is almost out again")
+                continue
+            }
+            guard room, loginMoves[k] == nil, !switching.contains(k), !moving.contains(k), e.move_to == nil else { continue }
+            loginMoves[k] = home
+            loginMoveFreeSince[k] = nil
+            loginMoveBack.insert(k)
+            loginLog("“\(e.name ?? k)” goes back to \(SBLogins.short(home)) \(e.isOpen ? "when its turn is over" : "now"): it has room again")
+        }
+    }
 
     /// The Claude sessions of a login that can change login (they have a conversation id).
     func loginSessions(_ d: String) -> [(k: String, e: SBEntry)] {
@@ -2617,13 +2692,14 @@ final class Switchboard {
         guard from != to, SBLogins.dirs.contains(to) else { return }
         var now0 = 0, later = 0
         for (k, e) in loginSessions(from) where !switching.contains(k) && runningElsewhere(k) == nil {
+            youChoseLogin(k)
             if e.isOpen {
                 loginMoves[k] = to; later += 1
             } else if now - (e.opening_at ?? 0) >= 25 {
                 update(k) { $0.login_dir = to }; now0 += 1
             }
         }
-        SessionSwitchLog.did("Move all to: \(SBLogins.short(from)) → \(SBLogins.short(to)): \(now0) now, \(later) when their turn is over")
+        loginLog("Move all to: \(SBLogins.short(from)) → \(SBLogins.short(to)): \(now0) now, \(later) when their turn is over")
         publish()
     }
 
@@ -2634,13 +2710,14 @@ final class Switchboard {
         guard e.agent == "claude", e.session_id != nil else { return (false, "Only Claude sessions with a session id can switch login.") }
         guard SBLogins.dirs.contains(to) else { return (false, "Unknown login \(to).") }
         defer { publish() }
+        youChoseLogin(k)
         loginMoveFreeSince[k] = nil
         if SBLogins.norm(e.login_dir) == to {
             loginMoves[k] = nil
             return (true, "It stays on \(SBLogins.short(to)).")
         }
         loginMoves[k] = to
-        SessionSwitchLog.did("“\(e.name ?? "This session")” moves to \(SBLogins.short(to)) when its turn is over (the phone)")
+        loginLog("“\(e.name ?? "This session")” moves to \(SBLogins.short(to)) when its turn is over (the phone)")
         return (true, "It switches to \(SBLogins.short(to)) when this turn ends.")
     }
 
@@ -2648,6 +2725,8 @@ final class Switchboard {
     func cancelLoginMoves(from d: String) {
         for k in loginMoves.keys where reg.sessions[k].map({ SBLogins.norm($0.login_dir) == d }) ?? true {
             loginMoves[k] = nil; loginMoveFreeSince[k] = nil
+            // A way back you stopped: it stays where it is.
+            if loginMoveBack.remove(k) != nil { update(k) { $0.login_home = nil } }
         }
         publish()
     }
@@ -2656,13 +2735,18 @@ final class Switchboard {
     /// 15 s for the one in front) close and resume with the new login.
     private func moveLoginsWhenFree() {
         for (k, to) in loginMoves {
-            guard let e = reg.sessions[k], SBLogins.norm(e.login_dir) != to else { loginMoves[k] = nil; loginMoveFreeSince[k] = nil; continue }
+            guard let e = reg.sessions[k], SBLogins.norm(e.login_dir) != to else {
+                loginMoves[k] = nil; loginMoveFreeSince[k] = nil; loginMoveBack.remove(k); continue
+            }
             if switching.contains(k) || moving.contains(k) || e.move_to != nil { continue }
+            let back = loginMoveBack.contains(k)
+            let why = back ? "back: \(SBLogins.short(to)) has room again" : "Move all to"
             if !e.isOpen {
                 // Closed meanwhile: nothing runs, so it changes now.
                 if now - (e.opening_at ?? 0) >= 25, runningElsewhere(k) == nil {
-                    update(k) { $0.login_dir = to }
-                    loginMoves[k] = nil; loginMoveFreeSince[k] = nil
+                    update(k) { $0.login_dir = to; if back { $0.login_home = nil } }
+                    loginMoves[k] = nil; loginMoveFreeSince[k] = nil; loginMoveBack.remove(k)
+                    loginLog("“\(e.name ?? k)” \(SBLogins.short(e.login_dir)) → \(SBLogins.short(to)) (\(why)): it resumes there")
                 }
                 continue
             }
@@ -2670,11 +2754,13 @@ final class Switchboard {
             guard moveBlocker(k, asked: true) == nil else { loginMoveFreeSince[k] = nil; continue }
             guard let since = loginMoveFreeSince[k] else { loginMoveFreeSince[k] = now; continue }
             guard now - since >= (front ? 15 : 3) else { continue }
-            loginMoves[k] = nil; loginMoveFreeSince[k] = nil
+            loginMoves[k] = nil; loginMoveFreeSince[k] = nil; loginMoveBack.remove(k)
             let name = e.name ?? "This session", from = SBLogins.short(e.login_dir)
             Task { @MainActor in
                 let (ok, message) = await self.switchLogin(k, to, focus: front)
-                SessionSwitchLog.did("“\(name)” \(from) → \(SBLogins.short(to)) (Move all to)\(ok ? "" : ": " + message)")
+                self.loginLog("“\(name)” \(from) → \(SBLogins.short(to)) (\(why))\(ok ? "" : ": " + message)")
+                // Back home or not: it does not try again by itself (one failure, one message).
+                if back { self.update(k) { $0.login_home = nil } }
                 if !ok { SessionsStore.shared.showFailure("“\(name)” did not move to \(SBLogins.short(to)): \(message)") }
                 self.publish()
             }
@@ -2731,12 +2817,20 @@ final class Switchboard {
     /// first. What it has left is lost at that reset, so it is used first.
     var loginWithRoom: String? {
         SBLogins.dirs
-            .filter { d in
-                guard let wk = usePct(d, "wk") else { return false }   // usage not known: not signed in
-                return wk < 95 && (usePct(d, "h5") ?? 0) < 90 && signedOutSince(d) == nil
-            }
+            .filter { hasRoom($0, remote: false) }
             .min { a, b in (weekResets(a) ?? .distantFuture, usePct(a, "wk") ?? 100) < (weekResets(b) ?? .distantFuture, usePct(b, "wk") ?? 100) }
     }
+
+    /// A login has room: under 95% of its week and under 90% of its 5 hours, and signed in (a
+    /// session on another machine uses that machine's sign-in, so only the plan use counts for it).
+    /// Usage not known: not signed in, no room.
+    func hasRoom(_ d: String, remote: Bool) -> Bool {
+        guard let wk = usePct(d, "wk") else { return false }
+        return wk < 95 && (usePct(d, "h5") ?? 0) < 90 && (remote || signedOutSince(d) == nil)
+    }
+
+    /// The login a session goes back to, after it moved to `to` by itself: nil when that is it.
+    static func loginHome(after home: String, to: String) -> String? { home == SBLogins.norm(to) ? nil : home }
 
     /// The logins whose sessions leave: almost out, or signed out.
     var leavingLogins: [String] { SBLogins.dirs.filter { leaves($0, remote: false) } }
@@ -2767,7 +2861,8 @@ final class Switchboard {
         limitNoRoomNoted = false
         for (k, e) in reg.sessions where e.isOpen && e.agent == "claude" && e.backend != "claude-app" && e.session_id != nil
             && leaves(SBLogins.norm(e.login_dir), remote: e.machine != nil) && e.move_to == nil && !switching.contains(k) && !moving.contains(k)
-            && !(e.surface_id.map { signInSurfaces[$0] != nil } ?? false) {
+            && !(e.surface_id.map { signInSurfaces[$0] != nil } ?? false)
+            && !(loginMoves[k].map { hasRoom($0, remote: e.machine != nil) } ?? false) {   // it waits to go to a login with room
             let front = e.surface_id != nil && e.surface_id == SessionsStore.shared.focusedSurfaceID
             guard moveBlocker(k, asked: true) == nil else { limitFreeSince[k] = nil; continue }
             guard let since = limitFreeSince[k] else { limitFreeSince[k] = now; continue }
@@ -2776,9 +2871,12 @@ final class Switchboard {
             let screen = e.surface_id.flatMap { SessionsAPI.surface(id: $0) }.flatMap { SessionsAPI.activeText(of: $0) }
             let stopped = screen.map { SBScreen.hitLimit($0) || SBScreen.loginFailed($0) } ?? false
             let name = e.name ?? "This session", from = SBLogins.short(e.login_dir), why = leaveReason(SBLogins.norm(e.login_dir))
+            let fromDir = SBLogins.norm(e.login_dir)
             Task { @MainActor in
                 let (ok, message) = await self.switchLogin(k, to, focus: front, typeAfter: stopped ? "continue" : nil)
                 SessionSwitchLog.line("“\(name)” \(from) → \(SBLogins.short(to)) (\(why))\(ok ? "" : ": " + message)")
+                // It goes back to the login it left once that login has room again (moveBackWhenRoom).
+                if ok { self.update(k) { $0.login_home = Self.loginHome(after: $0.login_home ?? fromDir, to: to) } }
                 self.publish()
             }
         }
@@ -2942,6 +3040,7 @@ final class Switchboard {
         moving.insert(k)
         switching.insert(k)
         defer { moving.remove(k); switching.remove(k) }
+        writeSlotOwners()
         let toName = target.hasPrefix("@") ? (target == "@" ? "this Mac" : String(target.dropFirst())) : SBPaths.tilde(target)
         // In the shared checkout (~/Simplero on master) its changes are mixed with other sessions'
         // changes, and only its Claude knows which are its own: it puts them in a slot first

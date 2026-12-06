@@ -1260,6 +1260,27 @@ def aliases_here():
     return out
 
 
+def real_sid(sid):
+    """The id a session has now. A new Codex, Grok or Antigravity session starts on an id we
+    make; once it runs, switchboard-remote names its tmux session after the agent's own id
+    (alias-<our id>). Keys the phone got for the first id still find the session."""
+    try:
+        with open(HELPER_STATE + f"/alias-{sid}") as f:
+            real = f.read().strip()
+    except OSError:
+        return sid
+    return real if safe_id(real) else sid
+
+
+def info_of(table, sid, aliases):
+    """What a table keyed by session id (started.json, names.json) says about a session, also
+    under the id it started on."""
+    for cand in [sid] + aliases.get(sid, []):
+        if cand in table:
+            return table[cand]
+    return None
+
+
 def mac_rows():
     """The Mac's rows for this machine's sessions (by key), whether the Mac is up (wrote them
     lately), and the whole file."""
@@ -1326,7 +1347,7 @@ class Node:
                 kind = mac.get("a") if mac.get("a") in KINDS else agent_of(sid, aliases)
                 k = f"{kind}:{sid}"
                 screen = screens.get(sid) or ""
-                row = self.row_of(sid, kind, k, activity, screen, mac, fresh, raw, started, names, acks, titles, logins)
+                row = self.row_of(sid, kind, k, activity, screen, mac, fresh, raw, started, names, acks, titles, logins, aliases)
                 rows.append(row)
                 screens_by_key[k] = screen
                 info = known.get(sid) or {}
@@ -1337,8 +1358,15 @@ class Node:
             except Exception as e:
                 log("row", sid, repr(e))
         # Sessions that stopped here: closed rows for two days (Reopen resumes them).
+        renamed = {a for starts in aliases.values() for a in starts}
         for sid, info in list(known.items()):
             if sid in live:
+                continue
+            # The id a new Codex, Grok or Antigravity session started on: it runs on with the agent's
+            # own id (its own row). Not a closed session of its own.
+            if sid in renamed:
+                known.pop(sid)
+                changed_known = True
                 continue
             if not info.get("closed"):
                 info["closed"] = int(now)
@@ -1381,7 +1409,7 @@ class Node:
             return AGENT_NAMES.get(kind, kind)
         return logins.get(ld) or mac.get("lg") or (ld or "~/.claude")
 
-    def row_of(self, sid, kind, k, activity, screen, mac, fresh, raw, started, names, acks, titles, logins):
+    def row_of(self, sid, kind, k, activity, screen, mac, fresh, raw, started, names, acks, titles, logins, aliases):
         path = conversation_file(kind, sid)
         mtime = os.path.getmtime(path) if path and os.path.exists(path) else 0
         facts = {}
@@ -1391,9 +1419,11 @@ class Node:
                 self.facts[sid] = (mtime, transcript_facts(path))
             facts = self.facts[sid][1]
         own = (titles.get(kind) or {}).get(sid) if kind in ("agy", "codex") else facts.get("title")
-        st_info = started.get(sid) or {}
+        # started.json and names.json know a new Codex, Grok or Antigravity session by the id it started on.
+        st_info = info_of(started, sid, aliases) or {}
+        given = info_of(names, sid, aliases)
         folder = mac.get("cwd") or (tilde(facts["cwd"]) if facts.get("cwd") else None) or st_info.get("cwd") or "~"
-        name = names.get(sid) or mac.get("n") or st_info.get("name") or own or os.path.basename(expand(folder).rstrip("/")) or "Session"
+        name = given or mac.get("n") or st_info.get("name") or own or os.path.basename(expand(folder).rstrip("/")) or "Session"
         ld = login_of(sid) if kind == "claude" else None
         row = {"k": k, "n": name, "a": kind, "o": True, "pk": False, "ar": False, "u": False,
                "la": int(max(mtime, activity)), "ca": 0, "cwd": folder, "ld": ld, "lg": self.login_label(kind, ld, logins, mac),
@@ -1448,7 +1478,7 @@ class Node:
                     row["ns"] = (nxt or summary.get("said") or "")[:160]
                     if kind_s in ("question", "permission"):
                         row["rp"] = [[r.get("label") or r["send"], r["send"]] for r in (summary.get("replies") or [])[:3] if r.get("send")]
-                    if not names.get(sid) and not mac.get("n") and not own and summary.get("title") and not st_info.get("name"):
+                    if not given and not mac.get("n") and not own and summary.get("title") and not st_info.get("name"):
                         row["n"] = summary["title"][:80]
             else:
                 row["st"] = "info"
@@ -1942,6 +1972,13 @@ class Phone:
 
     async def _poll_watch(self, w):
         loop = asyncio.get_running_loop()
+        # A new Codex, Grok or Antigravity session runs on with the agent's own id now: the phone
+        # follows it to its new key (as the Mac's "moved"), instead of a closed session.
+        real = await loop.run_in_executor(None, real_sid, w["sid"])
+        if real != w["sid"]:
+            to = f'{w["kind"]}:{real}'
+            await self.send({"t": "moved", "from": w["k"], "to": to})
+            w.update({"k": to, "sid": real, "reader": None, "looked": 0, "none_sent": False, "since": time.time(), "last_screen": ""})
         sid, k, kind = w["sid"], w["k"], w["kind"]
         if w["screen"] or (kind != "claude" and w["reader"] is None):
             screen = await loop.run_in_executor(None, screen_of, sid)
@@ -1971,7 +2008,10 @@ class Phone:
 
     def live_sid(self, msg):
         sid = (msg.get("k") or "").split(":", 1)[-1]
-        return sid if safe_id(sid) and sid in live_sessions() else None
+        if not safe_id(sid):
+            return None
+        sid = real_sid(sid)
+        return sid if sid in live_sessions() else None
 
     def phone_files(self, msg):
         root = state_dir() + "/phone/"
@@ -2077,13 +2117,18 @@ class Phone:
             with open(first, "w") as f:
                 f.write(" " + text if text.startswith("-") else text)
             args.append(first)
-        # Codex, Grok and Antigravity get a name to /rename to (Codex finds its id by it); Claude's summary names it.
-        name = (os.path.basename(expand(folder).rstrip("/")) or "Session") if agent != "claude" else None
+        # The name you gave (one line, at most 80 characters), as on the Mac: Claude's --name, the
+        # others' /rename. With none, Codex, Grok and Antigravity get their folder's (Codex finds its
+        # id by its name); Claude's summary names it.
+        label = " ".join(str(msg.get("name") or "").split())[:80] or None
+        name = label or ((os.path.basename(expand(folder).rstrip("/")) or "Session") if agent != "claude" else None)
         code, out = await asyncio.get_running_loop().run_in_executor(None, lambda: helper(*args, agent=agent, name=name))
         if code != 0:
             return await self.reply(msg, False, (out.strip().splitlines() or [f"{AGENT_NAMES.get(agent, agent)} did not start."])[-1])
         started = read_json(state_dir() + "/started.json", {})
         started[sid] = {"cwd": folder, "login": login, "at": time.time(), "agent": agent}
+        if label:
+            started[sid]["name"] = label
         write_json(state_dir() + "/started.json", started)
         await self.reply(msg, True, f"Started on {here}.", sf="here:" + sid, k=f"{agent}:{sid}")
         await rescan_and_push()
@@ -2108,6 +2153,10 @@ class Phone:
         if not safe_id(sid):
             return await self.reply(msg, False, "Which session?")
         loop = asyncio.get_running_loop()
+        # A key from before the agent's own id was known: the session it is now.
+        real = await loop.run_in_executor(None, real_sid, sid)
+        if real != sid:
+            sid, k = real, f"{kind}:{real}"
         if name in ("close", "done", "park"):
             macrows, fresh, _ = mac_rows()
             mrow = macrows.get(k) or {}

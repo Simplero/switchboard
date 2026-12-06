@@ -459,7 +459,9 @@ final class Switchboard {
         guard !unknown.isEmpty else { return }
         let started = await SBServe.startedThere(m, home: home)
         for sid in unknown {
-            guard let info = started[sid] else { continue }
+            // A new Codex, Grok or Antigravity session runs with the agent's own id, and started.json
+            // knows it by the id it started on (switchboard-remote's alias).
+            guard let info = started[sid] ?? started.first(where: { SBMachines.alias(host: m.host, $0.key) == sid })?.value else { continue }
             // The node starts Codex, Grok and Antigravity too (started.json says which).
             let agent = (info["agent"] as? String).flatMap { SBConversation.kinds.contains($0) ? $0 : nil } ?? "claude"
             let k = agent + ":" + sid
@@ -469,8 +471,10 @@ final class Switchboard {
             e.machine = m.name
             let folder = info["cwd"] as? String ?? "~"
             e.cwd = folder
-            e.name = (folder as NSString).lastPathComponent.isEmpty ? "Session" : (folder as NSString).lastPathComponent
-            e.custom_name = false
+            // The name you gave on the phone, else its folder's.
+            let given = (info["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            e.name = given ?? ((folder as NSString).lastPathComponent.isEmpty ? "Session" : (folder as NSString).lastPathComponent)
+            e.custom_name = given != nil
             e.login_dir = info["login"] as? String ?? "~/.claude"
             e.cls = defaultClass(folder)
             e.labels = []

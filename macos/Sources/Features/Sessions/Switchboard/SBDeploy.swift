@@ -96,6 +96,9 @@ final class SBDeploy {
         let title: String
         let login: String
         let name: String
+        /// When it landed on the branch (the committer date: for a squash merge, the merge), epoch
+        /// seconds; 0 when not known.
+        var at: Double = 0
     }
 
     /// What one look at GitHub found.
@@ -156,8 +159,9 @@ final class SBDeploy {
             var o: [String: Any] = [
                 "id": b.id, "l": b.label, "to": b.to ?? "", "rw": b.running, "dw": b.done, "fw": b.failed,
                 "n": s.count.map { $0 as Any } ?? NSNull(),
-                // [number, title, who, mine]: mine (1) is a commit by your own GitHub login.
-                "c": s.commits.map { [$0.n, $0.title, Self.who($0), self.isMine($0) ? 1 : 0] as [Any] },
+                // [number, title, who, mine, when]: mine (1) is a commit by your own GitHub login;
+                // when: epoch seconds it landed on the branch (0: not known).
+                "c": s.commits.map { [$0.n, $0.title, Self.who($0), self.isMine($0) ? 1 : 0, Int($0.at)] as [Any] },
                 "repo": b.repo,
                 "me": me != nil,
                 "act": active.map { $0.json(["me": me != nil && $0.by == me]) } ?? NSNull(),
@@ -258,7 +262,7 @@ final class SBDeploy {
             // file. GitHub lists at most the newest 250 commits; the question says how many older
             // ones it left out. The commit's author is the PR's author (squash merges), so no
             // lookup per PR.
-            let jq = "{ahead_by, cs: [.commits[] | {m: (.commit.message | split(\"\\n\")[0]), l: (.author.login // \"\"), a: (.commit.author.name // \"\")}]}"
+            let jq = "{ahead_by, cs: [.commits[] | {m: (.commit.message | split(\"\\n\")[0]), l: (.author.login // \"\"), a: (.commit.author.name // \"\"), d: (.commit.committer.date // \"\")}]}"
             if let r = run(gh, ["api", "repos/\(b.repo)/compare/\(tag)...\(b.ref)", "--jq", jq], timeout: 20) {
                 if r.code == 0, let (n, cs) = parseCompare(r.out) { l.count = n; l.commits = cs.reversed() }
                 else if l.error == nil { l.error = message(r, "GitHub did not compare \(tag) with \(b.ref).") }
@@ -288,19 +292,22 @@ final class SBDeploy {
     nonisolated static func parseCompare(_ out: String) -> (Int, [Commit])? {
         guard let j = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
               let n = (j["ahead_by"] as? NSNumber)?.intValue else { return nil }
-        func commit(_ msg: String, _ login: String, _ name: String) -> Commit {
+        let iso = ISO8601DateFormatter()
+        func commit(_ msg: String, _ login: String, _ name: String, _ date: String? = nil) -> Commit {
             let (num, title) = commitLine(msg)
-            return Commit(n: num, title: title, login: login, name: name)
+            let at = date.flatMap { iso.date(from: $0) }?.timeIntervalSince1970 ?? 0
+            return Commit(n: num, title: title, login: login, name: name, at: at)
         }
         if let cs = j["cs"] as? [[String: Any]] {
-            return (n, cs.map { commit($0["m"] as? String ?? "", $0["l"] as? String ?? "", $0["a"] as? String ?? "") })
+            return (n, cs.map { commit($0["m"] as? String ?? "", $0["l"] as? String ?? "", $0["a"] as? String ?? "", $0["d"] as? String) })
         }
         if let msgs = j["msgs"] as? [String] { return (n, msgs.map { commit($0, "", "") }) }
         let commits = (j["commits"] as? [[String: Any]]) ?? []
         return (n, commits.compactMap { o in
             let c = o["commit"] as? [String: Any]
             guard let msg = (c?["message"] as? String)?.split(separator: "\n").first.map(String.init) else { return nil }
-            return commit(msg, (o["author"] as? [String: Any])?["login"] as? String ?? "", (c?["author"] as? [String: Any])?["name"] as? String ?? "")
+            return commit(msg, (o["author"] as? [String: Any])?["login"] as? String ?? "", (c?["author"] as? [String: Any])?["name"] as? String ?? "",
+                          (c?["committer"] as? [String: Any])?["date"] as? String)
         })
     }
 

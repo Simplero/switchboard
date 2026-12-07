@@ -54,6 +54,10 @@ button{font:inherit;color:inherit;cursor:default}
 .depbtn .w{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .depbtn .tm{font-variant-numeric:tabular-nums}
 .depbtn .n{color:var(--muted)}
+/* The words, and under them when the last deploy was ("last 1h ago"). */
+.depbtn .st{display:flex;flex-direction:column;align-items:flex-start;min-width:0;line-height:1.15}
+.depbtn .st .lt{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.depbtn:has(.lt){padding-top:3px;padding-bottom:3px}
 .depbtn > svg{color:var(--accent)}
 .depbtn.ok > svg{color:var(--done)}
 .depbtn.bad > svg{color:var(--alert)}
@@ -67,12 +71,13 @@ button{font:inherit;color:inherit;cursor:default}
 #depform .dflist .grp{flex:none;display:flex;align-items:baseline;gap:6px;padding:8px 8px 4px;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 #depform .dflist .grp:first-child{padding-top:0}
 #depform .dflist .grp .ct{font-weight:600;letter-spacing:0;text-transform:none;color:var(--muted2);font-size:11px}
-#depform .dflist .pr{flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:9px;align-items:baseline;padding:6px 8px;border-top:1px solid var(--line)}
+#depform .dflist .pr{flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;column-gap:9px;align-items:baseline;padding:6px 8px;border-top:1px solid var(--line)}
 #depform .dflist .grp + .pr{border-top-color:transparent}
 #depform .dflist .pr .num{font:600 12.5px/1.38 "SF Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:var(--accent);text-decoration:none;cursor:default;border-radius:3px;outline-offset:2px}
 #depform .dflist .pr .num:hover{text-decoration:underline;text-underline-offset:2px}
 #depform .dflist .pr .t{min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 #depform .dflist .pr .by{font-size:12px;color:var(--muted);white-space:nowrap;max-width:110px;overflow:hidden;text-overflow:ellipsis}
+#depform .dflist .pr .at{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums;text-align:right;min-width:62px}
 #depform .dflist .pr.mine{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent);border-top-color:transparent;border-radius:6px;margin-top:2px}
 #depform .dflist .pr.mine .t{font-weight:700}
 #depform .dflist .more{flex:none;padding:6px 8px;color:var(--muted2);font-size:12px;border-top:1px solid var(--line)}
@@ -1543,6 +1548,15 @@ function clockTime(t){
   const d = new Date(t * 1000), today = d.toDateString() === new Date().toDateString();
   return d.toLocaleString(undefined, today ? {hour: 'numeric', minute: '2-digit'} : {weekday: 'short', hour: 'numeric', minute: '2-digit'});
 }
+// When a commit landed, for the list: "9:14 AM" today, "Sun 4:02 PM" this week, else "Nov 28".
+function landed(t){
+  if (!t) return '';
+  const d = new Date(t * 1000);
+  if (Date.now() / 1000 - t < 6 * 86400) return clockTime(t);
+  return d.toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
+}
+// How long ago the last deploy was, for the button: "just now", "25m ago", "3h ago", "2d ago".
+const sinceWords = t => { const a = ago(t); return a === 'now' ? 'just now' : a + ' ago'; };
 // How long a run took so far: 2:41, 1:02:41.
 function mss(s){
   s = Math.max(0, Math.floor(s));
@@ -1576,7 +1590,8 @@ function depHTML(b){
   const tip = `${b.n != null ? plural(b.n, 'new commit') + ' since the last ' + b.l.toLowerCase() + '. ' : ''}Click to ${b.l.toLowerCase()}${b.to ? ' to ' + b.to : ''}: Switchboard asks first.`
     + `${b.okAt ? '\nLast done ' + clockTime(b.okAt) + '.' : ''}${err}`;
   return `<button class="newbtn depbtn" data-dep="${esc(b.id)}" title="${esc(tip)}">${!b.known && b.err ? ic('warn', 13, 2.4) : ic('up', 13, 2.4)}`
-    + `<span class="w">${esc(b.l)}${b.n != null ? ` · <span class="n">${b.n} new</span>` : ''}</span></button>`;
+    + `<span class="st"><span class="w">${esc(b.l)}${b.n != null ? ` · <span class="n">${b.n} new</span>` : ''}</span>`
+    + `${b.okAt ? `<small class="lt">last ${esc(sinceWords(b.okAt))}</small>` : ''}</span></button>`;
 }
 // The question before it starts: what goes out, then Cancel or Deploy.
 function openDep(id){
@@ -1589,11 +1604,12 @@ function openDep(id){
   // Every commit, newest first: yours (your GitHub login wrote it), then everyone else's. A long
   // list scrolls. GitHub lists at most the newest 250.
   const c = b.c || [], mine = c.filter(x => x[3]), others = c.filter(x => !x[3]);
-  const row = ([n, t, who, me]) => {
+  const row = ([n, t, who, me, at]) => {
     const url = n && b.repo ? `https://github.com/${b.repo}/pull/${n}` : '';
     return `<div class="pr${me ? ' mine' : ''}" title="${esc(t)}">`
       + (url ? `<a class="num" href="${esc(url)}" data-prurl="${esc(url)}" title="Open #${n} on GitHub">#${n}</a>` : '<span></span>')
-      + `<span class="t">${esc(t)}</span><span class="by">${me ? '' : esc(who || '')}</span></div>`;
+      + `<span class="t">${esc(t)}</span><span class="by">${me ? '' : esc(who || '')}</span>`
+      + `<span class="at"${at ? ` title="Merged ${esc(new Date(at * 1000).toLocaleString())}"` : ''}>${esc(landed(at))}</span></div>`;
   };
   const grp = (word, list) => `<div class="grp">${word}<span class="ct">${list.length}</span></div>` + list.map(row).join('');
   // Your login not known yet (gh did not say): one list, no headings.

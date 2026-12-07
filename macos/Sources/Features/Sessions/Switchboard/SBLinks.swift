@@ -57,6 +57,8 @@ struct SBBrief: Codable, Equatable {
     var moves: [SBMove]? = nil
     /// v3: how many messages the log had at this reading (the next one reads at least those after).
     var seen: Int? = nil
+    /// The way the log was cut into messages at this reading (SBTopics.logVersion; nil: 1).
+    var lv: Int? = nil
     /// The transcript size it read, and when.
     var size: Int
     var at: Double
@@ -460,15 +462,22 @@ enum SBLinks {
         guard let f = SBBackground.transcriptPath(sid) else { return nil }
         let size = fileSize(f)
         guard let scan = SBTopics.scan(f), !scan.msgs.isEmpty else { return nil }
-        let old = prev?.v == 3 ? (prev?.items ?? []) : SBTopics.migrate(prev)
-        let seq = prev?.v == 3 ? (prev?.seq ?? old.count) : old.count
+        let v3 = prev?.v == 3
+        // Read with the log cut the same way: only what is new needs reading. Else (a first
+        // reading, or one from before the log changed) the whole log is read again, with the
+        // topics it has: their states are checked against all of it.
+        let same = v3 && (prev?.lv ?? 1) == SBTopics.logVersion
+        var old = v3 ? (prev?.items ?? []) : SBTopics.migrate(prev)
+        let seq = v3 ? (prev?.seq ?? old.count) : old.count
         var moves = scan.moves
-        let prevMoves = prev?.v == 3 ? (prev?.moves ?? []) : []
+        // Where the work sent to other sessions went is placed again on a whole reading (an
+        // older one could put a move on another topic of the same turn).
+        let prevMoves = same ? (prev?.moves ?? []) : []
+        if !same { for i in old.indices { old[i].to = nil } }
         for i in moves.indices { moves[i].topic = prevMoves.first(where: { $0.id == moves[i].id })?.topic }
-        // The first reading of a session takes more of it, so the earlier topics are in the list.
-        let first = prev?.v != 3
+        // A whole reading takes more of it, so the earlier topics are in the list.
         let input = SBTopics.input(old, fixed: fixed, moves: moves, names: names, s: scan,
-                                   since: prev?.v == 3 ? (prev?.seen ?? 0) : 0, budget: first ? 100_000 : 40_000)
+                                   since: same ? (prev?.seen ?? 0) : 0, budget: same ? 40_000 : 100_000)
         guard let out = SBBackground.ask("sonnet", input, timeout: 240),
               let open = out.firstIndex(of: "{"), let close = out.lastIndex(of: "}"), open < close,
               let j = try? JSONSerialization.jsonObject(with: Data(out[open...close].utf8)) as? [String: Any] else { return nil }
@@ -498,6 +507,7 @@ enum SBLinks {
         b.seq = r.seq
         b.moves = r.moves
         b.seen = scan.msgs.count
+        b.lv = SBTopics.logVersion
         return b
     }
 }

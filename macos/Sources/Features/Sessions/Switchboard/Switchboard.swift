@@ -699,7 +699,8 @@ final class Switchboard {
                   let size = transcriptSizes[sid], size > 0 else { continue }
             if e.state == "working" || e.screen == "working" { continue }
             if now - (failedBriefs[sid] ?? 0) < 300 { continue }
-            if let b = briefs[sid], b.v == 3 {   // one read with an older prompt: read it again
+            // One read with an older prompt, or with the log cut another way: read it again.
+            if let b = briefs[sid], b.v == 3, (b.lv ?? 1) == SBTopics.logVersion {
                 let focused = e.surface_id != nil && e.surface_id == focusedSF
                 if size - b.size < 2000 || now - b.at < (focused ? 90 : 900) { continue }
             }
@@ -1248,7 +1249,8 @@ final class Switchboard {
     // MARK: Topics (In this session)
 
     /// The session's topics for the pages, in the order they came up: "s" is the state shown
-    /// (Calvin's own first, then "moved" for work sent to another session, then the model's),
+    /// (Calvin's own first, then "moved" for work sent to another session unless the model says
+    /// it is done, then the model's),
     /// "mv" the sessions it went to ([name, key or ""]), "o" Calvin's state, "fa"/"la" when it
     /// came up and its latest turn.
     private func topicsJSON(_ e: SBEntry, _ br: SBBrief?) -> [[String: Any]] {
@@ -1263,7 +1265,8 @@ final class Switchboard {
             for m in moves where m.topic == t.id && !names.contains(m.name) { names.append(m.name) }
             for n in t.to ?? [] where !names.contains(n) { names.append(n) }
             let mv: [[String]] = names.map { [$0, sessionKey(named: $0) ?? ""] }
-            let st = mine[t.id] ?? (names.isEmpty ? t.state : "moved")
+            // Done is done, also when some of its work went to another session.
+            let st = mine[t.id] ?? (names.isEmpty || t.state == "done" ? t.state : "moved")
             var o: [String: Any] = ["i": t.id, "t": t.title, "s": st, "ms": t.state, "x": t.status ?? "", "l": t.links,
                                     "mv": mv, "fa": Int(t.first?.at ?? 0), "la": Int(t.last?.at ?? 0)]
             if let m = mine[t.id] { o["o"] = m }

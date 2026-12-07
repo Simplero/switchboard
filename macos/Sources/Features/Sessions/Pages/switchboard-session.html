@@ -199,7 +199,7 @@ function turnsOf(r, t){
   const body = got.turns.map(x => `<div class="turn">
       <h4>${x.w === 'first' ? 'Came up' : 'Latest'} <span>· ${esc(when(x.at))}${x.tools ? ` · ${x.tools} tool call${x.tools === 1 ? '' : 's'}` : ''}</span>
         <button class="toconv" data-conv="${esc(x.u || '')}" data-at="${x.at || 0}" data-topic-i="${esc(t.i)}" title="Open the conversation view of this session at this message. The panel's Terminal button (or ⌘J) shows the terminal again.">Show in conversation ›</button></h4>
-      <div class="you">${esc(x.ask)}</div>
+      ${x.ask ? `<div class="you">${esc(x.ask)}</div>` : ''}
       ${x.answer ? `<div class="ans">${md(x.answer)}</div>` : '<div class="reading">No answer in this turn yet.</div>'}
     </div>`).join('');
   return `<div class="turns">${body}</div>`;
@@ -294,7 +294,7 @@ const topicOf = (r, id) => (r.bt || []).find(t => t.i === id);
 function setState(r, id, s){
   const t = topicOf(r, id); if (!t) return;
   // Optimistic: the card moves now; Switchboard's next data says the same.
-  if (s) { t.o = s; t.s = s; } else { delete t.o; t.s = (t.mv || []).length ? 'moved' : (t.ms || 'working'); }
+  if (s) { t.o = s; t.s = s; } else { delete t.o; t.s = (t.mv || []).length && t.ms !== 'done' ? 'moved' : (t.ms || 'working'); }
   render();
   bridge('topic', {op: 'set', k: r.k, i: id, s: s || null});
 }

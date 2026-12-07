@@ -57,7 +57,17 @@ enum SBTopics {
         var ref: SBMsgRef
         /// The turn it belongs to (Calvin's message that started it).
         var turn: SBMsgRef?
+        /// An agent message the agent wrote by itself, after a helper (a sub-agent, a background
+        /// command) finished: what finished ("Agent \"Build X\" finished"). Its report is often
+        /// where work is said to be done, so it is its own message, not the end of the one before.
+        var after: String? = nil
     }
+
+    /// How `scan` and `log` cut the conversation into messages. A brief read with another one
+    /// numbers its messages differently: the next reading reads the whole log again (keeping
+    /// its topics). 2: a turn a finished helper started is its own message, Calvin's messages
+    /// typed during a turn are in, and a message may be longer.
+    static let logVersion = 2
 
     struct Scan {
         var msgs: [Msg] = []
@@ -125,27 +135,78 @@ enum SBTopics {
         return t.isEmpty ? nil : t
     }
 
+    /// A turn the app started without Calvin (a sub-agent or a background command finished):
+    /// what finished, from the notification's summary; nil for Calvin's lines, tool results and
+    /// what the app or a hook added inside a turn.
+    private static func startedBy(_ j: [String: Any]) -> String? {
+        guard j["isMeta"] as? Bool != true, let kind = (j["origin"] as? [String: Any])?["kind"] as? String, kind != "human" else { return nil }
+        let content = (j["message"] as? [String: Any])?["content"]
+        var texts: [String] = []
+        if let s = content as? String { texts = [s] }
+        else if let parts = content as? [[String: Any]] {
+            if parts.contains(where: { $0["type"] as? String == "tool_result" }) { return nil }
+            texts = parts.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+        }
+        let t = texts.joined(separator: "\n")
+        let said = SBConversation.Reader.between(t, "<summary>", "</summary>")
+            .map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }
+        return String((said?.isEmpty == false ? said! : "a helper finished").prefix(120))
+    }
+
+    /// Calvin's message typed while the agent was working (Claude Code puts it into the running
+    /// turn as a "queued_command" attachment); nil for every other attachment.
+    private static func queuedText(_ j: [String: Any]) -> String? {
+        guard let a = j["attachment"] as? [String: Any], a["type"] as? String == "queued_command" else { return nil }
+        if let kind = (a["origin"] as? [String: Any])?["kind"] as? String, kind != "human" { return nil }
+        if let mode = a["commandMode"] as? String, mode != "prompt" { return nil }
+        var texts: [String] = []
+        if let s = a["prompt"] as? String { texts = [s] }
+        else if let parts = a["prompt"] as? [[String: Any]] {
+            texts = parts.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+        }
+        let shown = texts.compactMap { t -> String? in
+            guard let s = SBConversation.Reader.typed(t), !s.note else { return nil }
+            return s.text
+        }
+        var t = shown.joined(separator: "\n\n")
+        t = pastedRE.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "")
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+
     /// The whole conversation: every message of Calvin and the agent with its number, and the
-    /// work sent to other sessions.
+    /// work sent to other sessions. A turn that a finished helper started is a message of its
+    /// own (marked `after`); Calvin's messages typed during a turn are in too (in that turn).
     static func scan(_ path: String) -> Scan? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         var s = Scan()
         var turn: SBMsgRef?
+        /// A helper finished and started a turn: the agent's next text is a new message.
+        var started: String?
         /// Files the agent wrote (a brief it then sends with `- < file`): path → text.
         var files: [String: String] = [:]
         /// Moves whose command has not answered yet: tool use id → indexes in s.moves.
         var pending: [String: [Int]] = [:]
         lines(path) { line, off in
-            // Request logs and bookkeeping lines are skipped without decoding them.
+            // Request logs and bookkeeping lines are skipped without decoding them; of the
+            // attachments, only Calvin's messages typed during a turn are read.
             guard line.starts(with: Data(#"{"parentUuid""#.utf8)) || line.starts(with: Data(#"{"type":"user""#.utf8))
                     || line.starts(with: Data(#"{"type":"assistant""#.utf8)) else { return true }
+            if line.range(of: Data(#""attachment":{"#.utf8)) != nil && line.range(of: Data(#""queued_command""#.utf8)) == nil { return true }
             guard let j = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   j["isSidechain"] as? Bool != true, let type = j["type"] as? String,
-                  type == "user" || type == "assistant" else { return true }
+                  type == "user" || type == "assistant" || type == "attachment" else { return true }
             let uuid = j["uuid"] as? String ?? ""
             let at = (j["timestamp"] as? String).flatMap { iso.date(from: $0)?.timeIntervalSince1970 } ?? 0
             let ref = SBMsgRef(u: uuid, at: at, off: off)
             let content = (j["message"] as? [String: Any])?["content"]
+            if type == "attachment" {
+                // It belongs to the turn that runs (the panel opens that turn for it).
+                guard let t = queuedText(j) else { return true }
+                started = nil
+                s.msgs.append(Msg(n: s.msgs.count + 1, you: true, text: t, ref: ref, turn: turn ?? ref))
+                return true
+            }
             if type == "user" {
                 if j["isCompactSummary"] as? Bool == true {
                     var t = (content as? String) ?? ((content as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? "")
@@ -161,8 +222,12 @@ enum SBTopics {
                         for i in ix { s.moves[i].name = "" }
                     }
                 }
-                guard let t = youText(j) else { return true }
+                guard let t = youText(j) else {
+                    if let by = startedBy(j) { started = by }
+                    return true
+                }
                 turn = ref
+                started = nil
                 s.msgs.append(Msg(n: s.msgs.count + 1, you: true, text: t, ref: ref, turn: ref))
                 return true
             }
@@ -171,8 +236,13 @@ enum SBTopics {
                 case "text":
                     let t = (b["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !t.isEmpty, t != "(no content)" else { continue }
-                    if let last = s.msgs.last, !last.you { s.msgs[s.msgs.count - 1].text += "\n" + t }
-                    else { s.msgs.append(Msg(n: s.msgs.count + 1, you: false, text: t, ref: ref, turn: turn)) }
+                    if started == nil, let last = s.msgs.last, !last.you { s.msgs[s.msgs.count - 1].text += "\n" + t }
+                    else {
+                        // A turn a helper started keeps pointing at Calvin's last ask: the panel opens
+                        // that turn, which runs on to this report.
+                        s.msgs.append(Msg(n: s.msgs.count + 1, you: false, text: t, ref: ref, turn: turn, after: started))
+                        started = nil
+                    }
                 case "tool_use":
                     let input = b["input"] as? [String: Any] ?? [:]
                     let id = b["id"] as? String ?? UUID().uuidString
@@ -367,7 +437,9 @@ enum SBTopics {
 
     You get the topics the list has now, the work the agent sent to other Switchboard sessions
     (found in the log), and the log: Calvin's messages and the agent's replies, each with its
-    number [#12] (tool calls are left out).
+    number [#12] (tool calls are left out). "Agent (after: …)" is a message the agent wrote by
+    itself when a helper it started (a sub-agent, a background build) finished: it often reports
+    that the work is built, installed, fixed or answered.
 
     Return ONLY a JSON object, no prose:
     {"goal": "...", "open": [{"who": "you", "text": "..."}, {"who": "agent", "text": "..."}],
@@ -408,17 +480,26 @@ enum SBTopics {
     For "update" and "new":
       "state": "working" (the agent is on it), "you" (it waits for Calvin), "done" (finished,
         answered, or shipped) or "later" (put off);
+      a later message in the log that reports the work built, installed, shipped, fixed or
+        answered ends "working": the topic is then "done" (or "you" when that report asks Calvin
+        for a decision or to look at or try something), even when its state under "Topics now"
+        says "working". Before you leave a topic "working", look for such a report after its
+        last message. A topic that is "you" stays "you" until the log shows Calvin looked,
+        decided or dropped it: never make it "done" only because later work came;
       "status": where it stands, one sentence, max 22 words, that makes sense to Calvin without
         the log. If it waits for him, say the decision or the thing to look at itself and where it
         is, never "answer Q5 to Q7". For work handed to another session, say which session.
       "links": at most 2 URLs from the log for this piece of work (its Simplero Doc first, then
         its PR), [] when none.
-      "to": only when the log says another session took this work over (Calvin: "I'll have the
-        push-notif session do it", or the agent handed it off): that session's name, exactly as
-        under "Other sessions"; else leave it out.
+      "to": only when the log says another session took over this topic's own work (Calvin: "I'll
+        have the push-notif session do it", or the agent handed it off): that session's name,
+        exactly as under "Other sessions"; else leave it out. A session that took over another
+        topic of the same turn is not this topic's.
     "moves": for each item under "Sent to other sessions", the topic whose work it hands over or
       tells about: a current id, or "new:0" for the first item of your "new", "new:1" for the
-      second, and so on. Every item gets one.
+      second, and so on. Every item gets one. Read what was sent: it is the topic that text asks
+      the other session to do, not another topic of the same turn. Two items to the same
+      session about the same work go to the same topic.
     "drift": true when the latest messages work on something none of the earlier topics covers,
       so it may need its own Doc or session; else false.
     Write each item like a task title: short and plain, no "I", "me", "my" or "your", no markdown.
@@ -435,7 +516,10 @@ enum SBTopics {
             guard t.count > n else { return t }
             return String(t.prefix(n * 2 / 5)) + " […] " + String(t.suffix(n * 3 / 5))
         }
-        let lines = s.msgs.map { "[#\($0.n)] \($0.you ? "Calvin" : "Agent"): " + cut($0.text, $0.you ? 2000 : 1500) }
+        let lines = s.msgs.map { m in
+            let who = m.you ? "Calvin" : m.after.map { "Agent (after: \($0))" } ?? "Agent"
+            return "[#\(m.n)] \(who): " + cut(m.text, m.you ? 3000 : 4000)
+        }
         var tail: [String] = []
         var used = 0
         for (i, l) in lines.enumerated().reversed() {
@@ -632,7 +716,9 @@ enum SBTopics {
 
     /// The turn that starts at `ref`: Calvin's ask and the agent's answer, in short form. A turn
     /// often covers several topics: with `focus` (the topic's name and status), the short form
-    /// is the part of each that is about it.
+    /// is the part of each that is about it. When `ref` is an agent message (one with no ask of
+    /// Calvin's before it in the file, as after a compaction), that message is the turn: no ask,
+    /// its text the answer, never the next turn.
     static func turn(_ path: String, _ ref: SBMsgRef, title: String = "", status: String = "") -> [String: Any]? {
         var start: Int?
         // The line where it was; else look for its uuid (a file written again).
@@ -652,11 +738,18 @@ enum SBTopics {
         var at = ref.at
         var answers: [String] = []
         var tools = 0
+        var began = false
         lines(path, from: start, max: 32 << 20) { line, _ in
             guard line.starts(with: Data(#"{"parentUuid""#.utf8)) || line.starts(with: Data(#"{"type":"user""#.utf8))
                     || line.starts(with: Data(#"{"type":"assistant""#.utf8)),
                   let j = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   j["isSidechain"] as? Bool != true, let type = j["type"] as? String else { return true }
+            if !began {
+                began = true
+                // An agent message, or Calvin's message typed during a turn: the turn starts here.
+                if type == "assistant" { ask = "" }
+                else if type == "attachment" { ask = queuedText(j) ?? ""; return true }
+            }
             if type == "user" {
                 if j["isCompactSummary"] as? Bool == true { return true }
                 guard let t = youText(j) else { return true }
@@ -677,19 +770,29 @@ enum SBTopics {
             }
             return true
         }
-        guard let ask else { return nil }
+        guard let ask, !(ask.isEmpty && answers.isEmpty) else { return nil }
         func short(_ t: String, _ n: Int) -> String {
             guard t.count > n else { return t }
             let cut = t.prefix(n)
             let end = cut.lastIndex(where: { ".!?\n".contains($0) }).map { cut[...$0] } ?? cut
             return String(end.count > n / 2 ? end : cut).trimmingCharacters(in: .whitespacesAndNewlines) + " …"
         }
-        // The answer: the turn's last message that says something (the ones before are often "Let me look").
-        let answer = answers.last(where: { $0.count >= 120 }) ?? answers.last
         // The words of its name count three times as much as those of its status.
         var words: [String: Int] = [:]
         for w in keywords(status) { words[w] = 1 }
         for w in keywords(title) { words[w] = 3 }
+        // The answer: of the turn's messages that say something (the ones before are often "Let me
+        // look"), the one most about the topic, the later one when two are as much; with no word
+        // of the topic in any, the last. A turn runs on through the reports of helpers it started,
+        // which are often about other work.
+        func score(_ t: String) -> Int {
+            Set(t.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { String($0.prefix(5)) })
+                .reduce(0) { $0 + (words[$1] ?? 0) }
+        }
+        let long = answers.filter { $0.count >= 120 }
+        let scored = long.enumerated().map { (i: $0.offset, s: score($0.element)) }
+        let top = scored.max { ($0.s, $0.i) < ($1.s, $1.i) }
+        let answer = top.flatMap { $0.s >= 3 ? long[$0.i] : nil } ?? long.last ?? answers.last
         return ["ask": short(about(ask, words, 700), 700), "answer": answer.map { short(about($0, words, 1400), 1400) } ?? "",
                 "at": Int(at), "tools": tools, "u": ref.u]
     }

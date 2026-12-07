@@ -86,7 +86,7 @@ final class SBAlerts {
         // On this Mac the login must count as signed out or almost out too: an old error in a
         // resumed conversation does not block it.
         if SBScreen.loginFailed(screen), !here || sb.signedOutSince(d) != nil {
-            return ("signed_out", "", "\(SBLogins.short(e.login_dir)) is signed out. Sign in again on the Mac.")
+            return ("signed_out", "", Self.signedOutBody(SBLogins.short(e.login_dir), machine: e.machine))
         }
         if SBScreen.hitLimit(screen), !here || sb.usePct(d, "wk") == nil || sb.fullLogins.contains(d) {
             var body = sb.loginWithRoom == nil || !here ? "Out of plan use, and no other login has room."
@@ -95,6 +95,17 @@ final class SBAlerts {
             return ("limit", "", body)
         }
         return nil
+    }
+
+    /// What the phone says when a session stops because its login is signed out: which login,
+    /// on which machine, and the step that fixes it. On another machine (om01) only /login in
+    /// that session signs it in again; on this Mac, Sign in again above the pins does it.
+    static func signedOutBody(_ login: String, machine: String?) -> String {
+        if let m = machine {
+            return "\(login) is signed out on \(m). To fix it, at the Mac open this session, type /login and finish the sign-in in the browser."
+        }
+        let mac = Host.current().localizedName ?? "this Mac"
+        return "\(login) is signed out on \(mac). To fix it, at the Mac click Sign in again above the pins, then finish the sign-in in the browser."
     }
 
     /// You are at the Mac on this session.

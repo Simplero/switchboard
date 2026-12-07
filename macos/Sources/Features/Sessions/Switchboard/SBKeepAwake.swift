@@ -10,6 +10,10 @@ import IOKit.pwr_mgt
 /// still sleep. It holds on 2 more minutes after the last work stops, so a gap between two turns
 /// does not let the Mac sleep. On battery it lets go at 20% or less, so it never drains the
 /// battery flat. Sessions on another machine do not count: that machine runs by itself.
+/// On power (not battery) it always holds, also when nothing works, so the phone and om01 can
+/// always reach this Mac's sessions (Calvin, 2026-12-06: "keep the Mac alive whenever stuff is
+/// running, especially if it's on power"; that evening it idle-slept on power 2 minutes after the
+/// last turn, and his phone lost the Mac's sessions for an hour).
 /// Closing a MacBook's lid with no external display still sleeps it.
 ///
 /// For checks: SWITCHBOARD_FAKE_BATTERY=15 makes this copy act as if it ran on battery at 15%.
@@ -50,15 +54,19 @@ final class SBKeepAwake {
         if power == nil || t - powerAt > 60 { power = Self.readPower(); powerAt = t }
         let hold = Self.shouldHold(working: n, sinceLastWork: t - lastWorkAt, power: power ?? Power(onBattery: false, percent: nil))
         guard hold else { release(); return }
+        let onPower = !(power?.onBattery ?? false)
         let name = n > 0
             ? "Switchboard: \(n == 1 ? "1 session is" : "\(n) sessions are") working"
-            : "Switchboard: \(lastCount == 1 ? "a session" : "sessions") worked less than 2 minutes ago"
+            : onPower && t - lastWorkAt >= Self.grace
+                ? "Switchboard: on power, so the phone can reach this Mac"
+                : "Switchboard: \(lastCount == 1 ? "a session" : "sessions") worked less than 2 minutes ago"
         hold_(name)
     }
 
-    /// The rule, apart from the clock and the machine: something works now, or worked less than
-    /// `grace` seconds ago; and on battery, the charge is above `batteryFloor`.
+    /// The rule, apart from the clock and the machine: on power, always. On battery: something
+    /// works now, or worked less than `grace` seconds ago, and the charge is above `batteryFloor`.
     nonisolated static func shouldHold(working n: Int, sinceLastWork: Double, power: Power) -> Bool {
+        if !power.onBattery { return true }
         guard n > 0 || sinceLastWork < grace else { return false }
         if power.onBattery, let p = power.percent, p <= batteryFloor { return false }
         return true

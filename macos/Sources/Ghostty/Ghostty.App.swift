@@ -861,7 +861,8 @@ extension Ghostty {
             return true
         }
 
-        private static func openUntrustedURL(_ value: String) -> Bool {
+        /// Switchboard: also for a path the terminal link code made whole (SBTermLinks).
+        static func openUntrustedURL(_ value: String) -> Bool {
             let target = UntrustedURL(value)
             switch target.decision {
             case .allow(let url):

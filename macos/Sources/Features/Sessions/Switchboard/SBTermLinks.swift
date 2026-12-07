@@ -39,12 +39,62 @@ enum SBTermLinks {
                 return true
             }
         }
-        guard let ref = fileRef(value, osc8: osc8) else { return false }
+        guard var ref = fileRef(value, osc8: osc8) else { return false }
         // The File page shows in a session's window.
         guard SessionsDocPanes.shownSession != nil else { return false }
+        // Ghostty's match ends at a space it does not take ("…/CleanShot 2026-12-06 at 3.53.03 PM.png")
+        // or at the end of a line the path wraps over: the whole path from the terminal's text.
+        if place.machine == nil, !osc8, localPath(ref.path, place) == nil, let view = surface,
+           let whole = wholePath(value, in: view.cachedVisibleContents.get(), exists: { localPath($0, place) != nil }),
+           let r = fileRef(whole, osc8: false) {
+            ref = r
+            if SBPaths.quiet { SessionsLinkOpener.lastOpened.append("whole " + whole) }
+            // A picture, a PDF, a folder: opens as Ghostty opens a path, but the whole one.
+            if !shownHere(ref, place), let path = localPath(ref.path, place) {
+                if !SBPaths.quiet { _ = Ghostty.App.openUntrustedURL(URL(filePath: path).absoluteString) }
+                return true
+            }
+        }
         if place.machine == nil, !shownHere(ref, place) { return false }
         SessionsDocPanes.shared.openFile(ref, place)
         return true
+    }
+
+    /// The whole path a cut match stands for: the match found in the terminal's text, then the
+    /// longest stretch after it (over spaces, and over a line break the path wraps at, read as
+    /// a space or as nothing) that `exists`. Nil when no longer path exists.
+    nonisolated static func wholePath(_ value: String, in text: String, exists: (String) -> Bool) -> String? {
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else { return nil }
+        let bare = v.replacingOccurrences(of: "\\ ", with: " ")
+        // The text as the terminal shows it; with each line break (and the indent after it) as a
+        // space (a wrapped sentence); and as nothing (a long word cut at the edge).
+        let variants = [text,
+                        text.replacingOccurrences(of: #"[ \t]*\n[ \t]*"#, with: " ", options: .regularExpression),
+                        text.replacingOccurrences(of: #"[ \t]*\n[ \t]*"#, with: "", options: .regularExpression)]
+        var best: String?
+        for t in variants {
+            var from = t.startIndex
+            while let r = t.range(of: v, range: from..<t.endIndex) {
+                from = r.upperBound
+                // What follows, up to the end of its line, at most 300 characters.
+                let rest = t[r.upperBound...].prefix(300).prefix { $0 != "\n" }
+                var cand = v
+                for (i, c) in rest.enumerated() {
+                    cand.append(c)
+                    // A candidate ends before a space or at the end of what follows.
+                    let next = rest.dropFirst(i + 1).first
+                    guard c != " ", next == nil || next == " " else { continue }
+                    // A shell-quoted path ("Calvin\ Correli") names the file without its backslashes.
+                    var p = cand.replacingOccurrences(of: "\\ ", with: " ")
+                    while let l = p.last, ".,;:)]'\"`".contains(l) { p.removeLast() }
+                    guard p.count > bare.count, p.count > (best?.count ?? 0) else { continue }
+                    let path = fileRef(p, osc8: false)?.path ?? p
+                    if exists(path) { best = p }
+                }
+            }
+        }
+        return best
     }
 
     // MARK: Reading the text

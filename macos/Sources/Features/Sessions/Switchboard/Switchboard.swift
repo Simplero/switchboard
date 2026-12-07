@@ -1581,6 +1581,11 @@ final class Switchboard {
         }
         if !force, let w = SBHistory.shared.otherMacWarning(d) { return (false, w) }
         if reg.sessions[key]?.isOpen == true { let o = openEntry(key); return (o.ok, o.message) }
+        // It last ran on one of your other machines (om01), in a folder this Mac does not have:
+        // resume it there, as a session of that machine.
+        if let m = SBHistory.resumesThere(d) {
+            return await resumeRemote(d, on: m)
+        }
         if d.agent == "claude" { return await resumeID(d.sid, login: nil, path: d.path) }
         var isDir: ObjCBool = false
         guard let cwd = d.cwd, FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
@@ -1602,6 +1607,24 @@ final class Switchboard {
         }
         let o = openEntry(key)
         return (o.ok, o.message)
+    }
+
+    /// Resume a conversation on the machine it ran on (its folder is there, not here). The
+    /// conversation files are synced, so that machine has it too. Claude there uses ~/.claude.
+    private func resumeRemote(_ d: SBHistory.Doc, on m: SBMachines.Machine) async -> (Bool, String) {
+        guard d.agent == "claude" || Self.otherAgents[d.agent] != nil else {
+            return (false, "Switchboard cannot resume “\(d.agent)” on \(m.name).")
+        }
+        let st = await SBMachines.prepare(m)
+        guard st.ok else { return (false, st.message.isEmpty ? "\(m.name) does not answer." : st.message) }
+        let command = SBMachines.attachCommand(m, sid: d.sid, login: d.agent == "claude" ? "~/.claude" : "-",
+                                               folder: d.cwd ?? "~", mode: "resume", agent: d.agent)
+        guard let sf = openAgentTerminal(cwd: "~", command: command, loginDir: nil, focus: true) else {
+            return (false, "Switchboard could not open a terminal.")
+        }
+        SessionsAPI.focusTerminal(sf)
+        if d.agent != "claude" { learnAlias(m, d.sid) }
+        return (true, "Resumed on \(m.name).")
     }
 
     /// A pasted conversation id: where it is on this Mac, to offer resuming it.

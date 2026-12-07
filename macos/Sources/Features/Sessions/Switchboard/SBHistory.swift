@@ -816,10 +816,21 @@ final class SBHistory: @unchecked Sendable {
         return out
     }
 
+    /// The machine a conversation resumes on instead of here: one of your other machines
+    /// (om01) changed it last, and its folder is not on this Mac.
+    static func resumesThere(_ d: Doc) -> SBMachines.Machine? {
+        guard d.thisMac == false, let m = SBMachines.named(d.machine), !m.isLocal else { return nil }
+        var isDir: ObjCBool = false
+        if let cwd = d.cwd, FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue { return nil }
+        return m
+    }
+
     /// When another Mac changed this conversation in the last 10 minutes, it may still run
     /// there: what to tell you before it resumes here.
     func otherMacWarning(_ d: Doc) -> String? {
         guard d.thisMac == false, let m = d.machine else { return nil }
+        // One that resumes on that machine itself (om01: its folder is not here) cannot split.
+        if Self.resumesThere(d) != nil { return nil }
         // The file now (the index may have read it a while ago).
         let file = d.agent == "grok" ? d.path + "/chat_history.jsonl" : d.path
         let age = Date().timeIntervalSince1970 - max(d.mtime, Self.attrs(file)?.mtime ?? 0)

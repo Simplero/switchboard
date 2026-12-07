@@ -947,12 +947,14 @@ extension SessionsDocPanes {
             if event.isARepeat { return true }
             return openAddress(ws, b)
         case "b":
-            // ⌘B: hide the browser, or show it again (its tabs and all stay). A pane over it (In
-            // this session, Changes, the Board) goes and the browser shows. No tabs yet: as ⌘L.
+            // ⌘B: hide the browser, or show it again (its tabs and all stay). A pane over it
+            // (Changes, a File, the Board) goes and the browser shows. In this session (⌘I) is
+            // next to it, not over it: it stays. No tabs yet: as ⌘L.
             if event.isARepeat { return true }
             guard let b, b.isOpen else { return openAddress(ws, b) }
-            if b.hidden || tool != nil {
-                tool = nil
+            let over = tool != nil && tool != SBToolPage.Kind.session.rawValue
+            if b.hidden || over {
+                if over { tool = nil }
                 b.setHidden(false)
                 if b.popped { b.popWindow?.makeKeyAndOrderFront(nil) }
             } else {
@@ -980,8 +982,9 @@ extension SessionsDocPanes {
     /// yet: a new tab. ⌘B with no tabs does the same.
     private func openAddress(_ ws: String, _ b: SessionBrowser?) -> Bool {
         guard let b = b ?? browser(ws, create: true) else { return false }
-        // In this session (⌘I), Changes or the Board is over the browser: the browser comes back.
-        if tool != nil { tool = nil }
+        // Changes, a File or the Board is over the browser: the browser comes back. In this
+        // session (⌘I) shows next to it and stays.
+        if tool != nil && tool != SBToolPage.Kind.session.rawValue { tool = nil }
         b.setHidden(false)
         if b.isOpen {
             if b.popped { b.popWindow?.makeKeyAndOrderFront(nil) }

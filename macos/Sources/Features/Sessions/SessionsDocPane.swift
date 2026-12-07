@@ -29,8 +29,9 @@ final class SessionsDocPanes: ObservableObject {
     /// Open a link as a tab in the browser of a session. The browser opens; the keyboard stays
     /// where it is (you may be typing in the terminal).
     func open(_ url: URL, session ws: String) {
-        // In this session (⌘I) or a File is over the browser: close it, so the page you opened is in front.
-        if tool == SBToolPage.Kind.session.rawValue || tool == SBToolPage.Kind.file.rawValue { tool = nil }
+        // A File is over the browser: close it, so the page you opened is in front. In this session
+        // (⌘I) stays: it shows next to the browser.
+        if tool == SBToolPage.Kind.file.rawValue { tool = nil }
         browser(ws, create: true)?.open(url)
     }
 

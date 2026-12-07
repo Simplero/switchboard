@@ -620,8 +620,11 @@ struct SessionsSidebarContainer<Content: View>: View {
     @AppStorage("sessions.docpane.width") private var paneWidth: Double = 560
     /// Bigger's own width (with its handle), as you dragged it last.
     @AppStorage("sessions.browser.bigwidth") private var bigWidth: Double = 1440
+    /// In this session's (⌘I) own width, as you dragged it last (its own: the browser can show next to it).
+    @AppStorage("sessions.sessionpane.width") private var sessionWidth: Double = 360
     @State private var dragStart: Double?
     @State private var paneDragStart: Double?
+    @State private var sessionDragStart: Double?
     @State private var bigDragStart: Double?
     @ObservedObject private var panes = SessionsDocPanes.shared
     @ObservedObject private var form = SessionsFormState.shared
@@ -650,17 +653,22 @@ struct SessionsSidebarContainer<Content: View>: View {
             // as the left edge of the window (Calvin, 2026-11-30: "I can make it take up the entire
             // window if that's what I wanted to"). It is never narrower than the browser at its normal
             // width, so it always covers that place.
+            // In this session (⌘I) next to it: its column directly left of the big browser, so both show.
             .overlay {
-                if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue, let b = shownBrowser, b.big {
+                if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue || sessionBeside, let b = shownBrowser, b.big {
                     GeometryReader { geo in
                         let total = geo.size.width
-                        let least = min(total, paneShown(total: total) + EdgeHandle.width)
-                        let w = max(least, min(total, CGFloat(bigWidth)))
+                        let beside = sessionBeside
+                        let both = besideWidths(total: total)
+                        let least = min(total, (beside ? both.browser : paneShown(total: total)) + EdgeHandle.width)
+                        let side = beside ? both.session + 7 : 0
+                        let w = max(least, min(total - side, CGFloat(bigWidth)))
                         HStack(spacing: 0) {
                             Color.clear.allowsHitTesting(false)
+                            if beside { sessionColumn(total: total, width: both.session, browser: both.browser) }
                             BigBrowserView(browser: b) { dx in
                                 if bigDragStart == nil { bigDragStart = Double(w) }
-                                bigWidth = Double(max(least, min(total, CGFloat(bigDragStart ?? bigWidth) - dx)).rounded())
+                                bigWidth = Double(max(least, min(total - side, CGFloat(bigDragStart ?? bigWidth) - dx)).rounded())
                             } ended: { bigDragStart = nil }
                                 .frame(width: w)
                         }
@@ -685,6 +693,44 @@ struct SessionsSidebarContainer<Content: View>: View {
     /// The widest the pane gets: the terminal keeps 420 points.
     private func paneMost(total: CGFloat) -> CGFloat {
         total - leftWidth - EdgeHandle.width - 420
+    }
+
+    /// In this session (⌘I) with the session's browser showing: its own column between the
+    /// terminal and the browser (Calvin, 2026-12-06: "I need to be able to see command I while I'm
+    /// seeing the browser").
+    private var sessionBeside: Bool {
+        panes.tool == SBToolPage.Kind.session.rawValue && shownBrowser != nil
+    }
+
+    /// ⌘I's width when it shows alone on the right: its own, never so wide that the terminal
+    /// gets less than 420 points (nor narrower than 320).
+    private func sessionAlone(total: CGFloat) -> CGFloat {
+        max(320, min(CGFloat(sessionWidth), paneMost(total: total)))
+    }
+
+    /// ⌘I's and the browser's widths when both show: what you dragged each to; when the terminal
+    /// would get less than 420 points, ⌘I gives way first (down to 320), then the browser (down to
+    /// its least).
+    private func besideWidths(total: CGFloat) -> (session: CGFloat, browser: CGFloat) {
+        let room = paneMost(total: total) - 7
+        var s = max(320, CGFloat(sessionWidth))
+        var b = max(SessionBrowser.minWidth, CGFloat(paneWidth))
+        if s + b > room { s = max(320, room - b) }
+        if s + b > room { b = max(SessionBrowser.minWidth, room - s) }
+        return (s, b)
+    }
+
+    /// ⌘I's column next to the browser, with its handle on the left (drag: its own width).
+    private func sessionColumn(total: CGFloat, width: CGFloat, browser: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ResizeHandle { dx in
+                if sessionDragStart == nil { sessionDragStart = Double(width) }
+                let most = max(320, paneMost(total: total) - 7 - browser)
+                sessionWidth = Double(max(320, min(most, CGFloat(sessionDragStart ?? sessionWidth) - dx)).rounded())
+            } ended: { sessionDragStart = nil }
+            ToolPaneView(page: panes.toolPage(.session)) { panes.tool = nil }
+                .frame(width: width)
+        }
     }
 
     /// The width of the sidebar and its divider (or the thin show-sidebar strip).
@@ -741,25 +787,39 @@ struct SessionsSidebarContainer<Content: View>: View {
                     }
                 }
             }
-            // In this session (⌘I), Changes or File: on the right, over the Doc while open.
-            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .session || kind == .diff || kind == .file {
+            // Changes or File: on the right, over the browser while open. In this session (⌘I) too
+            // when the session has no browser showing; with one, it is a column of its own (below).
+            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .diff || kind == .file || (kind == .session && !sessionBeside) {
+                let alone = kind == .session
                 ResizeHandle { dx in
-                    if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
-                    paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))
-                } ended: { paneDragStart = nil }
+                    if alone {
+                        if sessionDragStart == nil { sessionDragStart = Double(sessionAlone(total: total)) }
+                        sessionWidth = min(1400, max(320, (sessionDragStart ?? sessionWidth) - dx))
+                    } else {
+                        if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
+                        paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))
+                    }
+                } ended: { paneDragStart = nil; sessionDragStart = nil }
                 ToolPaneView(page: panes.toolPage(kind)) { panes.tool = nil }
-                    .frame(width: paneShown(total: total))
+                    .frame(width: alone ? sessionAlone(total: total) : paneShown(total: total))
             }
-            // The session's browser: on the right, from the top of the window to the bottom.
-            // Bigger: it is drawn over the window (above), and its place here stays empty, so the
-            // terminal keeps its size.
+            // The session's browser: on the right, from the top of the window to the bottom, with
+            // In this session (⌘I) left of it when that is open. Bigger: the browser (and ⌘I) are
+            // drawn over the window (above), and their place here stays empty, so the terminal
+            // keeps its size.
             else if let b = shownBrowser {
-                let w = paneShown(total: total)
+                let beside = sessionBeside
+                let both = besideWidths(total: total)
+                let w = beside ? both.browser : paneShown(total: total)
+                if beside {
+                    if b.big { Color.clear.frame(width: both.session + 7) }
+                    else { sessionColumn(total: total, width: both.session, browser: both.browser) }
+                }
                 EdgeHandle(name: "normal") { dx in
                     // Start from the width on screen (it can be less than the saved one), and save
-                    // the width you see.
+                    // the width you see. ⌘I next to it gives way first, down to 320.
                     if paneDragStart == nil { paneDragStart = Double(w) }
-                    let most = max(SessionBrowser.minWidth, paneMost(total: total))
+                    let most = max(SessionBrowser.minWidth, paneMost(total: total) - (beside ? 7 + 320 : 0))
                     paneWidth = Double(max(SessionBrowser.minWidth, min(most, CGFloat(paneDragStart ?? paneWidth) - dx)).rounded())
                 } ended: { paneDragStart = nil }
                 if b.big {

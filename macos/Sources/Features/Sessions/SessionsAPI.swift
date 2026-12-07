@@ -1407,7 +1407,9 @@ final class SessionsAPI {
                 var c = h.check
                 c["window_width"] = Double(h.window?.contentView?.bounds.width ?? 0)
                 return c } }
-            guard let name = req.json["name"] as? String else { return (200, ["handles": list()]) }
+            guard let name = req.json["name"] as? String else {
+                return (200, ["handles": list(), "tool_panes": SessionsAPI.toolHolders(front), "tool": SessionsDocPanes.shared.tool ?? ""])
+            }
             guard let h = handles.first(where: { $0.name == name }), let w = h.window else { return (404, ["error": "no handle \(name)", "handles": list()]) }
             let f = h.convert(h.bounds, to: nil)
             let at = CGFloat(req.json["at"] as? Double ?? 0.5)
@@ -1439,6 +1441,9 @@ final class SessionsAPI {
             }
             out["after"] = h.check
             out["handles"] = list()
+            // A tool page's place (In this session, Changes, File) in the front window: [[left x, width]].
+            out["tool_panes"] = SessionsAPI.toolHolders(front)
+            out["session_width_saved"] = UserDefaults.standard.double(forKey: "sessions.sessionpane.width")
             out["pane_width_saved"] = UserDefaults.standard.double(forKey: "sessions.docpane.width")
             out["big_width_saved"] = UserDefaults.standard.double(forKey: "sessions.browser.bigwidth")
             return (200, out)
@@ -1946,6 +1951,21 @@ final class SessionsAPI {
     static func surface(id: String?) -> Ghostty.SurfaceView? {
         guard let id else { return nil }
         return allSurfaces().first(where: { $0.id.uuidString == id })
+    }
+
+    /// For checks: where the tool pages' holders are in a window ([left x, width] each, left to right).
+    static func toolHolders(_ w: NSWindow?) -> [[Double]] {
+        var out: [[Double]] = []
+        func walk(_ v: NSView) {
+            if v is ToolWebHolder, !v.isHiddenOrHasHiddenAncestor {
+                let f = v.convert(v.bounds, to: nil)
+                out.append([Double(f.minX), Double(f.width)])
+                return
+            }
+            for s in v.subviews { walk(s) }
+        }
+        if let root = w?.contentView?.superview ?? w?.contentView { walk(root) }
+        return out.sorted { $0[0] < $1[0] }
     }
 
     /// The screen text of a terminal (with scrollback), the last `lines` lines.

@@ -132,9 +132,10 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if op == "draft" { store.pageHasYou = false }
             store.send(o)
         case "link":
-            // A web page opens in the session's browser, so the tool page makes room for it.
+            // A web page opens in the session's browser, so the tool page makes room for it. In
+            // this session (⌘I) stays: it shows next to the browser.
             guard let s = body["url"] as? String, let url = URL(string: s) else { return }
-            if SessionsDocPanes.belongsInBrowser(url) { SessionsDocPanes.shared.tool = nil }
+            if SessionsDocPanes.belongsInBrowser(url), kind != .session { SessionsDocPanes.shared.tool = nil }
             SessionsLinkOpener.open(url)
         case "close":
             SessionsDocPanes.shared.tool = nil

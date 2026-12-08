@@ -13,6 +13,10 @@
    "re": "^\\s*esc to cancel(\\s{2,}\\S.*)?\\s*$",
    "flags": ""
   },
+  "piWorking": {
+   "re": "^\\s*─+\\s*[⠁-⣿]\\s+\\S.*─{3,}\\s*$",
+   "flags": ""
+  },
   "brailleSpinner": {
    "re": "^\\s*[⠁-⣿]\\s+\\S",
    "flags": ""

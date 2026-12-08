@@ -12,6 +12,9 @@ enum SBScreen {
     /// braille spinner in front of what it thinks. Newer versions put the mode and model on the
     /// same line ("esc to cancel   auto · Gemini 4 Neon · high").
     static let agyWorking = SBRules.screen("agyWorking")
+    /// Pi while it works: a braille spinner and what it does inside the rule over its prompt
+    /// ("── ⠴ Working ─────").
+    static let piWorking = SBRules.screen("piWorking")
     static let brailleSpinner = SBRules.screen("brailleSpinner")
     static let permission = SBRules.screen("permission")
     static let noise = SBRules.screen("noise")
@@ -149,16 +152,24 @@ enum SBScreen {
     static func state(_ screen: String) -> String {
         let last = Array(lines(screen).filter { !strip($0).isEmpty }.suffix(25))
         if matches(permission, last.joined(separator: "\n")) { return "permission" }
-        for l in last.suffix(12) where matches(spinner, l) || matches(codexWorking, l) || matches(agyWorking, l) { return "working" }
+        for l in last.suffix(12) where matches(spinner, l) || matches(codexWorking, l) || matches(agyWorking, l) || matches(piWorking, l) { return "working" }
         return "idle"
     }
 
     /// The agent's own "working" line (spinner and what it does).
     static func workingLine(_ screen: String) -> String {
-        for l in lines(screen).filter({ !strip($0).isEmpty }).reversed() where matches(spinner, l) || matches(codexWorking, l) || matches(brailleSpinner, l) {
-            return strip(l)
+        for l in lines(screen).filter({ !strip($0).isEmpty }).reversed() where matches(spinner, l) || matches(codexWorking, l) || matches(brailleSpinner, l) || matches(piWorking, l) {
+            return matches(piWorking, l) ? piLine(l) : strip(l)
         }
         return ""
+    }
+
+    /// Pi's working line is inside a rule, after a spinner: what it does without them, and nothing
+    /// for its plain "Working" (the row already says Working).
+    static func piLine(_ l: String) -> String {
+        var t = strip(l.trimmingCharacters(in: CharacterSet(charactersIn: "─ ")))
+        if let c = t.unicodeScalars.first, (0x2801...0x28FF).contains(c.value) { t = strip(String(t.unicodeScalars.dropFirst())) }
+        return t == "Working" ? "" : t
     }
 
     /// Claude's terminal title without its status mark (✳, spinner); nil for a shell

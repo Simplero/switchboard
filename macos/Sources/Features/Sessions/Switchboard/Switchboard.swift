@@ -311,7 +311,7 @@ final class Switchboard {
     /// the session has a name given in Switchboard. The same /rename name again changes nothing,
     /// so a name you give in Switchboard later stays.
     private func followRename(_ e: inout SBEntry, _ title: String?) {
-        guard e.agent == "claude" || e.agent == "agy", let t = title, !t.isEmpty, t != e.rename_seen else { return }
+        guard e.agent == "claude" || e.agent == "agy" || e.agent == "pi", let t = title, !t.isEmpty, t != e.rename_seen else { return }
         // Antigravity's names were not read before: the first one seen does not undo a name
         // you gave here. Only a /rename after that renames it.
         if e.agent == "agy", e.rename_seen == nil, e.custom_name == true { e.rename_seen = t; return }
@@ -319,7 +319,7 @@ final class Switchboard {
         // is not a /rename: the session keeps its name.
         if e.agent == "claude", SBBackground.isAutoBranchTitle(t), !(e.name ?? "").isEmpty { e.rename_seen = t; return }
         if e.custom_name == true, e.name != t {
-            SessionSwitchLog.did("“\(e.name ?? "")” is now “\(t)”: it was renamed in \(e.agent == "agy" ? "Antigravity" : "Claude")")
+            SessionSwitchLog.did("“\(e.name ?? "")” is now “\(t)”: it was renamed in \(e.agent == "agy" ? "Antigravity" : e.agent == "pi" ? "Pi" : "Claude")")
             e.name = t
         }
         e.rename_seen = t
@@ -378,6 +378,7 @@ final class Switchboard {
         case "agy":
             if let m = e.machine { return SBMachines.all.first(where: { $0.name == m }).flatMap { SBMachines.title(host: $0.host, e.session_id) } }
             return SBBackground.agyTitle(e.session_id)
+        case "pi": return e.machine == nil ? SBBackground.piSession(e.session_id)?.title : nil
         default: return nil
         }
     }
@@ -387,8 +388,12 @@ final class Switchboard {
     /// the conversation ("… (Branch)") does not replace the name the session has.
     private func sessionName(_ e: SBEntry, transcriptTitle: String?, terminalTitle: String) -> String {
         if e.agent == "claude", SBBackground.isAutoBranchTitle(transcriptTitle), let n = e.name, !n.isEmpty { return n }
-        if e.agent == "claude" || e.agent == "agy", let t = transcriptTitle, !t.isEmpty { return t }
-        if let t = SBScreen.cleanTerminalTitle(terminalTitle) { return t }
+        if e.agent == "claude" || e.agent == "agy" || e.agent == "pi", let t = transcriptTitle, !t.isEmpty { return t }
+        // Pi's title is "π - <name> - <folder>", or "π - <folder>" with no name: only a name counts.
+        if e.agent == "pi", terminalTitle.hasPrefix("π - ") {
+            let parts = terminalTitle.dropFirst(4).components(separatedBy: " - ")
+            if parts.count >= 2, let t = SBScreen.cleanTerminalTitle(parts.dropLast().joined(separator: " - ")) { return t }
+        } else if let t = SBScreen.cleanTerminalTitle(terminalTitle) { return t }
         if let t = e.summary?.title.map(SBScreen.strip), !t.isEmpty { return t }
         let b = basename(e.cwd)
         return b.isEmpty ? "untitled" : b
@@ -1389,7 +1394,8 @@ final class Switchboard {
             "bl": br?.v == 3 ? [] : br?.later ?? [], "bd": br?.drift == true, "ba": Int(br?.at ?? 0), "pr": prs,
             // A Claude login belongs to Claude sessions only: Codex, Grok and Antigravity show their own
             // name there, and a login card's filter does not list them.
-            "lg": e.agent == "shell" ? NSNull() as Any : (e.agent == "claude" || e.agent == nil ? SBLogins.short(e.login_dir) : Self.otherAgents[e.agent!]?.name ?? e.agent!) as Any,
+            "lg": e.agent == "shell" ? NSNull() as Any : (e.agent == "claude" || e.agent == nil ? SBLogins.short(e.login_dir)
+                : e.agent == "pi" ? "Pi · " + SBLogins.short(e.login_dir) : Self.otherAgents[e.agent!]?.name ?? e.agent!) as Any,
             "ld": e.agent == "claude" || e.agent == nil ? n(e.login_dir) : NSNull(), "a": n(e.agent),
             "st": st, "u": s?.urgent == true, "ns": String(ns.prefix(160)), "t": note != nil ? "" : String((s?.title ?? "").prefix(60)),
             "sd": String((s?.said ?? "").prefix(300)), "lm": String((e.last_message ?? "").prefix(300)),
@@ -1657,6 +1663,19 @@ final class Switchboard {
         return pre + "env \(unsetLogin)-u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_ENTRYPOINT claude"
     }
 
+    /// Pi (pi.dev) with its Claude Code extension (pi-claude-code), on conversation `sid` (new or
+    /// to resume, in the folder it runs in). Claude's login for it: PI_CLAUDE_CODE_CONFIG_DIR, which
+    /// the extension gives Claude Code as CLAUDE_CONFIG_DIR; ~/.claude is Claude's default (no
+    /// variable). SWITCHBOARD_PI_SESSION says the id again: Pi blanks its command line on a Mac.
+    static func piLaunch(_ loginDir: String?, sid: String) -> String {
+        let d = SBLogins.norm(loginDir)
+        let login = d == "~/.claude" ? "-u PI_CLAUDE_CODE_CONFIG_DIR " : "PI_CLAUDE_CODE_CONFIG_DIR=\(shellQuote(SBPaths.expand(d))) "
+        // A test copy runs stand-ins for the other agents (SWITCHBOARD_AGENT_BIN).
+        let bin = ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_BIN"].map { $0 + "/" } ?? ""
+        return "env -u CLAUDE_CONFIG_DIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDECODE -u CLAUDE_CODE_CHILD_SESSION "
+            + "-u CLAUDE_CODE_ENTRYPOINT \(login)SWITCHBOARD_PI_SESSION=\(sid) \(bin)pi --session-id \(sid)"
+    }
+
     static func shellQuote(_ s: String) -> String {
         if s.range(of: #"^[A-Za-z0-9@%+=:,./_-]+$"#, options: .regularExpression) != nil { return s }
         return "'" + s.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
@@ -1666,6 +1685,9 @@ final class Switchboard {
         if let name = e.machine {
             // On another machine: attach to it there (it may still run), else resume it there.
             guard let sid = e.session_id, let m = SBMachines.named(name) else { return nil }
+            if e.agent == "pi" {
+                return SBMachines.attachCommand(m, sid: sid, login: e.login_dir ?? "~/.claude", folder: e.cwd ?? "~", mode: "resume", agent: "pi")
+            }
             if e.agent != "claude" {
                 guard Self.otherAgents[e.agent ?? ""] != nil else { return nil }
                 return SBMachines.attachCommand(m, sid: sid, login: "-", folder: e.cwd ?? "~", mode: "resume", agent: e.agent ?? "")
@@ -1676,8 +1698,9 @@ final class Switchboard {
             // In tmux on this Mac: attach to its tmux session when it runs (nothing starts again),
             // else resume the conversation in a new one.
             let id = SBLocalTmux.running(e, fresh: true) ?? e.session_id ?? start
-            if e.agent == "claude" {
-                return SBMachines.attachCommand(SBLocalTmux.machine, sid: id, login: e.login_dir ?? "~/.claude", folder: e.cwd ?? "~", mode: "resume")
+            if e.agent == "claude" || e.agent == "pi" {
+                return SBMachines.attachCommand(SBLocalTmux.machine, sid: id, login: e.login_dir ?? "~/.claude", folder: e.cwd ?? "~", mode: "resume",
+                                                agent: e.agent ?? "claude")
             }
             guard Self.otherAgents[e.agent ?? ""] != nil else { return nil }
             return SBMachines.attachCommand(SBLocalTmux.machine, sid: id, login: "-", folder: e.cwd ?? "~", mode: "resume", agent: e.agent ?? "")
@@ -1692,6 +1715,7 @@ final class Switchboard {
             case "grok": return "\(bin)grok --yolo --resume \(sid)"
             case "agy": return "\(bin)agy --dangerously-skip-permissions --conversation \(sid)"
             case "opencode": return "\(bin)opencode --session \(sid)"
+            case "pi": return Self.piLaunch(e.login_dir, sid: sid)
             default: break
             }
         }
@@ -1765,6 +1789,17 @@ final class Switchboard {
             return await newLocalTmux(msg["agent"] as? String ?? "claude", login: msg["login"] as? String ?? "~/.claude",
                                       focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String, prompt: msg["prompt"] as? String,
                                       name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
+        }
+        // Claude in Pi: Pi runs, its Claude model goes through Claude Code with the login you chose.
+        if msg["agent"] as? String == "pi" {
+            let login = msg["login"] as? String ?? "~/.claude"
+            if let m = msg["machine"] as? String, !m.isEmpty {
+                return await newRemoteClaude(m, login: login, focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
+                                             prompt: msg["prompt"] as? String, name: msg["name"] as? String,
+                                             files: msg["files"] as? [String] ?? [], agent: "pi")
+            }
+            return newPi(login, focus: msg["select"] as? Bool ?? true, cwd: msg["cwd"] as? String,
+                         prompt: msg["prompt"] as? String, name: msg["name"] as? String, files: msg["files"] as? [String] ?? [])
         }
         if let kind = msg["agent"] as? String, kind != "claude" {
             if let m = msg["machine"] as? String, !m.isEmpty {
@@ -2356,7 +2391,7 @@ final class Switchboard {
         }
         if let start = e.tmux, SBLocalTmux.available {
             if e.session_id != nil, let c = resumeCommand(e) { return (c, false, nil) }
-            return (SBMachines.attachCommand(SBLocalTmux.machine, sid: start, login: kind == "claude" ? (e.login_dir ?? "~/.claude") : "-",
+            return (SBMachines.attachCommand(SBLocalTmux.machine, sid: start, login: kind == "claude" || kind == "pi" ? (e.login_dir ?? "~/.claude") : "-",
                                              folder: e.cwd ?? "~", mode: "new", agent: kind), true, nil)
         }
         // In the terminal itself. Its shell has the login it started with; say the login again, so it
@@ -2369,6 +2404,12 @@ final class Switchboard {
             var c = Self.claudeLaunch(login) + " --session-id \(sid) --dangerously-skip-permissions"
             if e.custom_name == true, let label = Self.sessionLabel(e.name) { c += " --name " + Self.shellQuote(label) }
             return (pre + c, true, sid)
+        }
+        if kind == "pi" {
+            let sid = UUID().uuidString.lowercased()
+            var c = Self.piLaunch(login, sid: sid)
+            if e.custom_name == true, let label = Self.sessionLabel(e.name) { c += " --name " + Self.shellQuote(label) }
+            return (c, true, sid)
         }
         guard let agent = Self.otherAgents[kind] else { return nil }
         let bin = ProcessInfo.processInfo.environment["SWITCHBOARD_AGENT_BIN"].map { $0 + "/" } ?? ""
@@ -3720,9 +3761,36 @@ final class Switchboard {
 
     /// A new Claude session on another machine (a Linux box): Claude runs there in a tmux session, this
     /// Mac shows it in a terminal over ssh. The first message and the files you added go there first.
+    /// `agent` "pi": Pi runs there instead, with that Claude login.
     func newRemoteClaude(_ machine: String, login loginDir: String, focus: Bool = true, cwd: String? = nil, prompt: String? = nil,
-                         name: String? = nil, files: [String] = []) async -> (ok: Bool, message: String, surface: String?) {
-        await newRemote("claude", on: machine, login: loginDir, focus: focus, cwd: cwd, prompt: prompt, name: name, files: files)
+                         name: String? = nil, files: [String] = [], agent: String = "claude") async -> (ok: Bool, message: String, surface: String?) {
+        await newRemote(agent == "pi" ? "pi" : "claude", on: machine, login: loginDir, focus: focus, cwd: cwd, prompt: prompt, name: name, files: files)
+    }
+
+    /// A new Pi session on this Mac (see piLaunch), with a Claude login. It starts on an id made
+    /// here, so its row has its id at once; the name you gave is Pi's name for it too (--name).
+    func newPi(_ loginDir: String, focus: Bool = true, cwd: String? = nil, prompt: String? = nil,
+               name: String? = nil, files: [String] = []) -> (ok: Bool, message: String, surface: String?) {
+        let folder = SBPaths.expand(cwd ?? Self.defaultFolder)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDir), isDir.boolValue else {
+            return (false, "The folder \(cwd ?? folder) does not exist.", nil)
+        }
+        let sid = UUID().uuidString.lowercased()
+        var command = Self.piLaunch(loginDir, sid: sid)
+        let label = Self.sessionLabel(name)
+        if let label { command += " --name " + Self.shellQuote(label) }
+        let text = Self.firstMessage(prompt, files: files)
+        if !text.isEmpty {
+            guard let arg = Self.promptArgument(text) else { return (false, "Could not save the first message.", nil) }
+            command += " " + arg
+        }
+        guard let sf = openAgentTerminal(cwd: folder, command: command, loginDir: nil, focus: focus) else {
+            return (false, "Switchboard could not open a terminal.", nil)
+        }
+        if let label { pendingNames[sf] = (label, now) }
+        if focus { SessionsAPI.focusTerminal(sf) }
+        return (true, "Started Pi.", sf)
     }
 
     /// A new Codex, Grok or Antigravity session on another machine, the same way as Claude. They
@@ -3770,15 +3838,15 @@ final class Switchboard {
         var folder = (cwd ?? Self.defaultFolder).trimmingCharacters(in: .whitespacesAndNewlines)
         if folder.isEmpty { folder = Self.defaultFolder }
         let label = Self.sessionLabel(name)
-        let renameTo = kind == "claude" ? label : remoteAgentName(label, folder: folder, sid: sid)
+        let renameTo = kind == "claude" || kind == "pi" ? label : remoteAgentName(label, folder: folder, sid: sid)
         let command = SBMachines.attachCommand(m, sid: sid, login: loginDir, folder: folder, mode: "new", first: first, name: renameTo, agent: kind)
         guard let sf = openAgentTerminal(cwd: "~", command: command, loginDir: nil, focus: focus) else {
             return (false, "Switchboard could not open a terminal.", nil)
         }
         if let label { pendingNames[sf] = (label, now) }
         if focus { SessionsAPI.focusTerminal(sf) }
-        if kind != "claude" { learnAlias(m, sid) }
-        let what = kind == "claude" ? "" : (Self.otherAgents[kind]?.name ?? kind) + " "
+        if kind != "claude" && kind != "pi" { learnAlias(m, sid) }
+        let what = kind == "claude" ? "" : kind == "pi" ? "Pi " : (Self.otherAgents[kind]?.name ?? kind) + " "
         return (true, "Started \(what)on \(m.name).", sf)
     }
 
@@ -3800,7 +3868,7 @@ final class Switchboard {
     /// helper as on another machine; this Mac's terminal attaches to it with no ssh.
     func newLocalTmux(_ kind: String, login loginDir: String, focus: Bool = true, cwd: String? = nil, prompt: String? = nil,
                       name: String? = nil, files: [String] = []) async -> (ok: Bool, message: String, surface: String?) {
-        guard kind == "claude" || Self.otherAgents[kind] != nil else { return (false, "Switchboard cannot start “\(kind)”.", nil) }
+        guard kind == "claude" || kind == "pi" || Self.otherAgents[kind] != nil else { return (false, "Switchboard cannot start “\(kind)”.", nil) }
         guard SBLocalTmux.available else { return (false, "This Mac has no tmux. Install it with Homebrew (brew install tmux).", nil) }
         let folder = SBPaths.expand(cwd ?? Self.defaultFolder)
         var isDir: ObjCBool = false
@@ -3822,15 +3890,15 @@ final class Switchboard {
             first = path
         }
         let label = Self.sessionLabel(name)
-        let renameTo = kind == "claude" ? label : remoteAgentName(label, folder: folder, sid: sid)
-        let command = SBMachines.attachCommand(SBLocalTmux.machine, sid: sid, login: kind == "claude" ? loginDir : "-", folder: folder,
+        let renameTo = kind == "claude" || kind == "pi" ? label : remoteAgentName(label, folder: folder, sid: sid)
+        let command = SBMachines.attachCommand(SBLocalTmux.machine, sid: sid, login: kind == "claude" || kind == "pi" ? loginDir : "-", folder: folder,
                                                mode: "new", first: first, name: renameTo, agent: kind)
         guard let sf = openAgentTerminal(cwd: folder, command: command, loginDir: nil, focus: focus) else {
             return (false, "Switchboard could not open a terminal.", nil)
         }
         if let label { pendingNames[sf] = (label, now) }
         if focus { SessionsAPI.focusTerminal(sf) }
-        return (true, "Started \(kind == "claude" ? "Claude" : Self.otherAgents[kind]?.name ?? kind) in tmux.", sf)
+        return (true, "Started \(kind == "claude" ? "Claude" : kind == "pi" ? "Pi" : Self.otherAgents[kind]?.name ?? kind) in tmux.", sf)
     }
 
     /// After a start: the sessions on this Mac that kept running in tmux while Switchboard did not

@@ -232,15 +232,23 @@ def screen_state(screen):
     if R.permission.search("\n".join(last)):
         return "permission"
     for l in last[-12:]:
-        if R.spinner.search(l) or R.codexWorking.search(l) or R.agyWorking.search(l):
+        if R.spinner.search(l) or R.codexWorking.search(l) or R.agyWorking.search(l) or R.piWorking.search(l):
             return "working"
     return "idle"
 
 
+def pi_line(l):
+    """Pi's working line without its rule and spinner; nothing for a plain "Working" (SBScreen.piLine)."""
+    t = l.strip("─ ").strip()
+    if t and 0x2801 <= ord(t[0]) <= 0x28FF:
+        t = t[1:].strip()
+    return "" if t == "Working" else t
+
+
 def working_line(screen):
     for l in reversed([l for l in lines(screen) if l.strip()]):
-        if R.spinner.search(l) or R.codexWorking.search(l) or R.brailleSpinner.search(l):
-            return l.strip()
+        if R.spinner.search(l) or R.codexWorking.search(l) or R.brailleSpinner.search(l) or R.piWorking.search(l):
+            return pi_line(l) if R.piWorking.search(l) else l.strip()
     return ""
 
 

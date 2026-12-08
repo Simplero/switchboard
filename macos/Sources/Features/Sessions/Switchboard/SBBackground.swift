@@ -76,9 +76,9 @@ enum SBBackground {
         var out: [Agent] = []
         for (tty, p) in best {
             let pid = Int(p.pid)
-            let loginDir = SBLogins.norm(p.env["CLAUDE_CONFIG_DIR"])
+            let loginDir = loginOf(kind: p.kind, p.env)
             let argSid = sessionIDArgument(kind: p.kind, p.args)
-            let fileSid = liveSessionID(kind: p.kind, loginDir: loginDir, pid: p.pid)
+            let fileSid = liveSessionID(kind: p.kind, loginDir: loginDir, pid: p.pid, env: p.env)
             let sid = fileSid ?? argSid
             lock.lock()
             var slow = slowCache[pid]
@@ -90,8 +90,10 @@ enum SBBackground {
                 slowCache[pid] = slow
                 lock.unlock()
             }
-            let t: (title: String?, mtime: Double?) = p.kind == "claude" ? transcript(sid) : p.kind == "agy" ? (agyTitle(sid), agyMtime(sid)) : (nil, nil)
-            let more: (model: String?, cwd: String?) = p.kind == "claude" ? transcriptDetails(sid) : (nil, nil)
+            let pi = p.kind == "pi" ? piSession(sid) : nil
+            let t: (title: String?, mtime: Double?) = p.kind == "claude" ? transcript(sid) : p.kind == "agy" ? (agyTitle(sid), agyMtime(sid))
+                : p.kind == "pi" ? (pi?.title, pi?.mtime) : (nil, nil)
+            let more: (model: String?, cwd: String?) = p.kind == "claude" ? transcriptDetails(sid) : p.kind == "pi" ? (pi?.model, nil) : (nil, nil)
             out.append(Agent(pid: pid, kind: p.kind, tty: tty, loginDir: loginDir, sid: sid, cwd: slow?.cwd,
                              branch: slow?.branch, transcriptTitle: t.title, transcriptMtime: t.mtime,
                              tmux: inTmux[tty], model: more.model, lastCwd: more.cwd))
@@ -99,6 +101,13 @@ enum SBBackground {
         let machines = SBMachines.all
         for (tty, r) in remote where best[tty] == nil {
             let name = machines.first(where: { $0.host == r.a.host })?.name ?? r.a.host
+            if r.a.kind == "pi" {
+                // Pi there: it starts on the id Switchboard made (--session-id), with the login it was given.
+                // Its session file stays there: the name is the one you gave, its screen says how it is.
+                out.append(Agent(pid: Int(r.pid), kind: "pi", tty: tty, loginDir: SBLogins.norm(r.a.login), sid: r.a.sid,
+                                 cwd: r.a.folder, branch: nil, transcriptTitle: nil, transcriptMtime: nil, machine: name))
+                continue
+            }
             if r.a.kind != "claude" {
                 // Codex, Grok or Antigravity there: its own id once the helper there found it
                 // (until then the terminal is the session). Its history syncs back, its screen is here.
@@ -136,10 +145,11 @@ enum SBBackground {
         }
         return best.compactMap { dev, p in
             let pid = Int(p.pid)
-            let loginDir = SBLogins.norm(p.env["CLAUDE_CONFIG_DIR"])
-            let fileSid = liveSessionID(kind: p.kind, loginDir: loginDir, pid: p.pid)
+            let loginDir = loginOf(kind: p.kind, p.env)
+            let fileSid = liveSessionID(kind: p.kind, loginDir: loginDir, pid: p.pid, env: p.env)
             guard let sid = fileSid ?? sessionIDArgument(kind: p.kind, p.args) else { return nil }
-            let t: (title: String?, mtime: Double?) = p.kind == "claude" ? transcript(sid) : (nil, nil)
+            let pi = p.kind == "pi" ? piSession(sid) : nil
+            let t: (title: String?, mtime: Double?) = p.kind == "claude" ? transcript(sid) : p.kind == "pi" ? (pi?.title, pi?.mtime) : (nil, nil)
             return Agent(pid: pid, kind: p.kind, tty: "dev:\(dev)", loginDir: loginDir, sid: sid, cwd: SBProcesses.cwd(p.pid),
                          branch: nil, transcriptTitle: t.title, transcriptMtime: t.mtime)
         }
@@ -155,14 +165,105 @@ enum SBBackground {
     /// The conversation an agent process runs now, from a file it keeps: Claude's session file,
     /// Antigravity's presence lock, Codex's thread lock, Grok's list of running sessions.
     /// A new Codex or Grok session has no id on its command line, so this is how its row gets one.
-    static func liveSessionID(kind: String, loginDir: String, pid: pid_t) -> String? {
+    static func liveSessionID(kind: String, loginDir: String, pid: pid_t, env: [String: String] = [:]) -> String? {
         switch kind {
         case "claude": return claudeSessionFile(loginDir, Int(pid))
         case "agy": return SBProcesses.agyConversation(pid)
         case "codex": return codexSession(pid)
         case "grok": return grokSession(pid)
+        case "pi": return piSessionID(pid, env)
         default: return nil
         }
+    }
+
+    /// The login an agent process runs with. Pi's Claude login is PI_CLAUDE_CODE_CONFIG_DIR (the
+    /// pi-claude-code extension passes it on as CLAUDE_CONFIG_DIR), else the one it inherited.
+    static func loginOf(kind: String, _ env: [String: String]) -> String {
+        if kind == "pi", let d = env["PI_CLAUDE_CODE_CONFIG_DIR"], !d.isEmpty { return SBLogins.norm(d) }
+        return SBLogins.norm(env["CLAUDE_CONFIG_DIR"])
+    }
+
+    // MARK: Pi
+
+    /// Pi's sessions: ~/.pi/agent/sessions/--<folder>--/<time>_<id>.jsonl.
+    static var piRoot: String { agentHome + "/.pi/agent/sessions" }
+
+    /// The conversation a Pi process runs. Switchboard starts Pi with --session-id <id> and the same
+    /// id in SWITCHBOARD_PI_SESSION: on a Mac Pi blanks its command line, its environment stays.
+    /// Else (a Pi you started yourself): the newest session file of its folder since it started.
+    static func piSessionID(_ pid: pid_t, _ env: [String: String]) -> String? {
+        if let s = env["SWITCHBOARD_PI_SESSION"], SBConversation.safeID(s) { return s }
+        guard let cwd = SBProcesses.cwd(pid), let started = SBProcesses.startTime(pid) else { return nil }
+        let dir = piRoot + "/--" + String(cwd.drop(while: { $0 == "/" })).replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-") + "--"
+        let fm = FileManager.default
+        var best: (id: String, mtime: Double)?
+        for f in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where f.hasSuffix(".jsonl") {
+            guard let us = f.firstIndex(of: "_"),
+                  let m = ((try? fm.attributesOfItem(atPath: dir + "/" + f))?[.modificationDate] as? Date)?.timeIntervalSince1970,
+                  m >= started - 2, best == nil || m > best!.mtime else { continue }
+            let id = String(f[f.index(after: us)...].dropLast(".jsonl".count))
+            if SBConversation.safeID(id) { best = (id, m) }
+        }
+        return best?.id
+    }
+
+    nonisolated(unsafe) private static var piPaths: [String: (path: String?, at: Double)] = [:]
+    nonisolated(unsafe) private static var piCache: [String: (mtime: Double, title: String?, model: String?)] = [:]
+
+    /// A Pi conversation's file on this Mac.
+    static func piFile(_ sid: String) -> String? {
+        guard SBConversation.safeID(sid) else { return nil }
+        let fm = FileManager.default
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        let hit = piPaths[sid]
+        lock.unlock()
+        if let p = hit?.path, fm.fileExists(atPath: p) { return p }
+        if let hit, hit.path == nil, now - hit.at < 10 { return nil }   // looked a moment ago
+        let suffix = "_" + sid + ".jsonl"
+        var found: String?
+        for d in (try? fm.contentsOfDirectory(atPath: piRoot)) ?? [] {
+            if let f = ((try? fm.contentsOfDirectory(atPath: piRoot + "/" + d)) ?? []).first(where: { $0.hasSuffix(suffix) }) {
+                found = piRoot + "/" + d + "/" + f
+                break
+            }
+        }
+        lock.lock()
+        if piPaths.count > 200 { piPaths = [:] }
+        piPaths[sid] = (found, now)
+        lock.unlock()
+        return found
+    }
+
+    private static let piNameRE = try! NSRegularExpression(pattern: #""type":"session_info"[^\n]*?"name":"((?:[^"\\]|\\.)*)""#)
+
+    /// A Pi conversation's name (/name, --name: its last session_info), the model of its last
+    /// answer, and when its file last changed.
+    static func piSession(_ sid: String?) -> (title: String?, model: String?, mtime: Double)? {
+        guard let sid, let path = piFile(sid),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let m = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 else { return nil }
+        lock.lock()
+        let hit = piCache[sid]
+        lock.unlock()
+        if let hit, hit.mtime == m { return (hit.title, hit.model, m) }
+        var title: String?, model: String?
+        if let fh = FileHandle(forReadingAtPath: path) {
+            let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            // The name is near the start (--name) or anywhere after it (/name): the start and the end.
+            let head = String(decoding: (try? fh.read(upToCount: 65_536)) ?? Data(), as: UTF8.self)
+            try? fh.seek(toOffset: size > 300_000 ? size - 300_000 : 0)
+            let tail = size > 65_536 ? String(decoding: fh.readDataToEndOfFile(), as: UTF8.self) : ""
+            try? fh.close()
+            title = lastMatch(piNameRE, tail) ?? lastMatch(piNameRE, head)
+            model = lastMatch(modelRE, tail) ?? lastMatch(modelRE, head)
+        }
+        lock.lock()
+        if piCache.count > 200 { piCache = [:] }
+        piCache[sid] = (m, title, model)
+        lock.unlock()
+        return (title, model, m)
     }
 
     nonisolated(unsafe) private static var codexIDs: [pid_t: (locks: [String], id: String?, at: Double)] = [:]
@@ -293,6 +394,8 @@ enum SBBackground {
             case "agy":
                 if a == "--conversation", let n = next, !n.hasPrefix("-") { found = n }
                 if a.hasPrefix("--conversation=") { found = String(a.dropFirst("--conversation=".count)) }
+            case "pi":
+                if a == "--session-id" || a == "--session", let n = next, !n.hasPrefix("-"), SBConversation.safeID(n) { found = n }
             case "opencode":
                 if a == "--session" || a == "-s", let n = next, !n.hasPrefix("-") { found = n }
                 if a.hasPrefix("--session=") { found = String(a.dropFirst("--session=".count)) }
@@ -312,6 +415,7 @@ enum SBBackground {
             if let dev = SBProcesses.ttyDevice(pid), notOn.contains(dev) { return false }
             guard let (args, env) = SBProcesses.argsAndEnv(pid), SBProcesses.agentKind(args) == kind else { return false }
             if sessionIDArgument(kind: kind, args) == sid { return true }
+            if kind == "pi" { return env["SWITCHBOARD_PI_SESSION"] == sid }
             return kind == "claude" && claudeSessionFile(SBLogins.norm(env["CLAUDE_CONFIG_DIR"]), Int(pid)) == sid
         }
         if let h = hint, h > 0, SBProcesses.isAlive(h), matches(pid_t(h)) { return h }

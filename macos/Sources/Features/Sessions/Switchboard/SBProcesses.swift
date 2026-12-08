@@ -60,6 +60,9 @@ enum SBProcesses {
             guard let a = next() else { break }
             args.append(a)
         }
+        // A program that renames itself (Pi: process.title) blanks its arguments in place: the
+        // NULs that are left go before the environment, which is still there.
+        while i < size && buf[i] == 0 { i += 1 }
         var env: [String: String] = [:]
         while let e = next(), !e.isEmpty {
             if let eq = e.firstIndex(of: "=") {
@@ -102,6 +105,14 @@ enum SBProcesses {
             if !path.isEmpty { out.append(path) }
         }
         return out
+    }
+
+    /// When a process started (seconds since 1970).
+    static func startTime(_ pid: pid_t) -> Double? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000
     }
 
     /// The parent of a process.
@@ -234,10 +245,11 @@ enum SBProcesses {
         }
     }
 
-    static let agents: Set<String> = ["claude", "codex", "opencode", "grok", "agy", "antigravity"]
+    static let agents: Set<String> = ["claude", "codex", "opencode", "grok", "agy", "antigravity", "pi"]
 
-    /// Which coding agent a command line is (claude, codex, opencode, grok, agy), or nil.
-    /// agy is Google's Antigravity CLI; its program is called antigravity.
+    /// Which coding agent a command line is (claude, codex, opencode, grok, agy, pi), or nil.
+    /// agy is Google's Antigravity CLI; its program is called antigravity. Pi (pi.dev) runs on
+    /// node and names itself "pi" once it runs, which blanks the rest of its command line.
     /// One-shot runs (claude -p, codex exec, opencode run, …) are not sessions.
     static func agentKind(_ args: [String]) -> String? {
         guard !args.isEmpty else { return nil }
@@ -252,6 +264,11 @@ enum SBProcesses {
         if first == "claude" && (args.contains("-p") || args.contains(where: { $0.hasPrefix("--print") })) { return nil }
         if first == "codex" && rest.contains(where: { ["exec", "app-server", "mcp", "proto"].contains($0) }) { return nil }
         if first == "opencode" && rest.contains(where: { ["run", "serve", "mcp"].contains($0) }) { return nil }
+        if first == "pi" {
+            if args.contains(where: { ["-p", "--print", "--mode", "--list-models", "--export"].contains($0) || $0.hasPrefix("--mode=") }) { return nil }
+            let sub: Set<String> = ["install", "remove", "uninstall", "update", "list", "config", "auth", "mcp"]
+            if let a = args.dropFirst(restStart).first, sub.contains(a) { return nil }
+        }
         if first == "antigravity" { first = "agy" }
         if first == "agy" {
             if args.contains(where: { ["-p", "--print", "--prompt"].contains($0) || $0.hasPrefix("--print=") || $0.hasPrefix("--prompt=") }) { return nil }

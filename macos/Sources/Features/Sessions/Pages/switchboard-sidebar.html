@@ -435,6 +435,7 @@ svg{flex-shrink:0}
     <div class="pick" id="nfmachrow" hidden><span class="lbl">Machine</span><span class="logins" id="nfmachines"></span></div>
     <div class="pick"><span class="lbl">Folder</span><button id="dirbtn" class="dirbtn" data-nf="folder" title="The folder this session starts in. Click to pick another one. The next session starts in ~/Simplero again."></button></div>
     <div class="pick"><span class="lbl">Agent</span><span class="logins" id="nfagents"></span></div>
+    <div class="pick" id="nfpirow" hidden><span class="lbl">Run</span><span class="logins" id="nfpi"></span></div>
     <div class="pick" id="nfloginrow"><span class="lbl">Login</span><span class="logins" id="nflogins"></span></div>
     <div class="pick" id="nftmuxrow" hidden><span class="lbl">Keep</span><span class="logins" id="nftmux"></span></div>
     <div class="sub" id="nfsub"></div>
@@ -1071,7 +1072,7 @@ function itemHTML(s, ci){
     </span></div>`;
 }
 
-const AGENT_NAMES = {claude: 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', agy: 'Antigravity'};
+const AGENT_NAMES = {claude: 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi'};
 // The words around a match: \uE000 and \uE001 mark the words you searched for.
 function snipHTML(sn){ return esc(sn || '').replace(/\uE000/g, '<mark>').replace(/\uE001/g, '</mark>'); }
 // A search result that matched inside its conversation.
@@ -1825,7 +1826,12 @@ const BASE_LOGINS = [['~/.claude','simplero.com'],['~/.claude-ccl','corre.li'],[
 const loginList = () => data?.logins?.length ? data.logins.map(l => [l.d, l.lg]) : BASE_LOGINS;
 let LOGINS = BASE_LOGINS.map(l => l[0]);
 // The login is remembered: you often use up one subscription before the next.
-const nf = {open: false, agent: 'claude', login: null, machine: '', tmux: false, files: [], sent: null};
+const nf = {open: false, agent: 'claude', login: null, machine: '', tmux: false, pi: false, files: [], sent: null};
+// Claude in Pi (pi.dev) instead of Claude Code: Pi runs, Claude answers through Claude Code with
+// the login you chose (the pi-claude-code extension). Off at first; remembered.
+const nfPi = () => nf.agent === 'claude' && nf.pi;
+// What the form starts: Pi counts as its own agent.
+const nfAgent = () => nfPi() ? 'pi' : nf.agent;
 // On this Mac, in tmux: it keeps running when Switchboard quits. Off at first; remembered.
 const nfTmux = () => !nf.machine && nf.tmux && !!(data && data.tmux);
 // Claude, or another agent on this Mac, started like your shell aliases (cdx, gg): no approval prompts.
@@ -1837,7 +1843,7 @@ const nfMachine = () => nf.machine;
 // Claude starts now (a spare), while you write. The other agents start when you press Enter.
 // On another machine: look whether it answers.
 // In tmux: no spare (Claude starts in tmux when you press Enter).
-const nfWarm = () => bridge('newWarm', nf.agent === 'claude' && !nfTmux() ? {login: nf.login, machine: nf.machine} : {login: null, open: true, machine: nf.machine});
+const nfWarm = () => bridge('newWarm', nf.agent === 'claude' && !nfTmux() && !nfPi() ? {login: nf.login, machine: nf.machine} : {login: null, open: true, machine: nf.machine});
 // Where Claude runs: this Mac (empty), or another machine. Remembered, like the login.
 const machineList = () => (data && data.machines) || [];
 const lastMachine = () => { const m = store.get('newMachine', ''); return machineList().some(x => x.n === m) ? m : ''; };
@@ -1863,7 +1869,9 @@ function nfStatus(){
   const ms = machineList();
   if (nf.machine && !ms.some(x => x.n === nf.machine)) nf.machine = '';
   $('#nfmachrow').hidden = !ms.length;
-  const who = agentName(nf.agent);
+  const who = nfPi() ? 'Pi' : agentName(nf.agent);
+  $('#nfpirow').hidden = other;
+  $('#nfpi').innerHTML = `<button class="newbtn" data-nf="pi" aria-pressed="${nfPi()}" title="Pi (pi.dev) runs instead of Claude Code. Claude answers in it through Claude Code, with the login you choose. Pi has its own tools and keys: an experiment.">${ic('term', 11, 2.2)}Run in Pi${nfPi() ? ' ' + ic('check', 10, 2.8) : ''}</button>`;
   $('#nfmachines').innerHTML = [['', 'This Mac', 'laptop'], ...ms.map(x => [x.n, x.n, 'server'])].map(([v, n, icon]) =>
     `<button class="newbtn" data-nf="machine" data-machine="${esc(v)}" aria-pressed="${nf.machine === v}" title="${v ? `${esc(who)} runs on ${esc(n)}, next to its files. You see and type in it here.` : `${esc(who)} runs on this Mac.`}">${ic(icon, 11, 2.2)}${esc(n)}${nf.machine === v ? ' ' + ic('check', 10, 2.8) : ''}</button>`).join('');
   $('#nftmuxrow').hidden = !!nf.machine;
@@ -1879,7 +1887,7 @@ function nfStatus(){
     rd = m.ok === true ? `<span class="rd on">${ic('server', 11, 2.4)} Runs on ${esc(nf.machine)}</span><span>· ${esc(who)} starts there when you press Enter</span>`
       : m.ok === false ? `<span class="rd bad">${ic('warn', 11, 2.4)} ${esc(m.msg || nf.machine + ' does not answer.')}</span>`
       : `<span class="rd">${ic('dots', 11, 2.4)} Looking for ${esc(nf.machine)}…</span>`;
-  } else if (other){
+  } else if (other || nfPi()){
     rd = `<span class="rd">${ic('term', 11, 2.4)} ${esc(who)} starts when you press Enter</span>`;
   } else {
     const sp = data?.spares?.[nf.login];
@@ -1902,7 +1910,7 @@ function openNew(login){
   const was = nf.open;
   closeLim();
   nf.open = true; nf.login = login || (was ? nf.login : '') || lastLogin();
-  if (!was){ nf.machine = lastMachine(); nf.agent = login ? 'claude' : lastAgent(); nf.tmux = store.get('newTmux', false) === true; }
+  if (!was){ nf.machine = lastMachine(); nf.agent = login ? 'claude' : lastAgent(); nf.tmux = store.get('newTmux', false) === true; nf.pi = store.get('newPi', false) === true; }
   login = nf.login;
   // Right under the New session button (the usage cards next to or under it are covered).
   const r = $('#newdep > [data-new]').getBoundingClientRect();
@@ -1931,7 +1939,7 @@ function closeNew(giveBack){
 function submitNew(){
   if (!nf.open) return;
   nf.sent = {text: nfMsg.value, name: nfName.value, files: nf.files.slice()};
-  op({op:'new', agent: nf.agent, login: nf.login, machine: nfMachine() || null, tmux: nfTmux(), cwd: newCwd, prompt: nfMsg.value, name: nfName.value.trim(), files: nf.files.slice()});
+  op({op:'new', agent: nfAgent(), login: nf.login, machine: nfMachine() || null, tmux: nfTmux(), cwd: newCwd, prompt: nfMsg.value, name: nfName.value.trim(), files: nf.files.slice()});
   store.set('newLogin', nf.login);
   store.set('newMachine', nf.machine);
   store.set('newAgent', nf.agent);
@@ -2092,6 +2100,11 @@ document.addEventListener('click', e => {
       nf.machine = nfb.dataset.machine; store.set('newMachine', nf.machine);
       if (!nf.machine) bridge('newFolder', {cwd: newCwd});
       nfWarm();
+      nfStatus(); render(); nfMsg.focus();
+    }
+    else if (nfb.dataset.nf === 'pi'){
+      nf.pi = !nf.pi; store.set('newPi', nf.pi);
+      nfWarm();   // Pi has no spare
       nfStatus(); render(); nfMsg.focus();
     }
     else if (nfb.dataset.nf === 'tmux'){

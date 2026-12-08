@@ -727,7 +727,7 @@ esac
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 23
+    static let helperVersion = 24
 
     static let helper = #"""
 #!/usr/bin/env bash
@@ -740,6 +740,8 @@ esac
 #   switchboard-remote stop <id>      end that Claude (its conversation stays)
 #   switchboard-remote list           the sessions that run: <id> <last activity>
 #                                     and "alias <id> <agent's id>" (see below)
+# SB_AGENT=pi runs Pi (pi.dev) with Claude through Claude Code (pi-claude-code), on our id and
+# with the login given (PI_CLAUDE_CODE_CONFIG_DIR), like Claude: no /rename, no id to learn.
 # SB_AGENT=codex|grok|agy runs that agent instead of Claude. They cannot start on an id we
 # give them, so a new one starts on an id Switchboard makes; once it shows its prompt, this
 # helper types /rename <SB_NAME>, finds the agent's own conversation id, names the tmux
@@ -1021,7 +1023,25 @@ attach|start)
   {
     echo '#!/usr/bin/env bash'
     printf 'cd %q || exit 1\n' "$folder"
-    if [ "$AGENT" != claude ]; then
+    if [ "$AGENT" = pi ]; then
+      echo 'unset CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT'
+      if [ "$login" = "~/.claude" ]; then echo 'unset PI_CLAUDE_CODE_CONFIG_DIR'; else printf 'export PI_CLAUDE_CODE_CONFIG_DIR=%q\n' "$(expand "$login")"; fi
+      # The same long-lived token as for Claude (see below), only for a folder with no sign-in of its own.
+      tok="$(expand "$login")/subscription-token"
+      if [ -s "$tok" ] && ! signed_in "$(expand "$login")"; then
+        printf 'export CLAUDE_CODE_OAUTH_TOKEN="$(cat %q)"\n' "$tok"
+      fi
+      # Pi blanks its command line on a Mac: Switchboard finds the id here.
+      printf 'export SWITCHBOARD_PI_SESSION=%q\n' "$id"
+      printf 'command -v %q >/dev/null || { echo "There is no pi on $(hostname). Install it: https://pi.dev"; sleep 20; exit 1; }\n' "${AGENT_BIN}pi"
+      named=""; [ "$mode" = new ] && [ -n "${SB_NAME:-}" ] && named="--name $(printf %q "$SB_NAME")"
+      if [ -n "$first" ] && [ -f "$first" ]; then
+        printf 'm=$(cat %q); rm -f %q\n' "$first" "$first"
+        printf 'exec %q --session-id %s %s "$m"\n' "${AGENT_BIN}pi" "$id" "$named"
+      else
+        printf 'exec %q --session-id %s %s\n' "${AGENT_BIN}pi" "$id" "$named"
+      fi
+    elif [ "$AGENT" != claude ]; then
       echo 'unset CLAUDECODE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT'
       # The same flags as on the Mac (cdx, gg): no approval prompts.
       case "$AGENT" in
@@ -1064,7 +1084,7 @@ attach|start)
   chmod +x "$run"
   # A new Codex, Grok or Antigravity session: /rename it and send its first message once it
   # runs (on its own, so it outlives this connection).
-  if [ "$AGENT" != claude ] && [ "$mode" = new ]; then
+  if [ "$AGENT" != claude ] && [ "$AGENT" != pi ] && [ "$mode" = new ]; then
     if command -v setsid >/dev/null; then
       setsid "$0" after "$id" "$first" </dev/null >"$STATE/after-$id.log" 2>&1 &
     else

@@ -34,6 +34,8 @@ td.t{white-space:pre;padding:0 16px 0 10px}
 /* The lines the link names: a band and a bar at the left (not color alone). */
 tr.on td{background:var(--mark)}
 tr.on td.n{background:var(--mark-num);color:var(--ink);font-weight:700;box-shadow:inset 3px 0 0 var(--mark-edge)}
+.img{padding:16px;text-align:center}
+.img img{max-width:100%;height:auto;border:1px solid var(--line, rgba(127,127,127,.3));border-radius:6px;background:repeating-conic-gradient(rgba(127,127,127,.12) 0 25%,transparent 0 50%) 0 0/16px 16px}
 .empty{margin:60px auto;max-width:520px;padding:0 20px;text-align:center;color:var(--muted);font-size:14px;line-height:1.5}
 .empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:6px;word-break:break-word}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -118,6 +120,7 @@ function render(){
   warn.innerHTML = F.cut ? `<div class="warnbar">The file is very large: you see its first 3 MB.</div>` : '';
   if (F.loading){ code.innerHTML = `<div class="empty"><span class="spin">◌</span> Reading ${esc(sp)}${F.machine ? ' on ' + esc(F.machine) : ''}…</div>`; return; }
   if (F.error){ code.innerHTML = `<div class="empty"><b>${esc(name)}</b>${esc(F.error)}</div>`; return; }
+  if (F.image){ code.innerHTML = `<div class="img"><img src="${F.image}" alt="${esc(name)}"></div>`; return; }
   const text = String(F.text || '');
   const rows = hlLines(text.endsWith('\n') ? text.slice(0, -1) : text, langOf(F.path));
   const a = F.start || 0, b = F.end || a;

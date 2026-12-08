@@ -252,6 +252,10 @@ enum SBTermLinks {
 
     /// The most of a file the page shows.
     nonisolated static let maxBytes = 3_000_000
+    /// Pictures on another machine show in the File page, up to this size.
+    nonisolated static let maxImageBytes = 25_000_000
+    nonisolated static let imageTypes = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                                         "gif": "image/gif", "webp": "image/webp"]
 
     /// Read the file where the session runs. The answer for the page: "path" (where it is),
     /// "text", or "error" (not there, not text, could not reach the machine).
@@ -260,6 +264,47 @@ enum SBTermLinks {
         let shown = ref.path
         let whereText = place.machine.map { " on \($0.name)" } ?? ""
         let inFolder = ref.path.hasPrefix("/") || ref.path.hasPrefix("~") ? "" : place.folders.first.map { " in \(SBPaths.tilde($0))" } ?? ""
+        if let m = place.machine, let mime = imageTypes[(ref.path as NSString).pathExtension.lowercased()] {
+            // A picture on the machine (a screenshot an agent took there): its bytes, to show here.
+            let script = """
+            p="$1"; shift
+            for d in "$@" ""; do
+              case "$d" in "~"*) d="$HOME${d#\\~}";; esac
+              case "$p" in "~/"*) f="$HOME/${p#\\~/}";; /*) f="$p";; *) [ -n "$d" ] || continue; f="$d/$p";; esac
+              if [ -f "$f" ]; then
+                if [ ! -r "$f" ]; then echo "SB-NOREAD $f"; exit 0; fi
+                n=$(wc -c < "$f" | tr -d ' ')
+                if [ "$n" -gt \(maxImageBytes) ]; then echo "SB-BIG $n $f"; exit 0; fi
+                echo "SB-IMG $n $f"; base64 < "$f" | tr -d '\\n'; exit 0
+              fi
+              case "$p" in /*|"~/"*) break;; esac
+            done
+            echo "SB-MISSING"
+            """
+            let args = ([ref.path] + place.folders).map(SBMachines.shq).joined(separator: " ")
+            let r = await SBMachines.run(m, "bash -s -- " + args, input: Data(script.utf8), timeout: 60)
+            let lines = r.out.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            let head = lines.first.map(String.init) ?? ""
+            func pathAfterSize(_ s: Substring) -> String { String(s.drop { $0.isNumber }.dropFirst()) }
+            if r.status == 0, head.hasPrefix("SB-IMG "), lines.count > 1 {
+                out["path"] = pathAfterSize(head.dropFirst(7))
+                out["image"] = "data:\(mime);base64," + lines[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if head.hasPrefix("SB-BIG ") {
+                let path = pathAfterSize(head.dropFirst(7))
+                out["path"] = path
+                out["error"] = "\(SBPaths.tildeOn(path, place.machine)) is larger than \(maxImageBytes / 1_000_000) MB, too large to show here."
+            } else if head.hasPrefix("SB-NOREAD ") {
+                out["path"] = String(head.dropFirst(10))
+                out["error"] = "Switchboard may not read \(shown)\(whereText)."
+            } else if head.hasPrefix("SB-MISSING") {
+                out["path"] = shown
+                out["error"] = "There is no file \(shown)\(inFolder)\(whereText)."
+            } else {
+                out["path"] = shown
+                out["error"] = "Switchboard could not reach \(m.name) to read \(shown)."
+            }
+            return out
+        }
         if let m = place.machine {
             let script = """
             p="$1"; shift

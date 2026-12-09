@@ -424,6 +424,7 @@ final class Switchboard {
         closeAwaySessions()
         moveWhenFree()
         switchOffFullLogins()
+        continueAfterReset()
         moveBackWhenRoom()
         moveLoginsWhenFree()
         renameCopiesWhenFree()
@@ -2905,7 +2906,34 @@ final class Switchboard {
     /// Sessions of this login leave it. A session on another machine uses that machine's sign-in,
     /// so only the plan limit counts for it.
     func leaves(_ d: String, remote: Bool) -> Bool {
-        fullLogins.contains(d) || (!remote && signedOutSince(d) != nil)
+        (fullLogins.contains(d) && !held(d)) || (!remote && signedOutSince(d) != nil)
+    }
+
+    /// Logins you asked to keep their sessions (login-hold.json, {"~/.claude-ccm": until, epoch
+    /// seconds}): until then a session that runs out there waits for the reset and does not move
+    /// to another login. Once the login has room again, a session its limit stopped gets "continue".
+    private var holdRead: (at: Double, until: [String: Double]) = (0, [:])
+    func held(_ d: String) -> Bool {
+        if now - holdRead.at >= 30 {
+            let raw = (try? Data(contentsOf: URL(fileURLWithPath: SBPaths.data + "/login-hold.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            var until: [String: Double] = [:]
+            for (k, v) in raw { if let t = (v as? NSNumber)?.doubleValue { until[SBLogins.norm(k)] = t } }
+            holdRead = (now, until)
+        }
+        return (holdRead.until[d] ?? 0) > now
+    }
+
+    /// When each session on a held login got "continue" after its reset: once, not again for 10 minutes.
+    private var continuedAt: [String: Double] = [:]
+    private func continueAfterReset() {
+        for (k, e) in reg.sessions where e.isOpen && e.agent == "claude" && e.backend != "claude-app" && held(SBLogins.norm(e.login_dir)) {
+            guard now - (continuedAt[k] ?? 0) >= 600, hasRoom(SBLogins.norm(e.login_dir), remote: e.machine != nil),
+                  let sf = e.surface_id, let screen = SessionsAPI.activeText(sf), SBScreen.hitLimit(screen) else { continue }
+            continuedAt[k] = now
+            let ok = SessionsAPI.sendInput(sf, text: "continue", enter: true)
+            SessionSwitchLog.line("“\(e.name ?? k)” \(SBLogins.short(e.login_dir)) reset: continue\(ok ? "" : " (could not type it)")")
+        }
     }
 
     /// Why sessions leave a login, for the switch log.

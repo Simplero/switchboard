@@ -35,6 +35,8 @@ final class Switchboard {
     private var timer: Timer?
     private var slowTimer: Timer?
     private var lastPushed: Data?
+    /// The other machines' rows as last sent (SBPeers): they change apart from this Mac's.
+    private var lastPeers: Data?
     private var saveScheduled = false
     private(set) var loaded = false
     /// False when another program holds the session list: then nothing is saved.
@@ -1511,9 +1513,14 @@ final class Switchboard {
         var p = payloadObject()
         p["at"] = 0
         guard let same = try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys]) else { return }
-        if same == lastPushed { return }
+        // The other machines' sessions (SBPeers): for the pages here only, never for the phone.
+        let peers = peersPart(p)
+        let peersData = try? JSONSerialization.data(withJSONObject: peers, options: [.sortedKeys])
+        if same == lastPushed && peersData == lastPeers { return }
+        if same != lastPushed { SBRemote.shared.sessionsChanged() }
         lastPushed = same
-        SBRemote.shared.sessionsChanged()
+        lastPeers = peersData
+        for (k, v) in peers { p[k] = v }
         p["at"] = Int(now)
         guard let data = try? JSONSerialization.data(withJSONObject: p) else { return }
         if let decoded = try? JSONDecoder().decode(SidebarPayload.self, from: data) {
@@ -1528,8 +1535,22 @@ final class Switchboard {
 
     /// The current data as JSON, for a page that just loaded.
     func currentJSON() -> String? {
-        guard loaded, let d = try? JSONSerialization.data(withJSONObject: payloadObject()) else { return nil }
+        guard loaded else { return nil }
+        var p = payloadObject()
+        for (k, v) in peersPart(p) { p[k] = v }
+        guard let d = try? JSONSerialization.data(withJSONObject: p) else { return nil }
         return String(decoding: d, as: UTF8.self)
+    }
+
+    /// The sidebar's rows of the other machines ("peers": one group per machine) and the one
+    /// open in place of the terminal ("peerOpen"). A session this Mac shows itself (running here,
+    /// or elsewhere and listed here) is left out, so nothing shows twice.
+    private func peersPart(_ p: [String: Any]) -> [String: Any] {
+        let local = Set(((p["s"] as? [[String: Any]]) ?? []).compactMap { r -> String? in
+            guard r["o"] as? Bool == true || r["el"] as? Bool == true else { return nil }
+            return r["k"] as? String
+        })
+        return SBPeers.shared.sidebarPart(localKeys: local)
     }
 
     // MARK: Search

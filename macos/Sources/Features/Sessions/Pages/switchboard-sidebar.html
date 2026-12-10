@@ -324,6 +324,8 @@ body.dragging-pins,body.dragging-pins *{cursor:grabbing!important}
 /* The session in front, in a column that ⌘↑ ⌘↓ do not follow: a border only. The filled row
    shows the column the keys follow. */
 .item.sel-ring{box-shadow:inset 0 0 0 2px var(--sel)}
+/* A session of another machine whose machine does not answer: its last row, dimmed, and the word Offline. */
+.item.peer.off:not(.sel){opacity:.55}
 /* Manual order: drag a row to move it (within its group). */
 .col.manual .item[data-k]{cursor:grab}
 body.dragging-rows,body.dragging-rows *{cursor:grabbing!important}
@@ -550,6 +552,7 @@ const LOOK = {
   info:['check','Answered','b-quiet','--muted'], parked:['pause','Parked','b-quiet','--muted'],
   closed:['moon','Closed','b-quiet','--muted'], archived:['archive','Archived','b-quiet','--muted'],
   shell:['term','Terminal','b-quiet','--muted'],
+  offline:['moon','Offline','b-quiet','--muted'],
 };
 // What each state means: the tooltip on its icon and word.
 const TIP = {
@@ -568,6 +571,7 @@ const TIP = {
   closed:'Closed: not running. Click to reopen it.',
   archived:'Archived: you were done with it. Click to resume it.',
   shell:'Terminal: a shell, no agent.',
+  offline:'Offline: its machine does not answer. This is the row it last sent.',
 };
 const NEEDS = new Set(['permission','question','review','heads_up','wrong_login']);
 // Pinned sessions stay in the Pinned row: never in the lists or the counts.
@@ -721,7 +725,11 @@ let kbd = false;         // the search box has the keyboard
 let blurTimer;
 const q = $('#q');
 const colRows = ci => [...document.querySelectorAll(`#cols .col[data-col="${ci}"] [data-k]`)];
-const sessionOf = k => (data && data.s.find(x => x.k === k)) || results.find(x => x.k === k) || convHits.find(x => x.k === k);
+const sessionOf = k => (data && data.s.find(x => x.k === k)) || results.find(x => x.k === k) || convHits.find(x => x.k === k) || peerRow(k);
+// The sessions of your other machines (SBPeers): one group per machine, {id, n, off, s}. Their keys
+// start with "peer:"; a click shows the conversation in place of the terminal.
+const peerGroups = () => (data && data.peers) || [];
+const peerRow = k => { if (!k || !k.startsWith('peer:')) return null; for (const g of peerGroups()){ const s = g.s.find(x => x.k === k); if (s) return s; } return null; };
 const runsHere = s => s && s.o && s.be === 'ghostty';
 
 function initialCursor(){
@@ -864,6 +872,7 @@ function newFromQuery(){
 
 function openSession(s, via){
   if (query){ setTimeout(() => { clearSearch(); render(); }, 1500); }
+  if (s.k.startsWith('peer:')){ bridge('peerOpen', {k: s.k}); return; }
   // A conversation from the index, not in the list: resume it here.
   if (s.k.startsWith('conv:')){ op({op:'resume_conv', key: s.k.slice(5)}); return; }
   bridge('open', {k: s.k, via: via || 'a click on the sidebar'});
@@ -980,7 +989,22 @@ function rowsFor(ci){
       if (!folded[g]) list.forEach(s => out.push({s}));
     });
   }
-  if (!shown.length) out.push({empty: c.filter === 'needs' ? 'Nothing needs you right now.' : c.filter === 'done' ? 'No session has finished yet.' : 'Nothing here.'});
+  // Your other machines: a group each, headed by its name, with the same filters. A machine that
+  // does not answer shows its last rows, dimmed and marked Offline (not only a color).
+  const peerOut = [];
+  if (!c.mach && (c.where === 'any' || c.where === 'here')){
+    for (const g of peerGroups()){
+      const list = g.s.filter(s => inDir(c, s) && loginOk(s) && extraOk(c, s)
+        && (c.filter === 'all' || (!g.off && (c.filter === 'needs' ? wantsYou(s) : c.filter === 'done' ? isFinished(s) : stateOf(s) === 'working'))))
+        .sort(cmp(c));
+      if (!list.length) continue;
+      const fold = 'peer:' + g.n;
+      peerOut.push({h: g.n + (g.off ? ' · Offline' : ''), fold, n: list.length, peer: true});
+      if (!folded[fold]) list.forEach(s => peerOut.push({s, peer: true, off: g.off}));
+    }
+  }
+  if (!shown.length && !peerOut.length) out.push({empty: c.filter === 'needs' ? 'Nothing needs you right now.' : c.filter === 'done' ? 'No session has finished yet.' : 'Nothing here.'});
+  out.push(...peerOut);
   if (c.filter !== 'all'){
     const inList = new Set(shown.map(s => s.k));
     const byKey = new Map(open.map(s => [s.k, s]));
@@ -1035,7 +1059,7 @@ function ageHTML(s, ci){
   return `<span class="age" title="Last activity${s.la ? ' ' + ago(s.la) + (ago(s.la) === 'now' ? '' : ' ago') : ''}">${ago(s.la)}</span>`;
 }
 
-function itemHTML(s, ci){
+function itemHTML(s, ci, selected){
   if ((s.o && s.be !== 'ghostty') || s.el){
     // Running in another terminal (cmux) or the Claude app: one line. A click asks, then moves it here.
     const working = stateOf(s) === 'working', app = s.be === 'claude-app', there = s.m && !s.o;
@@ -1056,9 +1080,9 @@ function itemHTML(s, ci){
   const st = stateOf(s), fresh = isNewAnswer(s);
   const L = fresh ? ['bell', st === 'done' ? 'New: done' : 'New answer', 'b-needs', '--needs'] : LOOK[st] || LOOK.info;
   const tip = fresh ? 'New: the agent finished its turn after you last looked. It stays in Needs you until you go to it.' : TIP[st] || '';
-  const front = s.sf && s.sf === focusSf;
+  const front = s.sf && s.sf === focusSf && !(data && data.peerOpen);
   // Filled in the column ⌘↑ ⌘↓ follow (or the only one), a border in the other.
-  const sel = front && (ci == null || ci === navColOf()), ring = front && !sel;
+  const sel = selected || (front && (ci == null || ci === navColOf())), ring = front && !sel;
   const line = st === 'working' ? (s.wl || s.ns) : (s.ns || s.sd || s.t || '');
   const labs = (s.lb || []).map(l => `<span class="lab">#${esc(l)}</span>`).join(' ');
   return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}">
@@ -1070,6 +1094,13 @@ function itemHTML(s, ci){
       <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>
       <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${s.tx ? `<span class="tmx" title="Runs in tmux on this Mac: it keeps running when Switchboard quits, and comes back when Switchboard starts.">· ${ic('term',10,2.2)} tmux</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
     </span></div>`;
+}
+
+// A session of another machine: the same row, selected while its conversation shows here. Its
+// machine offline: dimmed, and its state word says Offline.
+function peerItemHTML(s, ci, off){
+  const h = itemHTML(off ? {...s, st: 'offline', u: false, wl: '', ns: s.ns || s.t || ''} : s, ci, !!data && data.peerOpen === s.k);
+  return h.replace('<div class="item', `<div class="item peer${off ? ' off' : ''}`);
 }
 
 const AGENT_NAMES = {claude: 'Claude Code', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi'};
@@ -1805,10 +1836,10 @@ function renderNow(){
   const nav = [];
   for (let ci = 0; ci < cols; ci++){
     const rows = rowsFor(ci);
-    if (ci === navColOf()) rows.forEach(r => r.s && r.s.o && !r.aside && nav.push(r.s.k));
+    if (ci === navColOf()) rows.forEach(r => r.s && r.s.o && !r.aside && !r.peer && nav.push(r.s.k));
     html += `<div class="col${colState[ci].sort === 'manual' ? ' manual' : ''}" data-col="${ci}">${colToolbar(ci)}<div class="list">` + rows.map(r =>
-      r.h ? `<div class="group${folded[r.h] ? ' folded' : ''}" data-fold="${esc(r.h)}"><span class="chev">${ic('chev',10,2.6)}</span>${esc(r.h)} <span class="n">${r.n}</span></div>`
-      : r.empty ? `<div class="empty">${esc(r.empty)}</div>` : r.card ? parkedHTML(r.s) : itemHTML(r.s, ci)).join('') + `</div></div>`;
+      r.h ? `<div class="group${folded[r.fold || r.h] ? ' folded' : ''}" data-fold="${esc(r.fold || r.h)}"${r.peer ? ` title="${esc(r.h)}: sessions that run on that machine. Click one to read and answer it here."` : ''}><span class="chev">${ic('chev',10,2.6)}</span>${esc(r.h)} <span class="n">${r.n}</span></div>`
+      : r.empty ? `<div class="empty">${esc(r.empty)}</div>` : r.card ? parkedHTML(r.s) : r.peer ? peerItemHTML(r.s, ci, r.off) : itemHTML(r.s, ci)).join('') + `</div></div>`;
   }
   host.innerHTML = html;
   [...host.querySelectorAll('.list')].forEach((l, i) => { if (scroll[i]) l.scrollTop = scroll[i]; });
@@ -2145,7 +2176,7 @@ document.addEventListener('click', e => {
   if (row && data){
     // A session whose key changed while the row was pressed (its conversation id arrived) has the old key as `was`.
     const k = row.dataset.k;
-    const s = data.s.find(x => x.k === k) || results.find(x => x.k === k) || convHits.find(x => x.k === k) || data.s.find(x => x.was === k);
+    const s = data.s.find(x => x.k === k) || results.find(x => x.k === k) || convHits.find(x => x.k === k) || data.s.find(x => x.was === k) || peerRow(k);
     if (s){ if (!query && col) setNavCol(+col.dataset.col); openSession(s); }
   }
 });
@@ -2161,7 +2192,8 @@ document.addEventListener('contextmenu', e => {
     return;
   }
   const row = e.target.closest('[data-k]');
-  if (row && (row.dataset.k.startsWith('conv:') || row.dataset.k === '__deep' || row.dataset.k === '__new')){ e.preventDefault(); return; }
+  // Another machine's session has no menu here yet.
+  if (row && (row.dataset.k.startsWith('conv:') || row.dataset.k.startsWith('peer:') || row.dataset.k === '__deep' || row.dataset.k === '__new')){ e.preventDefault(); return; }
   if (row){ e.preventDefault(); bridge('menu', {k: row.dataset.k}); }
 });
 setInterval(() => render(), 30000);   // keep "5m ago" fresh

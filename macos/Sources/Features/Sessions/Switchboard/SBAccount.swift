@@ -23,6 +23,9 @@ final class SBAccount: NSObject, ObservableObject {
         let online: Bool
         let lastSeen: Date?
         let address: String
+        /// Its Tailscale address and port, where this Mac connects to it (SBPeers).
+        var ip = ""
+        var port: Int?
     }
 
     @Published private(set) var person: SBRemote.Person?
@@ -165,6 +168,8 @@ final class SBAccount: NSObject, ObservableObject {
         lastReport = nil
         timer?.invalidate()
         timer = nil
+        // No more connections to the other machines.
+        SBPeers.shared.update()
         // Off the phone's list.
         if let key {
             var req = Self.request("switchboard/machines/\(Self.machineID)", key: key)
@@ -217,8 +222,10 @@ final class SBAccount: NSObject, ObservableObject {
             let port = (m["port"] as? NSNumber)?.intValue
             return Machine(id: id, name: m["name"] as? String ?? "Mac", online: m["online"] as? Bool ?? false,
                            lastSeen: (m["last_seen_at"] as? String).flatMap(iso.date(from:)),
-                           address: ip.isEmpty ? "" : (port.map { "\(ip):\($0)" } ?? ip))
+                           address: ip.isEmpty ? "" : (port.map { "\(ip):\($0)" } ?? ip), ip: ip, port: port)
         }
+        // The other machines' sessions in the sidebar: connect to the ones that are online.
+        SBPeers.shared.update()
     }
 
     private func refreshPerson() async {

@@ -783,6 +783,11 @@ final class SessionsAPI {
         case ("GET", "/sb/payload"):
             // For checks: what the sidebar gets now.
             return (200, Switchboard.shared.payloadObject())
+        case ("GET", "/sb/peers"):
+            // For checks: the other machines (SBPeers): each connection, its rows, the sidebar's groups.
+            var out = SBPeers.shared.check()
+            out["groups"] = SBPeers.shared.groups(localKeys: [])
+            return (200, out)
         case ("POST", "/newtab"):
             // A real tab in the front session window (what ⌘T does). Used to check the banner tabs.
             guard let appDelegate = NSApp.delegate as? AppDelegate,

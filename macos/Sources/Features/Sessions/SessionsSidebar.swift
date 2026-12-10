@@ -498,6 +498,8 @@ final class SessionsStore: ObservableObject {
             if let s = payload?.s.first(where: { $0.isOpen && $0.sf.map { ids.contains($0) } == true }) { id = s.sf }
         }
         if id != focusedSurfaceID {
+            // Another terminal of this Mac came to the front: another machine's conversation gives way.
+            if focusedSurfaceID != nil, id != nil { SBPeers.shared.close() }
             let was = payload?.s.first { $0.isOpen && $0.sf != nil && $0.sf == focusedSurfaceID }
             if let was, !was.isPinned, let id, payload?.s.first(where: { $0.sf == id && $0.isOpen })?.isPinned == true { pinReturn = was.k }
             focusedSurfaceID = id
@@ -567,6 +569,8 @@ final class SessionsStore: ObservableObject {
     }
 
     private func open(key k: String, name: String, surface sf: String?) {
+        // A session of this Mac: another machine's conversation (SBPeers) gives way.
+        SBPeers.shared.close()
         picked = k
         pageHasYou = false   // another session: the keys are the terminal's again
         if let sf, let view = SessionsAPI.surface(id: sf) {
@@ -629,6 +633,7 @@ struct SessionsSidebarContainer<Content: View>: View {
     @ObservedObject private var panes = SessionsDocPanes.shared
     @ObservedObject private var form = SessionsFormState.shared
     @ObservedObject private var conv = SBConvView.shared
+    @ObservedObject private var peers = SBPeers.shared
     let surfaceIDs: [String]
     /// Off for the quick terminal: the sidebar and panel belong to the session window.
     let enabled: Bool
@@ -781,7 +786,8 @@ struct SessionsSidebarContainer<Content: View>: View {
                 // keeps running under it. Off (the default): only the terminal.
                 ZStack {
                     content
-                    if let k = convKey {
+                    // Or a session of another machine (SBPeers), which has no terminal here.
+                    if let k = peers.openKey ?? convKey {
                         SessionsWebSidebar(page: SessionsWeb.conv, convKey: k)
                             .background(Color(nsColor: .windowBackgroundColor))
                     }

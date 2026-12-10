@@ -258,6 +258,28 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             replyHandler(["paths": SessionsAttachments.fromPasteboard(.general)], nil)
             return
         }
+        if body["type"] as? String == "conv", let k = body["k"] as? String, SBPeers.isPeer(k) {
+            // A session of another machine (SBPeers): what its connection got.
+            replyHandler(SBPeers.shared.items(k, fresh: body["fresh"] as? Bool == true), nil)
+            return
+        }
+        if body["type"] as? String == "convSend", let k = body["k"] as? String, let text = body["text"] as? String, SBPeers.isPeer(k) {
+            // The reply box of another machine's session: sent there, typed once.
+            Task { @MainActor in
+                let r = await SBPeers.shared.send(k, text)
+                replyHandler(["ok": r.ok, "message": r.message], nil)
+            }
+            return
+        }
+        if body["type"] as? String == "peerKeys", let k = body["k"] as? String {
+            // The keys under another machine's terminal screen (Esc, ⌃C, ↑, ↓, Return, 1, 2, 3).
+            let keys = body["keys"] as? [String] ?? []
+            Task { @MainActor in
+                let r = await SBPeers.shared.keys(k, keys)
+                replyHandler(["ok": r.ok, "message": r.message], nil)
+            }
+            return
+        }
         if body["type"] as? String == "conv", let k = body["k"] as? String {
             // The conversation page asks for its items: all, or what is new.
             let fresh = body["fresh"] as? Bool == true
@@ -337,6 +359,16 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         case "open":
             guard let k = body["k"] as? String else { return }
             store.open(key: k, via: body["via"] as? String ?? "a click on the sidebar")
+        case "peerOpen":
+            // A session of another machine: its conversation in place of the terminal (SBPeers).
+            guard let k = body["k"] as? String, SBPeers.isPeer(k) else { return }
+            SBPeers.shared.open(k)
+        case "peerClose":
+            SBPeers.shared.close()
+        case "peerScreen":
+            // The conversation page of another machine's session shows its terminal screen, or not.
+            guard let k = body["k"] as? String else { return }
+            SBPeers.shared.showScreen(k, body["on"] as? Bool == true)
         case "pageMenu":
             // A menu the page describes: the toolbar menus over each column of the sidebar (where
             // it runs, the agent's state, sort and group, the filters). Native, so it is never

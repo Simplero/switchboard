@@ -247,6 +247,8 @@ class AppDelegate: NSObject,
         menuQuit?.action = #selector(quitFromMenu(_:))
         // The iPhone app's way in (Tailscale only).
         SBRemote.shared.start()
+        // The other machines' sessions in the sidebar, as on the iPhone.
+        SBPeers.shared.start()
 
         // System settings overrides
         UserDefaults.ghostty.register(defaults: [

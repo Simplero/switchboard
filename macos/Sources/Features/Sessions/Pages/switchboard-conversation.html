@@ -98,6 +98,12 @@ textarea::placeholder{color:var(--faint)}
 .cfoot .err{color:var(--needs);font-weight:600}
 .cfoot kbd{font:inherit;border:1px solid var(--line2);border-radius:4px;padding:0 4px}
 .cfoot button{border:0;background:none;padding:0;color:var(--accent);text-decoration:underline;font-size:11.5px}
+.cfoot .off{color:var(--needs);font-weight:700}
+/* A session of another machine: its terminal screen, read-only, and the keys you can press there. */
+.screen{margin:0;font:12.5px/1.35 ui-monospace,"SF Mono",Menlo,monospace;white-space:pre;overflow-x:auto;background:var(--surface);
+  border:1px solid var(--line);border-radius:10px;padding:12px 14px;color:var(--ink)}
+.keys{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 0}
+.keys .btn{font:12.5px ui-monospace,"SF Mono",Menlo,monospace;padding:3px 10px}
 </style>
 </head>
 <body>
@@ -131,7 +137,12 @@ let err = '';
 let open = new Set();     // tool runs you opened
 const PAGE = 400;
 
-const row = () => data && k ? (data.s || []).find(x => x.k === k) : null;
+// A session of another machine (SBPeers) has a key that starts with "peer:"; its row is in data.peers.
+const isPeer = () => !!k && k.startsWith('peer:');
+const peerOf = () => { for (const g of (data && data.peers) || []){ const r = g.s.find(x => x.k === k); if (r) return {g, r}; } return null; };
+const row = () => data && k ? ((data.s || []).find(x => x.k === k) || (peerOf() || {}).r) : null;
+let scr = false;          // another machine's session: its terminal screen shows instead of the conversation
+let screenText = '';
 const AGENT = {claude: 'Claude', codex: 'Codex', grok: 'Grok', agy: 'Antigravity'};
 const agentName = r => AGENT[(r && r.a) || 'claude'] || (r && r.lg) || 'The agent';
 
@@ -140,7 +151,10 @@ window.Conv = {
   show(o){
     const nk = o && o.k;
     if (o && o.jump){ const [u, at] = String(o.jump).split('@'); jump = {u, at: +at || 0}; }
-    if (nk !== k){ k = nk; items = []; byId = new Map(); from = 0; none = ''; sent = ''; err = ''; open = new Set(); $('#conv').innerHTML = ''; load(true); }
+    if (nk !== k){
+      if (scr && isPeer()) bridge('peerScreen', {k, on: false});
+      k = nk; items = []; byId = new Map(); from = 0; none = ''; sent = ''; err = ''; open = new Set(); scr = false; screenText = ''; $('#conv').innerHTML = ''; load(true);
+    }
     else if (jump) { place(); render(); }
     foot();
     $('#input').placeholder = 'Reply to ' + ((row() || {}).n || 'this session') + '…';
@@ -157,7 +171,8 @@ async function load(fresh){
   const r = await ask('conv', {k: want, fresh});
   busy = false;
   if (!r || want !== k) return;
-  if (r.none && !(r.items || []).length){ none = r.none; render(); return; }
+  if (r.screen != null && r.screen !== screenText){ screenText = r.screen; if (scr) render(); }
+  if (r.none && !(r.items || []).length && !items.length){ none = r.none; render(); return; }
   none = '';
   const got = r.items || [];
   if (!got.length && !fresh) return;
@@ -171,6 +186,8 @@ async function load(fresh){
   render();
 }
 setInterval(() => load(false), 2000);
+// Another machine's terminal screen changes every second while its agent works.
+setInterval(() => { if (scr) load(false); }, 700);
 
 // The message to show: its item (Claude's ids are the transcript's uuids), else the first after its time.
 function place(){
@@ -187,6 +204,12 @@ function place(){
 function render(){
   const conv = $('#conv'), sc = $('#scroll');
   const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80;
+  if (scr){
+    conv.innerHTML = `<pre class="screen">${esc(screenText || 'Reading the screen…')}</pre><div class="keys" aria-label="Keys for the terminal there">`
+      + KEYS.map(([label, key, tip]) => `<button class="btn" data-key="${esc(key)}" title="${esc(tip)}">${esc(label)}</button>`).join('') + `</div>`;
+    sc.scrollTop = sc.scrollHeight;
+    return;
+  }
   if (none){ conv.innerHTML = `<div class="empty">${esc(none)}</div>`; return; }
   if (!items.length){ conv.innerHTML = `<div class="empty">Reading the conversation…</div>`; return; }
   let h = from > 0 ? `<button class="earlier" data-act="earlier">Show earlier messages (${from})</button>` : '';
@@ -231,11 +254,18 @@ function renderNow(){
 function foot(){
   const r = row();
   const bits = [];
+  const p = isPeer() ? peerOf() : null;
+  if (p) bits.push('On ' + esc(p.g.n) + (p.g.off ? ' · <span class="off">Offline</span>' : ''));
   if (r) bits.push(esc(agentName(r)) + (r.a === 'claude' || !r.a ? (r.lg ? ' · ' + esc(r.lg) : '') : ''));
   if (err) bits.push(`<span class="err">✕ ${esc(err)}</span>`);
-  bits.push(`<button data-act="terminal">Terminal</button> <kbd>⌘J</kbd>`);
+  if (isPeer()) bits.push(`<button data-act="terminal">${scr ? 'Conversation' : 'Terminal'}</button>`, `<button data-act="close" title="Back to this Mac's session">Close</button>`);
+  else bits.push(`<button data-act="terminal">Terminal</button> <kbd>⌘J</kbd>`);
   $('#foot').innerHTML = bits.join(' · ');
 }
+
+// The keys under another machine's terminal screen: what its prompts need.
+const KEYS = [['Esc', 'esc', 'Escape'], ['⌃C', 'ctrl-c', 'Control-C: stop the agent'], ['↑', 'up', 'Up'], ['↓', 'down', 'Down'],
+  ['Return', 'enter', 'Return'], ['1', '1', 'Choice 1'], ['2', '2', 'Choice 2'], ['3', '3', 'Choice 3']];
 
 const VERB = [
   [['Edit','Write','MultiEdit','NotebookEdit'], 'edited', 'file', true],
@@ -347,6 +377,10 @@ document.addEventListener('click', e => {
   const run = t.closest('[data-run]');
   if (run){ const id = run.dataset.run; open.has(id) ? open.delete(id) : open.add(id); const sc = $('#scroll'), y = sc.scrollTop; render(); sc.scrollTop = y; return; }
   const act = t.closest('[data-act]')?.dataset.act;
+  if (act === 'terminal' && k && isPeer()){ scr = !scr; bridge('peerScreen', {k, on: scr}); render(); foot(); return; }
+  if (act === 'close' && isPeer()){ bridge('peerClose'); return; }
+  const key = t.closest('[data-key]')?.dataset.key;
+  if (key && isPeer()){ ask('peerKeys', {k, keys: [key]}).then(r => { err = r && r.ok ? '' : ((r && r.message) || 'The key did not get there.'); foot(); load(false); }); return; }
   if (act === 'terminal' && k){ bridge('convView', {k, on: false}); return; }
   if (act === 'earlier'){ const sc = $('#scroll'), h0 = sc.scrollHeight; from = Math.max(0, from - PAGE); render(); sc.scrollTop = sc.scrollHeight - h0; return; }
 });

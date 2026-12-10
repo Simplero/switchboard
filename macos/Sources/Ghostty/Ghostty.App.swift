@@ -136,7 +136,7 @@ extension Ghostty {
                     kind: GHOSTTY_ACTION_OPEN_URL_KIND_TEXT,
                     url: cStr,
                     len: UInt(fileURL.count))
-                _ = App.openURL(action)
+                _ = App.openURL(Ghostty.Action.OpenURL(c: action))
             }
         }
 
@@ -737,9 +737,19 @@ extension Ghostty {
                 let link = Ghostty.Action.OpenURL(c: action.action.open_url)
                 if link.kind == .osc8 || link.kind == .unknown, Thread.isMainThread {
                     let view: SurfaceView? = target.tag == GHOSTTY_TARGET_SURFACE ? target.target.surface.flatMap { self.surfaceView(from: $0) } : nil
-                    if MainActor.assumeIsolated({ SBTermLinks.open(link.url, osc8: link.kind == .osc8, surface: view) }) { return true }
+                    // A click on a link comes here while Ghostty's core holds the terminal's screen
+                    // lock. SBTermLinks reads the screen (a path cut at a space or a line end), and
+                    // that read waits for the same lock: Switchboard froze (2026-12-10). So open it
+                    // on the next turn of the main loop, after the click let go of the lock. Both
+                    // kinds go through the safe opener, which reports them handled anyway.
+                    weak var weakView = view
+                    DispatchQueue.main.async {
+                        if MainActor.assumeIsolated({ SBTermLinks.open(link.url, osc8: link.kind == .osc8, surface: weakView) }) { return }
+                        _ = openURL(link)
+                    }
+                    return true
                 }
-                return openURL(action.action.open_url)
+                return openURL(link)
 
             case GHOSTTY_ACTION_UNDO:
                 return undo(app, target: target)
@@ -801,9 +811,8 @@ extension Ghostty {
         }
 
         private static func openURL(
-            _ v: ghostty_action_open_url_s
+            _ action: Ghostty.Action.OpenURL
         ) -> Bool {
-            let action = Ghostty.Action.OpenURL(c: v)
 
             // OSC 8 targets are producer-controlled terminal output. Keep them
             // out of the unrestricted generic opener so unsafe local files and

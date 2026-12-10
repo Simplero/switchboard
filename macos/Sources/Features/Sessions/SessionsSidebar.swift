@@ -350,12 +350,16 @@ final class SessionsStore: ObservableObject {
             return event
         }
         // Where you click: in the pane's page or not (see pageHasYou).
-        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             if let w = event.window, let content = w.contentView {
                 let hit = content.hitTest(content.convert(event.locationInWindow, from: nil))
-                let page = Self.docPage(in: w)
-                self?.pageHasYou = page?.hasPage(hit) ?? false
-                    || (page?.findFields.allObjects.contains { f in hit.map { $0 === f || $0.isDescendant(of: f) } ?? false } ?? false)
+                if event.type == .leftMouseDown {
+                    let page = Self.docPage(in: w)
+                    self?.pageHasYou = page?.hasPage(hit) ?? false
+                        || (page?.findFields.allObjects.contains { f in hit.map { $0 === f || $0.isDescendant(of: f) } ?? false } ?? false)
+                }
+                // Not in a dialog or panel the dropdown opened (the folder picker of New session).
+                if NSApp.modalWindow == nil, !(w is NSPanel), w.sheetParent == nil { Self.closeDropdowns(outside: hit) }
             }
             return event
         }
@@ -368,6 +372,17 @@ final class SessionsStore: ObservableObject {
             }
         }
         tick()
+    }
+
+    /// A click outside a page closes that page's open dropdown (the sidebar's New session form,
+    /// Deploy question and Limits this week; the session page's menu). The page cannot see a
+    /// click in another view (Calvin, 2026-12-10: "make each of the dropdowns close on click outside").
+    static func closeDropdowns(outside hit: NSView?) {
+        let inside = { (v: NSView) in hit.map { $0 === v || $0.isDescendant(of: v) } ?? false }
+        let js = "window.sbCloseDrops && sbCloseDrops()"
+        let sidebar = SessionsWeb.shared.webView
+        if SessionsFormState.shared.isWide, !inside(sidebar) { sidebar.evaluateJavaScript(js) }
+        if let page = SessionsDocPanes.madeToolPage(.session), !inside(page.webView) { page.webView.evaluateJavaScript(js) }
     }
 
     /// Before Done / Close / Park: if something other than the agent still runs in the

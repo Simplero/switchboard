@@ -1005,6 +1005,8 @@ final class SessionsAPI {
             for (type, at, clicks) in steps {
                 guard let ev = NSEvent.mouseEvent(with: type, location: at, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) else { continue }
+                // "app": through the app, as a real click comes (its event monitors see it).
+                if req.json["app"] as? Bool == true, type != .mouseMoved { NSApp.sendEvent(ev); RunLoop.current.run(until: Date().addingTimeInterval(0.05)); continue }
                 switch type {
                 case .mouseMoved: view.mouseMoved(with: ev)
                 case .leftMouseDragged: view.mouseDragged(with: ev)

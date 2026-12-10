@@ -1911,11 +1911,16 @@ function nfStatus(){
   $('#nfpi').innerHTML = `<button class="newbtn" data-nf="pi" aria-pressed="${nfPi()}" title="Pi (pi.dev) runs instead of Claude Code. Claude answers in it through Claude Code, with the login you choose. Pi has its own tools and keys: an experiment.">${ic('term', 11, 2.2)}Run in Pi${nfPi() ? ' ' + ic('check', 10, 2.8) : ''}</button>`;
   $('#nfmachines').innerHTML = [['', 'This Mac', 'laptop'], ...ms.map(x => [x.n, x.n, 'server'])].map(([v, n, icon]) =>
     `<button class="newbtn" data-nf="machine" data-machine="${esc(v)}" aria-pressed="${nf.machine === v}" title="${v ? `${esc(who)} runs on ${esc(n)}, next to its files. You see and type in it here.` : `${esc(who)} runs on this Mac.`}">${ic(icon, 11, 2.2)}${esc(n)}${nf.machine === v ? ' ' + ic('check', 10, 2.8) : ''}</button>`).join('');
-  $('#nftmuxrow').hidden = !!nf.machine;
+  // Always shown (Calvin, 2026-12-10: "add a tmux switch to the new session dropdown"). On
+  // another machine a session always runs in tmux there: shown on, and it cannot be turned off.
+  $('#nftmuxrow').hidden = false;
   const hasTmux = !!(data && data.tmux);
-  $('#nftmux').innerHTML = `<button class="newbtn" data-nf="tmux" aria-pressed="${nfTmux()}" ${hasTmux ? '' : 'disabled'} title="${hasTmux
+  const tmuxOn = !!nf.machine || nfTmux();
+  $('#nftmux').innerHTML = `<button class="newbtn" data-nf="tmux" aria-pressed="${tmuxOn}" ${hasTmux && !nf.machine ? '' : 'disabled'} title="${nf.machine
+    ? `On ${esc(nf.machine)}, ${esc(who)} always runs in tmux: it keeps running when Switchboard quits.`
+    : hasTmux
     ? `${esc(who)} runs in tmux on this Mac. When Switchboard quits or crashes, it keeps running, and Switchboard shows it again when it starts. Close and Archive still end it.`
-    : 'This Mac has no tmux. Install it with Homebrew (brew install tmux), then this works.'}">${ic('term', 11, 2.2)}Keep running when Switchboard quits (tmux)${nfTmux() ? ' ' + ic('check', 10, 2.8) : ''}</button>`;
+    : 'This Mac has no tmux. Install it with Homebrew (brew install tmux), then this works.'}">${ic('term', 11, 2.2)}Keep running when Switchboard quits (tmux)${tmuxOn ? ' ' + ic('check', 10, 2.8) : ''}</button>`;
   let rd;
   if (nfTmux()){
     rd = `<span class="rd">${ic('term', 11, 2.4)} ${esc(who)} starts in tmux when you press Enter</span>`;
@@ -1960,6 +1965,17 @@ function openNew(login){
   nfWarm();   // Claude starts now, while you write (on this Mac)
   if (!was || document.activeElement !== nfName) nfMsg.focus();
 }
+// A press anywhere outside an open dropdown (the New session form, the Deploy question, Limits
+// this week) closes it, also on the search line, the pins and the buttons above the scrim
+// (Calvin, 2026-12-10: "make each of the dropdowns close on click outside"). A press on a
+// dropdown's own button is left to its click, which closes or switches it. The app calls
+// sbCloseDrops for a click outside this page (the terminal, the browser, the title bar).
+window.sbCloseDrops = () => { closeDep(); closeNew(); closeLim(); };
+document.addEventListener('mousedown', e => {
+  if (!(nf.open || depOpen || limOpen)) return;
+  if (e.target.closest && e.target.closest('#newform,#depform,#limpop,[data-new],[data-dep],[data-lim]')) return;
+  sbCloseDrops();
+}, true);
 // keep: the draft stays (Esc, ×, a click outside). Starting clears it.
 function closeNew(giveBack){
   if (!nf.open) return;

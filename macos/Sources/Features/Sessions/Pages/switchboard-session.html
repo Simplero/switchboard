@@ -302,6 +302,9 @@ function setState(r, id, s){
 // Right-click: the states Calvin can give a topic. A new reading keeps his.
 let menuEl = null;
 function closeMenu(){ if (menuEl){ menuEl.remove(); menuEl = null; } }
+// A press outside the menu closes it; the app calls sbCloseDrops for a click outside this page.
+window.sbCloseDrops = closeMenu;
+document.addEventListener('mousedown', e => { if (menuEl && !e.target.closest('.menu')) closeMenu(); }, true);
 function openMenu(x, y, r, t){
   closeMenu();
   const cur = t.o || '';

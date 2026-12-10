@@ -409,6 +409,9 @@ extension SessionsDocPanes {
     private static var made: [SBToolPage.Kind: SBToolPage] = [:]
     private static var watch: AnyCancellable?
 
+    /// That tool page if it was made (nil: never opened).
+    static func madeToolPage(_ kind: SBToolPage.Kind) -> SBToolPage? { made[kind] }
+
     func toolPage(_ kind: SBToolPage.Kind) -> SBToolPage {
         if let p = Self.made[kind] { return p }
         let p = SBToolPage(kind)

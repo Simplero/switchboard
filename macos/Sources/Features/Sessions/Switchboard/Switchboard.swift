@@ -1452,8 +1452,18 @@ final class Switchboard {
             macSeen = keep
             if let d = try? JSONEncoder().encode(keep) { SBFiles.queue.async { _ = SBFiles.writeAtomic(d, SBPaths.data + "/seen.json") } }
         }
-        publish()
+        // One publish for a burst: the sidebar marks many sessions seen at once when it loads, and a
+        // publish for each one held the main thread (the QA copy, 3,889 sessions: minutes; the Mac beach-balled).
+        guard !seenPublishQueued else { return }
+        seenPublishQueued = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.seenPublishQueued = false
+                self?.publish()
+            }
+        }
     }
+    private var seenPublishQueued = false
 
     /// The pull requests the last payload asked about (SBPRs looks at them again when due).
     private var prKeys = Set<String>()
@@ -1900,6 +1910,7 @@ final class Switchboard {
         case "pin": return pin(k)
         case "unpin": return unpin(k)
         case "pin_off": return pinOff(k)
+        case "turn_off": return turnOff(k)
         case "pin_order": return pinOrder(msg["keys"] as? [String] ?? [])
         case "deploy": return await SBDeploy.shared.deploy(msg["id"] as? String ?? "")
         case "pin_command":
@@ -2016,14 +2027,14 @@ final class Switchboard {
     /// Close a session: every tab of it (whole), or only the agent's terminal (to replace it).
     /// `endedAt`: the agent ended elsewhere at that time (the phone's Close on a machine's node),
     /// so the terminal it ran in is still here at a shell prompt: it closes too.
-    func close(_ k: String, park: Bool, whole: Bool = true, keepRemote: Bool = false, endedAt: Double? = nil) -> (Bool, String) {
+    func close(_ k: String, park: Bool, off: Bool = false, whole: Bool = true, keepRemote: Bool = false, endedAt: Double? = nil) -> (Bool, String) {
         guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
         if park && e.pinned != nil { return (false, "“\(e.name ?? "This session")” is pinned, so it is never parked. Right-click it and choose Unpin first.") }
         let park = e.agent == "shell" ? false : park     // a shell has nothing to resume later
         let leftover = endedAt.flatMap { leftoverTerminal(k, endedAt: $0) }
         update(k) { x in
             x.parked = park
-            x.closing = park ? "parked" : "closed"
+            x.closing = park ? "parked" : off ? "off" : "closed"
             if !x.isOpen && x.closed_reason == "vanished" { x.closed_reason = x.closing }
         }
         if let sf = e.isOpen ? e.surface_id : leftover {
@@ -2042,8 +2053,21 @@ final class Switchboard {
     func pinOff(_ k: String) -> (Bool, String) {
         guard let e = reg.sessions[k], e.pinned != nil else { return (false, "It is not pinned.") }
         guard e.isOpen else { return (true, "It is off already.") }
-        let r = close(k, park: false)
+        let r = close(k, park: false, off: true)
         return (r.0, r.0 ? "“\(e.name ?? "It")” is off. Click its pin to start it again." : r.1)
+    }
+
+    /// Turn a session off that is not pinned: it stops (its memory is free) and its card stays where
+    /// it is in its column, with a moon and "Off" (closed_reason "off"). A click starts it again; its
+    /// slot stays held, as for any session that is not archived (Calvin, 2026-12-10: "I can turn it off
+    /// from consuming memory and other resources, but I can still have the card up where I can see it").
+    func turnOff(_ k: String) -> (Bool, String) {
+        guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
+        if e.pinned != nil { return pinOff(k) }
+        guard e.isOpen else { return (true, "It is off already.") }
+        if e.agent == "shell" { return (false, "A shell has nothing to start again. Close it instead.") }
+        let r = close(k, park: false, off: true)
+        return (r.0, r.0 ? "“\(e.name ?? "It")” is off. Click it to start it again." : r.1)
     }
 
     /// I'm done with it: close it with every tab and move it to the Archive. Reopening it

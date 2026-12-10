@@ -50,6 +50,8 @@ struct SessionItem: Decodable, Identifiable, Equatable {
     let mvm: Bool?
     /// Where it moves, as the move action takes it ("@om01", "#slot", or a folder).
     let mvr: String?
+    /// Why it is not running: "off" is Turn off (its card stays in its list).
+    let cr: String?
 
     var id: String { k }
     var isOpen: Bool { o ?? false }
@@ -58,6 +60,8 @@ struct SessionItem: Decodable, Identifiable, Equatable {
     var labels: [String] { lb ?? [] }
     var login: String { lg ?? "" }
     var isPinned: Bool { pn != nil }
+    /// Turned off (not archived): its card stays in its list with "Off"; a click starts it again.
+    var isOff: Bool { !isOpen && !isArchived && cr == "off" }
 }
 
 struct SpareInfo: Decodable, Equatable {
@@ -376,7 +380,8 @@ final class SessionsStore: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Turn off “\(s.n)”?"
         let working = s.a != "shell" && s.st == "working" ? "It is still working. Turn off stops what it does now.\n\n" : ""
-        alert.informativeText = working + "It stops and frees its memory. The pin stays. Click the pin to start it again."
+        alert.informativeText = working + (s.isPinned ? "It stops and frees its memory. The pin stays. Click the pin to start it again."
+            : "It stops and frees its memory. Its card stays where it is. Click it to start it again.")
         let off = alert.addButton(withTitle: "Turn off")
         let cancel = alert.addButton(withTitle: "Cancel")
         off.keyEquivalent = ""

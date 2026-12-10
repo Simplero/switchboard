@@ -553,6 +553,7 @@ const LOOK = {
   closed:['moon','Closed','b-quiet','--muted'], archived:['archive','Archived','b-quiet','--muted'],
   shell:['term','Terminal','b-quiet','--muted'],
   offline:['moon','Offline','b-quiet','--muted'],
+  off:['moon','Off','b-quiet','--muted'],
 };
 // What each state means: the tooltip on its icon and word.
 const TIP = {
@@ -572,6 +573,7 @@ const TIP = {
   archived:'Archived: you were done with it. Click to resume it.',
   shell:'Terminal: a shell, no agent.',
   offline:'Offline: its machine does not answer. This is the row it last sent.',
+  off:'Off: you turned it off, so it uses no memory. Click to start it again where it left off.',
 };
 const NEEDS = new Set(['permission','question','review','heads_up','wrong_login']);
 // Pinned sessions stay in the Pinned row: never in the lists or the counts.
@@ -581,7 +583,9 @@ const LOGIN_ICON = {'~/.claude':'brief','~/.claude-ccl':'person','~/.claude-ccm'
 const iconOfLogin = d => LOGIN_ICON[d] || 'login';
 // Codex, Grok and Antigravity show their own name where a Claude session shows its login.
 const loginIcon = s => s.a && s.a !== 'claude' ? 'term' : iconOfLogin(s.ld);
-const stateOf = s => (s.u && NEEDS.has(s.st)) ? 'urgent' : (s.st || 'info');
+// Turned off (right-click › Turn off): not running, but its card stays in its list with "Off".
+const isOff = s => !!s && !s.o && !s.el && !s.ar && !s.k.startsWith('peer:') && s.cr === 'off';
+const stateOf = s => isOff(s) ? 'off' : (s.u && NEEDS.has(s.st)) ? 'urgent' : (s.st || 'info');
 const needsYou = s => { const st = stateOf(s); return st === 'urgent' || NEEDS.has(st); };
 // The agent finished what you asked: Done, Answered, or a message you marked as handled.
 const FINISHED = new Set(['done', 'info', 'handled']);
@@ -974,8 +978,9 @@ function rowsFor(ci){
     const ar = all.filter(s => s.ar && !s.o && !s.el).sort((a,b) => (b.aa||0) - (a.aa||0));
     return ar.length ? ar.map(s => ({s})) : [{empty:'Nothing in the Archive. Right-click a session and choose Archive when you are done with it.'}];
   }
-  const open = all.filter(s => s.o && whereOk(s));
-  const shown = open.filter(s => c.filter === 'all' || (c.filter === 'needs' ? heldNeeds(s) : c.filter === 'done' ? isFinished(s) : stateOf(s) === 'working'));
+  // A session you turned off keeps its card here (Off), in every list that shows this Mac's sessions.
+  const open = all.filter(s => (s.o && whereOk(s)) || (isOff(s) && (c.where === 'any' || c.where === 'here')));
+  const shown = open.filter(s => c.filter === 'all' || (!isOff(s) && (c.filter === 'needs' ? heldNeeds(s) : c.filter === 'done' ? isFinished(s) : stateOf(s) === 'working')));
   const out = [];
   if (c.group === 'none'){
     shown.sort(cmp(c)).forEach(s => out.push({s}));
@@ -1018,7 +1023,7 @@ function rowsFor(ci){
   if (away.length && c.filter === 'all'){ out.push({h:'Running elsewhere', n:away.length}); if (!folded['Running elsewhere']) away.forEach(s => out.push({s})); }
   if (c.where !== 'any') return out;
   // Not running: closed (and parked) and not archived. They stay until you archive them.
-  const closed = all.filter(s => !s.o && !s.ar && !s.el).sort((a,b) => (b.ca||b.la||0) - (a.ca||a.la||0));
+  const closed = all.filter(s => !s.o && !s.ar && !s.el && !isOff(s)).sort((a,b) => (b.ca||b.la||0) - (a.ca||a.la||0));
   if (closed.length){ out.push({h:'Not running', n:closed.length}); if (!folded['Not running']) closed.forEach(s => out.push({s})); }
   // Done (✓ in the panel): closed for good, kept here. Clicking one resumes it and takes it out.
   const archive = all.filter(s => s.ar && !s.o && !s.el).sort((a,b) => (b.aa||0) - (a.aa||0));
@@ -1068,7 +1073,8 @@ function itemHTML(s, ci, selected){
       <span class="nm">${esc(s.n)}</span>${bkHTML(s)}<span class="tag">${there ? 'on ' + esc(s.m) : app ? 'Claude app' : 'elsewhere'}</span>
       <span class="age">${ago(s.la)}</span></div>`;
   }
-  if (!s.o){
+  // Turned off: the full card stays, with a moon and "Off" (below), not the one-line row of a closed session.
+  if (!s.o && !isOff(s)){
     const L = LOOK[stateOf(s)] || LOOK.closed;
     // A session from the Claude app that was never opened here: its last wrap-up from the app.
     const app = s.be === 'claude-app';

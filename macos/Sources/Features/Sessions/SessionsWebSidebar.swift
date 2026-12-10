@@ -490,8 +490,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             if let o = body["o"] as? [String: Any] {
                 SessionSwitchLog.because("the sidebar: \(o["op"] as? String ?? "an action")")
                 if let op = o["op"] as? String, let k = o["k"] as? String,
-                   let action = ["done": "Archive", "close": "Close", "park": "Park", "pin_off": "Turn off"][op],
-                   !(op == "pin_off" ? store.confirmTurnOff(k) : store.confirmClose(k, action: action)) { return }
+                   let action = ["done": "Archive", "close": "Close", "park": "Park", "pin_off": "Turn off", "turn_off": "Turn off"][op],
+                   !(op == "pin_off" || op == "turn_off" ? store.confirmTurnOff(k) : store.confirmClose(k, action: action)) { return }
                 if o["op"] as? String == "resume_conv", let key = o["key"] as? String,
                    let d = SBHistory.shared.doc(key), let warning = SBHistory.shared.otherMacWarning(d) {
                     // Another Mac changed it in the last minutes: it may still run there.
@@ -782,7 +782,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         let store = SessionsStore.shared
         menuActions = []
         let menu = NSMenu()
-        menu.addItem(item(s.isOpen ? "Go to session" : s.isPinned ? "Start it" : "Reopen here") { store.open(s) })
+        menu.addItem(item(s.isOpen ? "Go to session" : s.isPinned || s.isOff ? "Start it" : "Reopen here") { store.open(s) })
         // Restart: its agent stops and starts again on the same conversation, in the same terminal.
         // Also while it works (it is stuck), with no question.
         if s.isOpen && s.a != "shell" {
@@ -828,6 +828,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
                     store.send(["op": "done", "k": s.k])
                 })
             } else {
+                // It stops (its memory is free again) and its card stays in its list: a click starts it again.
+                menu.addItem(item("Turn off (keeps its card)") {
+                    guard store.confirmTurnOff(s.k) else { return }
+                    store.send(["op": "turn_off", "k": s.k])
+                })
                 menu.addItem(item("Close (keep it under Not running)") {
                     guard store.confirmClose(s.k, action: "Close") else { return }
                     store.send(["op": "close", "k": s.k])

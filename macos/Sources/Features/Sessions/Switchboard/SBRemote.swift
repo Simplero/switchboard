@@ -925,7 +925,7 @@ final class SBRemote {
     ///   new_shell {cwd?}, signin {login}, deploy {button: the Deploy button's id}, restore {keys?}
     static let ops: Set<String> = [
         "open", "done", "park", "close", "ack", "rename", "switch", "resume_conv",
-        "restart", "unarchive", "forget", "pin", "unpin", "pin_off", "pin_order", "cls", "label",
+        "restart", "unarchive", "forget", "pin", "unpin", "pin_off", "turn_off", "pin_order", "cls", "label",
         "continue_in", "move", "move_cancel", "priority", "board_move", "card_note",
         "move_all", "move_all_cancel", "new_shell", "signin", "deploy", "restore",
     ]

@@ -169,12 +169,14 @@ final class SessionBrowser: ObservableObject {
 
     /// Open a link as a tab. A tab that shows the same page already comes to the front and loads
     /// it again (the session opens it again after a change).
-    func open(_ url: URL, show: Bool = true) {
+    func open(_ link: URL, show: Bool = true) {
         if show { setHidden(false) }   // a new link shows the browser again (in Bigger if it was)
+        let (url, phone) = Self.phoneMark(link)
         if let same = tab(for: url) {
             if show { front = same }
             same.openedURL = url
             same.noteFromHelper = false   // opened again: the session's newest Review line counts (or a new --note)
+            if phone { same.setPhone(true, reload: false) }
             same.load(url)
             changed()
             fillReview(same)
@@ -184,8 +186,22 @@ final class SessionBrowser: ObservableObject {
         page.isDoc = SessionsDocPanes.isDoc(url)
         page.openedURL = url
         add(page, show: show)
+        if phone { page.setPhone(true, reload: false) }
         page.load(url)
         fillReview(page)
+    }
+
+    /// A link a session wrote for a phone-width check carries `sb=phone` in its query (Calvin,
+    /// 2026-12-10: "a way that the AI can tell you that this is a mobile view and then … when I
+    /// click it opens the mobile version … right away"). The tab opens with Phone on (⌘⇧M), and
+    /// the page loads without the mark. In any other browser the mark does nothing.
+    nonisolated static func phoneMark(_ u: URL) -> (URL, Bool) {
+        guard var c = URLComponents(url: u, resolvingAgainstBaseURL: false),
+              let items = c.queryItems, items.contains(where: { $0.name == "sb" && $0.value?.lowercased() == "phone" })
+        else { return (u, false) }
+        let rest = items.filter { $0.name != "sb" }
+        c.queryItems = rest.isEmpty ? nil : rest
+        return (c.url ?? u, true)
     }
 
     /// The tab that shows this link (also after the page sent it on: by the link it opened with).
@@ -2597,7 +2613,7 @@ enum SBReview {
         }
     }
 
-    /// A link without autologin_user and a trailing slash: the whole address, and the page
+    /// A link without autologin_user, sb (phoneMark) and a trailing slash: the whole address, and the page
     /// (host and path).
     static func norm(_ u: URL) -> (full: String, page: String) {
         var c = URLComponents(url: u, resolvingAgainstBaseURL: false) ?? URLComponents()
@@ -2605,7 +2621,7 @@ enum SBReview {
         c.scheme = c.scheme?.lowercased()
         c.host = c.host?.lowercased()
         while c.path.count > 1 && c.path.hasSuffix("/") { c.path.removeLast() }
-        let q = (c.queryItems ?? []).filter { $0.name != "autologin_user" }.sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+        let q = (c.queryItems ?? []).filter { $0.name != "autologin_user" && $0.name != "sb" }.sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
         c.queryItems = q.isEmpty ? nil : q
         let page = (c.host ?? "") + (c.port.map { ":\($0)" } ?? "") + (c.path.isEmpty ? "/" : c.path)
         return (c.string ?? u.absoluteString, page)

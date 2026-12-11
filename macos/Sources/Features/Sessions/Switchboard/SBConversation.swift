@@ -5,7 +5,8 @@ import Foundation
 /// - Claude: ~/.claude*/projects/<folder>/<session id>.jsonl
 /// - Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl
 /// - Grok: ~/.grok/sessions/<folder>/<id>/chat_history.jsonl
-/// - Antigravity (agy): ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl
+/// - Antigravity (agy): ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl
+///   (transcript.jsonl cuts long steps; older versions write only that one)
 ///
 /// A Reader reads the end of the file once, then only what the agent appends. For a session
 /// on another machine it reads that machine's file over ssh. Thinking, sub-agents, hook
@@ -790,8 +791,10 @@ enum SBConversation {
         let fm = FileManager.default
         switch kind {
         case "agy":
-            let f = home + "/.gemini/antigravity-cli/brain/\(sid)/.system_generated/logs/transcript.jsonl"
-            return fm.fileExists(atPath: f) ? f : nil
+            // transcript_full.jsonl: the same steps, whole. transcript.jsonl cuts long ones in the
+            // middle ("<truncated 8153 bytes>"); older Antigravity versions write only that one.
+            let logs = home + "/.gemini/antigravity-cli/brain/\(sid)/.system_generated/logs/"
+            return [logs + "transcript_full.jsonl", logs + "transcript.jsonl"].first { fm.fileExists(atPath: $0) }
         case "grok":
             let root = home + "/.grok/sessions"
             for d in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
@@ -871,7 +874,12 @@ enum SBConversation {
         switch kind {
         case "codex": patterns = ["\(home)/.codex/sessions/*/*/*/rollout-*-\(sid).jsonl", "\(home)/.codex/archived_sessions/rollout-*-\(sid).jsonl"]
         case "grok": patterns = ["\(home)/.grok/sessions/*/\(sid)/chat_history.jsonl"]
-        case "agy": patterns = ["\(home)/.gemini/antigravity-cli/brain/\(sid)/.system_generated/logs/transcript.jsonl"]
+        case "agy":
+            // The whole transcript when Antigravity writes one (see localFile), else the cut one.
+            let logs = "\(home)/.gemini/antigravity-cli/brain/\(sid)/.system_generated/logs/"
+            guard let r = ssh(m, "ls \(logs)transcript_full.jsonl 2>/dev/null || ls \(logs)transcript.jsonl 2>/dev/null", timeout: 20), r.status == 0 else { return nil }
+            let path = String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.isEmpty || path.contains("\n") ? nil : path
         case "claude":
             // Claude's projects folder there is in the home folder (where ssh starts), or "projects".
             patterns = (m.projects.map { [SBMachines.shq($0)] } ?? [".claude*/projects"]).map { "\($0)/*/\(sid).jsonl" }

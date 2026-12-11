@@ -965,8 +965,9 @@ def conversation_file(kind, sid):
     elif kind == "grok":
         found = glob.glob(home + f"/.grok/sessions/*/{sid}/chat_history.jsonl")
     elif kind == "agy":
-        f = home + f"/.gemini/antigravity-cli/brain/{sid}/.system_generated/logs/transcript.jsonl"
-        found = [f] if os.path.exists(f) else []
+        # transcript_full.jsonl: the same steps, whole. transcript.jsonl cuts long ones in the middle.
+        logs = home + f"/.gemini/antigravity-cli/brain/{sid}/.system_generated/logs/"
+        found = [f for f in (logs + "transcript_full.jsonl", logs + "transcript.jsonl") if os.path.exists(f)][:1]
     path = max(found, key=lambda p: os.path.getmtime(p)) if found else None
     _paths[(kind, sid)] = (path, time.time())
     return path

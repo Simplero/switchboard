@@ -1931,6 +1931,8 @@ final class SessionsAPI {
         let focused: Bool
         let selected: Bool
         let surfacesInTab: Int
+        /// Its width in characters (0 when unknown).
+        let cols: Int
     }
 
     static func terminalList() -> [Terminal] {
@@ -1949,7 +1951,7 @@ final class SessionsAPI {
                     cwd: view.pwd ?? "",
                     focused: controller.window === key && controller.focusedSurface === view,
                     selected: controller.window.map { $0.tabGroup?.selectedWindow ?? $0 } === controller.window,
-                    surfacesInTab: leaves.count))
+                    surfacesInTab: leaves.count, cols: gridSize(view)?.cols ?? 0))
             }
         }
         return out

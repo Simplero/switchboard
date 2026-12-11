@@ -24,6 +24,12 @@ final class Switchboard {
     private var pendingSummaries = Set<String>()
     /// Screens Haiku did not answer for, and when: tried again after a minute, not every scan.
     private var failedSummaries: [String: Double] = [:]
+    /// Each terminal's width, when it last changed, and its session's conversation file time
+    /// before that change (see carrySummary).
+    private var widths: [String: (cols: Int, at: Double, mtime: Double?)] = [:]
+    private var lastMtime: [String: Double] = [:]
+    /// Carried summaries not yet on disk (saved with the next minute's work, not at each scan).
+    private var summariesDirty = false
     private var usage: [String: Any] = [:]
     private var usageAt: Double = 0
     private var artifacts: [String: [String]] = [:]
@@ -988,10 +994,12 @@ final class Switchboard {
             if let mt = a.transcriptMtime { e.last_activity = mt }
             if let sid = a.sid { e.artifacts = Array((artifacts[sid] ?? []).suffix(10)) }
             let skey = SBScreen.summaryKey(screen)
+            let carried = st != "working" && carrySummary(&e, to: skey, sf: sf, cols: t.cols, mtime: a.transcriptMtime)
+            if let mt = a.transcriptMtime { lastMtime[sf] = mt } else { lastMtime.removeValue(forKey: sf) }
             if st != "working", let tail = e.tail, !tail.isEmpty {
                 if let s = summaries[skey] {
                     e.summary = s
-                } else {
+                } else if !carried {
                     // A new agent message: show "Reading" until Haiku answers, never the old text.
                     if e.summary_key != skey { e.summary = nil }
                     requestSummary(skey, tail, session: key)
@@ -1000,7 +1008,7 @@ final class Switchboard {
             if st == "working" { e.summary = nil }
             // Codex, Grok or Antigravity on another machine: no conversation file here to date it,
             // so its screen does (a new answer, or when it started).
-            if a.transcriptMtime == nil, a.machine != nil, e.last_activity == nil || (e.summary_key != skey && st != "working") {
+            if a.transcriptMtime == nil, a.machine != nil, e.last_activity == nil || (e.summary_key != skey && st != "working" && !carried) {
                 e.last_activity = now
             }
             e.summary_key = skey
@@ -1039,6 +1047,8 @@ final class Switchboard {
         loginErrorQuiet = loginErrorQuiet.filter { seen.contains($0.key) && now < $0.value }
         let liveIDs = Set(terms.map(\.id))
         screenMemo = screenMemo.filter { liveIDs.contains($0.key) }
+        widths = widths.filter { liveIDs.contains($0.key) }
+        lastMtime = lastMtime.filter { liveIDs.contains($0.key) }
         for (ws, ts) in byWS where !agentWSs.contains(ws) {
             let k = "shell:" + ws
             var e: SBEntry
@@ -1136,6 +1146,28 @@ final class Switchboard {
         return screen
     }
 
+    /// A new width rewraps the screen (the sidebar went from one column to two, the window
+    /// got wider), so its summary key changes, but the conversation did not. Within 20 s of a
+    /// width change, and with no new line in the conversation file, the session keeps its
+    /// summary under the new key: no "Reading", and no new Haiku call (2026-12-11).
+    private func carrySummary(_ e: inout SBEntry, to skey: String, sf: String, cols: Int, mtime: Double?) -> Bool {
+        if cols > 0 {
+            if let w = widths[sf], w.cols != cols {
+                widths[sf] = (cols, now, lastMtime[sf])
+            } else if widths[sf] == nil {
+                widths[sf] = (cols, 0, nil)
+            }
+        }
+        guard let w = widths[sf], now - w.at < 20, let old = e.summary_key, old != skey,
+              let s = e.summary, summaries[skey] == nil, e.screen != "working",
+              mtime == nil || mtime == w.mtime else { return false }
+        summaries[skey] = s
+        summaryOrder.append(skey)
+        if e.ack_key == old { e.ack_key = skey }
+        summariesDirty = true
+        return true
+    }
+
     private func requestSummary(_ key: String, _ tail: String, session: String) {
         SBBackground.SummaryWants.shared.set(session, key)
         guard summariesOn, !pendingSummaries.contains(key), now - (failedSummaries[key] ?? 0) > 60 else { return }
@@ -1184,6 +1216,7 @@ final class Switchboard {
     /// Every 60 s: plan usage and sign-ins (every 3 minutes; every minute for 10 minutes after
     /// Sign in again), artifact links.
     private func slowWork() {
+        if summariesDirty { summariesDirty = false; saveSummaries() }
         let sessions = reg.sessions.values.compactMap { e in e.session_id.map { ($0, e.login_dir) } }
         let fetchUsage = now - usageAt >= (now < signInWatchUntil ? 60 : 180)
         if fetchUsage { usageAt = now }

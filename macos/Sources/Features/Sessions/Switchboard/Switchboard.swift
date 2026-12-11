@@ -984,6 +984,7 @@ final class Switchboard {
             // Reopen always uses the login a session last ran with.
             e.login_dir = a.loginDir
             if a.kind == "claude", a.machine == nil { noteLoginError(key, e, screen, new: !shownBefore) }
+            if a.kind == "claude" { answerOwnerDialog(sf, screen, name: e.name ?? "This session") }
             let st = SBScreen.state(screen)
             e.screen = st
             if a.machine == nil, st != "working", SBScreen.backgroundBusy(screen) { busyNow.insert(key) }
@@ -4071,6 +4072,32 @@ final class Switchboard {
                 self.typeWhenReady(sf, text, since: since, seenAt: seen, quiet: quiet, agent: agent, timeout: timeout,
                                    ignore: ignore, then: then, failed: failed)
             }
+        }
+    }
+
+    /// When Switchboard last pressed a key in a terminal's account question (SBOwnerDialog).
+    private var ownerKeysAt: [String: Double] = [:]
+
+    /// Claude asks before it goes on with a conversation that another account started: after a
+    /// switch of login (Switch login, Move all, a reopen on another login), on this Mac and on
+    /// another machine. Switchboard moved it on purpose, so it answers: Copy to <the new login>
+    /// and continue, then Continue. One key per look (every 1.5 s), so each press sees the
+    /// screen it changed. Claude then goes on in a copy with a new id, which the row follows.
+    private func answerOwnerDialog(_ sf: String, _ screen: String, name: String) {
+        guard let step = SBOwnerDialog.step(screen) else { return }
+        if let t = ownerKeysAt[sf], now - t < 1.2 { return }
+        guard let view = SessionsAPI.surface(id: sf), let model = view.surfaceModel else { return }
+        ownerKeysAt[sf] = now
+        func press(_ key: Ghostty.Input.Key) {
+            model.sendKeyEvent(Ghostty.Input.KeyEvent(synthesizing: key, action: .press, mods: [], translationMods: []))
+            model.sendKeyEvent(Ghostty.Input.KeyEvent(synthesizing: key, action: .release, mods: [], translationMods: []))
+        }
+        switch step {
+        case .move(let n):
+            for _ in 0..<min(abs(n), 6) { press(n > 0 ? .arrowDown : .arrowUp) }
+        case .enter:
+            press(.enter)
+            SessionSwitchLog.did("“\(name)”: answered Claude's question about the account that started it (copy and continue)")
         }
     }
 

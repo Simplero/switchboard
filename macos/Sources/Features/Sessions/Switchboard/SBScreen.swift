@@ -188,3 +188,43 @@ enum SBScreen {
         return Insecure.SHA1.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
+
+/// Claude's question when it resumes a conversation that another account started (a login
+/// switch): "This session belongs to another account … ❯ Exit Claude Code / Change login /
+/// Copy to c@corre.li and continue", then "Copy this session to c@corre.li? … Continue / ❯ Go Back".
+/// Switchboard moved the session on purpose, so it answers both: Copy to … and continue, then
+/// Continue. It never picks Exit, Change login or Go Back.
+enum SBOwnerDialog {
+    enum Step: Equatable {
+        /// Move the cursor this many options (down when positive).
+        case move(Int)
+        case enter
+    }
+
+    /// The next key for the dialog on this screen, or nil when the screen shows none of them.
+    static func step(_ screen: String) -> Step? {
+        let lines = screen.components(separatedBy: "\n")
+        guard let foot = lines.lastIndex(where: { $0.contains("enter to confirm") }) else { return nil }
+        guard let head = lines[..<foot].lastIndex(where: {
+            $0.contains("This session belongs to another account") || $0.contains("Copy this session to ")
+        }) else { return nil }
+        guard foot - head < 25 else { return nil }
+        var options: [(text: String, cursor: Bool)] = []
+        for l in lines[(head + 1)..<foot] {
+            var t = l.trimmingCharacters(in: .whitespaces)
+            let cursor = t.hasPrefix("❯")
+            if cursor { t = String(t.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            guard isOption(t) else { continue }
+            options.append((t, cursor))
+        }
+        guard let at = options.firstIndex(where: \.cursor) else { return nil }
+        guard let want = options.firstIndex(where: { $0.text.hasPrefix("Copy to ") && $0.text.hasSuffix(" and continue") })
+                ?? options.firstIndex(where: { $0.text == "Continue" }) else { return nil }
+        return at == want ? .enter : .move(want - at)
+    }
+
+    private static func isOption(_ t: String) -> Bool {
+        ["Exit Claude Code", "Change login", "Continue", "Go Back"].contains(t)
+            || (t.hasPrefix("Copy to ") && t.hasSuffix(" and continue"))
+    }
+}

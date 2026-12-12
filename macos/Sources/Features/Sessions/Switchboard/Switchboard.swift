@@ -883,6 +883,11 @@ final class Switchboard {
         defer { backgroundBusy = busyNow }
         let found = agents.compactMap { a in byTTY[a.tty].map { (a, $0) } }
         for (_, t) in found { perTab["g:" + t.tab, default: 0] += 1 }
+        // How many tabs each session has (its tabs share a "ws" id), by the tab a row knows
+        // ("g:" + tab, its workspace_id): the cards' tab badge.
+        var tabsOf: [String: Set<String>] = [:]
+        for t in terms where !t.ws.isEmpty { tabsOf[t.ws, default: []].insert(t.tab) }
+        tabCounts = Dictionary(terms.map { ("g:" + $0.tab, tabsOf[$0.ws]?.count ?? 1) }, uniquingKeysWith: { a, _ in a })
 
         for (a, t) in found {
             let wid = "g:" + t.tab, sf = t.id
@@ -1438,6 +1443,8 @@ final class Switchboard {
             "sd": String((s?.said ?? "").prefix(300)), "lm": String((e.last_message ?? "").prefix(300)),
             "lma": Int(e.last_message_at ?? 0), "wl": String((e.working_line ?? "").prefix(160)),
             "ws": e.isOpen ? n(e.workspace_id) : NSNull() as Any, "sf": e.isOpen ? n(e.surface_id) : NSNull() as Any,
+            // Its tabs (2 or more: a badge on its card and pin, so you know where you have them).
+            "nt": e.isOpen ? (e.workspace_id.flatMap { tabCounts[$0] } ?? 0) : 0,
             "o": e.isOpen, "pk": e.parked == true,
             "la": Int(e.last_activity ?? e.last_seen ?? 0), "ca": Int(e.closed_at ?? 0),
             "cr": n(e.closed_reason), "cwd": SBPaths.tilde(e.cwd ?? ""), "br": n(e.branch),
@@ -1501,6 +1508,9 @@ final class Switchboard {
 
     /// The pull requests the last payload asked about (SBPRs looks at them again when due).
     private var prKeys = Set<String>()
+
+    /// Tabs per session, by each of its tabs ("g:" + tab → how many tabs its session has), from the last scan.
+    private var tabCounts: [String: Int] = [:]
 
     func payloadObject() -> [String: Any] {
         prKeys = []

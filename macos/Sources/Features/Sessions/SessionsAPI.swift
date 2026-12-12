@@ -1554,7 +1554,8 @@ final class SessionsAPI {
             let w = SessionsAPI.mainWindow()
             let sel = w?.tabGroup?.selectedWindow ?? w
             let surf = (sel?.windowController as? BaseTerminalController)?.surfaceTree.root?.leaves().map { String($0.id.uuidString.prefix(8)) } ?? []
-            return (200, ["trace": SessionsAPI.keyTrace, "now": SessionsAPI.responderName(sel?.firstResponder), "tab_terminals": surf])
+            return (200, ["trace": SessionsAPI.keyTrace, "now": SessionsAPI.responderName(sel?.firstResponder), "tab_terminals": surf,
+                          "app_keys": Array(SessionsStore.shared.appKeysDone.suffix(10)), "new_tab_keys": SessionsStore.shared.newTabKeys])
         case ("GET", "/sb/limits"), ("POST", "/sb/limits"):
             // For checks: the logins almost out, the logins signed out and the login with room.
             // POST {"use": {login: {"wk": {"p", "r"}, "h5": {"p"}}}} sets plan usage, and
@@ -2075,9 +2076,14 @@ final class SessionsAPI {
             }
         }
         let start = Date()
+        func again() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { check() } } }
         func check() {
-            guard Date().timeIntervalSince(start) < seconds, lastClick < start,
-                  let v = surface(id: id), let w = v.window, (w.tabGroup?.selectedWindow ?? w) === w else { return }
+            guard Date().timeIntervalSince(start) < seconds, lastClick < start, let v = surface(id: id) else { return }
+            // A new tab's terminal joins its window a moment later (SwiftUI lays the tab out first):
+            // wait for it. Before, the check ended here at once, and after ⌘T nothing had the keyboard
+            // until Ghostty focused the terminal by itself (2026-12-12).
+            guard let w = v.window else { return again() }
+            guard (w.tabGroup?.selectedWindow ?? w) === w else { return }
             if w.firstResponder !== v, !SessionsWebView.newFormOpen {
                 let r = w.firstResponder
                 let pages: [NSView] = [SessionsWeb.shared.webView, SessionsWeb.banner.webView]
@@ -2085,7 +2091,7 @@ final class SessionsAPI {
                 guard ours else { return }     // a field or a terminal you chose: leave it there
                 w.makeFirstResponder(v)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { check() } }
+            again()
         }
         check()
     }

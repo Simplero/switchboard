@@ -105,6 +105,7 @@ final class SessionsStore: ObservableObject {
 
     private var timer: Timer?
     private var keyMonitor: Any?
+    private var flagsMonitor: Any?
     private var mouseMonitor: Any?
     private var clickMonitor: Any?
     /// Your last click in a session's window was in the page next to it (the pane): ⌘↑ ⌘↓ ⌘←
@@ -134,6 +135,79 @@ final class SessionsStore: ObservableObject {
 
     /// For checks: the last Switchboard keys done ("⌃g", "⌘j"…), newest last.
     private(set) var appKeysDone: [String] = []
+
+    // MARK: Keys right after ⌘T
+    // Calvin, 2026-12-12: "as soon as I hit Command T that new tab instantly has focus", and "if I
+    // then type an S, I think I lose the left sidebar".
+
+    /// When a new terminal tab last opened in front, and whether ⌘ went up since then.
+    private var newTabAt = Date.distantPast
+    private var commandUpSinceNewTab = true
+    /// Keys typed while the tab in front had nothing with the keyboard, for its terminal.
+    private var heldKeys: [NSEvent] = []
+    /// For checks: what the last keys after a new tab did ("held s", "plain s"…).
+    private(set) var newTabKeys: [String] = []
+
+    /// TerminalController.newTab: a tab opened in front (⌘T, + in the panel, the menu).
+    func newTabOpened() {
+        newTabAt = Date()
+        // ⌘ is down: the key that opened it (⌘T), or the keyboard now.
+        let down = NSApp.currentEvent.map { $0.type == .keyDown && $0.modifierFlags.contains(.command) } ?? false
+        commandUpSinceNewTab = !(down || NSEvent.modifierFlags.contains(.command))
+    }
+
+    /// ⌘ still down from ⌘T when the next letter comes (fast typing): that letter is typed in the
+    /// new tab, without ⌘. ⌘S there hid the sidebar, ⌘L opened the browser, the rest were lost.
+    /// Not ⌘T ⌘W ⌘V (another tab, close it, paste): those are meant with ⌘.
+    private func rolledOver(_ e: NSEvent) -> NSEvent? {
+        guard !commandUpSinceNewTab, Date().timeIntervalSince(newTabAt) < 0.4, !e.isARepeat,
+              e.modifierFlags.intersection([.command, .option, .control]) == .command,
+              let ch = e.charactersIgnoringModifiers, ch.count == 1, let c = ch.lowercased().first,
+              c.isLetter, !"twv".contains(c) else { return nil }
+        let mods = e.modifierFlags.subtracting(.command)
+        let typed = mods.contains(.shift) ? ch.uppercased() : ch
+        newTabKeys = Array((newTabKeys + ["plain \(typed)"]).suffix(40))
+        return NSEvent.keyEvent(with: .keyDown, location: e.locationInWindow, modifierFlags: mods,
+                                timestamp: e.timestamp, windowNumber: e.windowNumber, context: nil,
+                                characters: typed, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: e.keyCode)
+    }
+
+    /// A key while the tab in front has nothing with the keyboard (right after ⌘T, before its
+    /// terminal is in the window): the terminal gets the keyboard, then the key. A terminal not in
+    /// its window yet: the keys wait for it (at most 1.5 s), in order. Before, the window took
+    /// them and they were lost. True: the key waits (the monitor drops it for now).
+    private func strayKey(_ e: NSEvent) -> Bool {
+        // Keys that came after held ones wait behind them, so the order stays.
+        if !heldKeys.isEmpty, !e.modifierFlags.contains(.command) {
+            heldKeys.append(e)
+            newTabKeys = Array((newTabKeys + ["held \(e.charactersIgnoringModifiers ?? "")"]).suffix(40))
+            return true
+        }
+        guard !e.modifierFlags.contains(.command), let w = NSApp.keyWindow,
+              let c = w.windowController as? BaseTerminalController,
+              w.firstResponder == nil || w.firstResponder === w,
+              let v = c.focusedSurface ?? c.surfaceTree.root?.leaves().first else { return false }
+        if v.window === w {
+            w.makeFirstResponder(v)
+            newTabKeys = Array((newTabKeys + ["gave \(e.charactersIgnoringModifiers ?? "")"]).suffix(40))
+            return false
+        }
+        heldKeys.append(e)
+        newTabKeys = Array((newTabKeys + ["held \(e.charactersIgnoringModifiers ?? "")"]).suffix(40))
+        let start = Date()
+        func flush() {
+            if v.window == nil, Date().timeIntervalSince(start) < 1.5 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { MainActor.assumeIsolated { flush() } }
+                return
+            }
+            if let vw = v.window, vw.firstResponder == nil || vw.firstResponder === vw { vw.makeFirstResponder(v) }
+            let keys = heldKeys
+            heldKeys = []
+            for k in keys { NSApp.postEvent(k, atStart: false) }
+        }
+        flush()
+        return true
+    }
     private func run(_ act: () -> Void, _ event: NSEvent) {
         let m = event.modifierFlags
         let name = (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "")
@@ -280,6 +354,10 @@ final class SessionsStore: ObservableObject {
         // "The browser should catch the keyboard command shortcuts, not you. So Control-G inside the
         // browser should work inside the browser, and then if the browser doesn't catch it, then
         // you can handle it from there.").
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            if !event.modifierFlags.contains(.command) { self?.commandUpSinceNewTab = true }
+            return event
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             // The new-session form is open and has the keyboard: every key is for the form
@@ -289,6 +367,11 @@ final class SessionsStore: ObservableObject {
                r === page || r.isDescendant(of: page) {
                 return event
             }
+            // Right after ⌘T: ⌘ still down for the first letter, or a tab with nothing that has
+            // the keyboard yet. The letter goes to the new tab's terminal.
+            var event = event
+            if let plain = self.rolledOver(event) { event = plain }
+            if self.strayKey(event) { return nil }
             // ⌘S (S by the character the layout types: Dvorak): Switchboard's, before the browser
             // and any page (Calvin, 2026-12-06: "Make switchboard always take Cmd-S even when
             // browser is in focus."). The page never gets it.

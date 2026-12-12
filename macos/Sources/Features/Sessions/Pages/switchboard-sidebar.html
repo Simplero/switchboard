@@ -326,6 +326,9 @@ body.dragging-pins,body.dragging-pins *{cursor:grabbing!important}
 .item.sel-ring{box-shadow:inset 0 0 0 2px var(--sel)}
 /* A session of another machine whose machine does not answer: its last row, dimmed, and the word Offline. */
 .item.peer.off:not(.sel){opacity:.55}
+/* Turned off (right-click › Turn off): the card stays in its list, but much grayer, with the moon and the word Off. */
+.item.off:not(.sel){opacity:.45;filter:grayscale(1)}
+.item.off:not(.sel):hover{opacity:.75}
 /* Manual order: drag a row to move it (within its group). */
 .col.manual .item[data-k]{cursor:grab}
 body.dragging-rows,body.dragging-rows *{cursor:grabbing!important}
@@ -1104,7 +1107,7 @@ function itemHTML(s, ci, selected){
   const sel = selected || (front && (ci == null || ci === navColOf())), ring = front && !sel;
   const line = st === 'working' ? (s.wl || s.ns) : (s.ns || s.sd || s.t || '');
   const labs = (s.lb || []).map(l => `<span class="lab">#${esc(l)}</span>`).join(' ');
-  return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}">
+  return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}${isOff(s) ? ' off' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}">
     <span class="ico" title="${esc(tip)}" style="color:${sel ? 'var(--sel-ink)' : `var(${L[3]})`}">${ic(L[0], 14, 2.2, st==='working'?'spin':'')}</span>
     <span class="body">
       <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${tabsHTML(s)}${bkHTML(s)}

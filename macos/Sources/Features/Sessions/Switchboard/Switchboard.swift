@@ -206,6 +206,8 @@ final class Switchboard {
         SBAgentUsage.shared.start(writable: writable)
         // The Deploy button: starts a GitHub workflow and follows its run (SBDeploy).
         SBDeploy.shared.start()
+        // Work trees with work no open session has (SBOrphans). Only the Switchboard that keeps the list.
+        if writable { SBOrphans.shared.start() }
         if !writable {
             SessionsStore.shared.showFailure("Another program keeps the session list (\(SBPaths.registry)): another Switchboard, or the old session helper. This window shows your sessions but does not save changes to the list.")
         }
@@ -1552,6 +1554,8 @@ final class Switchboard {
             "ause": SBAgentUsage.shared.cards,
             // The Deploy button(s): a GitHub workflow each, with its newest runs (SBDeploy).
             "dep": SBDeploy.shared.cards,
+            // Work trees with uncommitted or unpushed work (SBOrphans): the ones without an open session first.
+            "orph": SBOrphans.shared.cards,
         ]
         let vanished = sess.filter { !$0.isOpen && $0.parked != true && $0.closed_reason == "vanished" }
         if let newest = vanished.compactMap(\.closed_at).max() {
@@ -1961,6 +1965,10 @@ final class Switchboard {
         case "turn_off": return turnOff(k)
         case "pin_order": return pinOrder(msg["keys"] as? [String] ?? [])
         case "deploy": return await SBDeploy.shared.deploy(msg["id"] as? String ?? "")
+        case "orphan_open":
+            return await SBOrphans.shared.bringBack(k: msg["k"] as? String, machine: msg["m"] as? String, path: msg["p"] as? String ?? "")
+        case "orphans_check": SBOrphans.shared.setForCheck(msg["rows"] as? [[String: Any]] ?? []); return (true, "Set.")
+        case "orphans_look": await SBOrphans.shared.readAll(); return (true, "Looked.")
         case "pin_command":
             let r = pinCommand(msg["cmd"] as? String ?? "", cwd: msg["cwd"] as? String, name: msg["name"] as? String)
             return (r.ok, r.message)

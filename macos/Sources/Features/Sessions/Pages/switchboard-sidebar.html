@@ -23,7 +23,7 @@
     --c-blue:#7FA2FF; --c-yellow:#E5B85C; --c-violet:#B39BFF; --c-pink:#F28CB8; --c-aqua:#6FCFDC; --c-lime:#A9D267; --c-gray:#8A8A92;
   }
   #scrim{background:rgba(0,0,0,.35)}
-  #newform,#depform,#limpop{box-shadow:0 14px 36px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
+  #newform,#depform,#limpop,#wippop{box-shadow:0 14px 36px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3)}
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -215,6 +215,33 @@ html.wideform #newform textarea{min-height:132px}
 .sibtn small{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sibtn .go{margin-left:auto;flex:none;font-size:12px;font-weight:750;border:1.5px solid currentColor;border-radius:6px;padding:1px 8px;white-space:nowrap}
 .subbtn .rs.so{color:var(--alert);font-weight:700}
+/* Uncommitted work (SBOrphans): a button between Deploy and the usage bars with how many work trees
+   have work whose session is archived, gone or closed (Off and open ones are not counted). Archived
+   ones there: a dashed alert border (a shape, never color alone). A click opens the list under it. */
+.wipbtn{flex:none;align-self:stretch;padding:0 9px;font-size:13px;border-radius:8px;gap:5px;font-variant-numeric:tabular-nums}
+.wipbtn > svg{color:var(--muted)}
+.wipbtn.hot{background:var(--alert-soft);outline:1.5px dashed var(--alert);outline-offset:-1.5px}
+.wipbtn.hot > svg{color:var(--alert)}
+.wipbtn[aria-expanded=true]{background:var(--surface);outline:0;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+#wippop{position:absolute;left:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
+  box-shadow:0 12px 32px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.08);padding:10px 8px;display:flex;flex-direction:column;gap:6px}
+#wippop .hd{font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:0 3px}
+#wippop .ft{font-size:11px;color:var(--muted2);padding:2px 3px 0}
+#wippop .orrows{display:flex;flex-direction:column;gap:6px;max-height:min(520px,calc(100vh - 140px));overflow-y:auto;overscroll-behavior:contain}
+#wippop .grp{display:flex;align-items:baseline;gap:6px;padding:6px 3px 0;font-size:12px;font-weight:750;color:var(--ink)}
+#wippop .grp:first-child{padding-top:0}
+#wippop .grp small{font-weight:500;color:var(--muted);font-size:11.5px}
+/* One work tree: archived and no session = a dashed alert row; closed = a plain row. */
+.orbtn{display:flex;align-items:center;gap:10px;width:100%;border:1.5px dashed var(--alert);border-radius:10px;padding:7px 11px;background:var(--alert-soft);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.orbtn > svg{flex:none;color:var(--alert)}
+.orbtn:hover{filter:brightness(1.04)}
+.orbtn .pt{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.orbtn b{font-size:13px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.orbtn small{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.orbtn .go{margin-left:auto;flex:none;font-size:12px;font-weight:750;border:1.5px solid currentColor;border-radius:6px;padding:1px 8px;white-space:nowrap}
+.orbtn.calm{border:1px solid var(--line2);background:transparent}
+.orbtn.calm > svg{color:var(--muted)}
+.orbtn.calm:hover{background:var(--sunk);filter:none}
 .subbtn .rs.so.soon{color:var(--needs)}
 .item.approve:not(.sel){background:var(--alert-soft)}
 .item.approve{box-shadow:inset 4px 0 0 var(--alert)}
@@ -457,6 +484,7 @@ svg{flex-shrink:0}
     <div class="dropnote">Drop to attach</div>
   </div>
   <div id="limpop" hidden role="dialog" aria-label="Limits this week"></div>
+  <div id="wippop" hidden role="dialog" aria-label="Uncommitted work"></div>
   <div id="pindrop" hidden></div>
   <div id="depform" hidden role="dialog" aria-labelledby="dfhead">
     <div class="hd"><span id="dfhead"></span></div>
@@ -1377,6 +1405,98 @@ function renderSignIns(){
     return `<button class="sibtn${x.out ? '' : ' soon'}" data-signin="${d}" title="${esc(tip)}">${ic(x.out ? 'warn' : 'clock', 18, 2.4)}<span class="pt"><b>${esc(head)}</b><small>${esc(sub)}</small></span><span class="go">Sign in again</span></button>`;
   }).join('');
 }
+// ---------- uncommitted work: a button between Deploy and the usage bars, and its list ----------
+// Work trees with uncommitted or unpushed work (data.orph, SBOrphans), on this Mac and the other
+// machines. The button counts the ones whose session is archived, gone or closed (Calvin,
+// 2026-12-13: "closed or archived, but not turned off. Turned off is separate. And archived is the
+// most important part, because archived means I think I'm done"). Off and open ones are not counted.
+// No such work tree: no button. A click opens the list: Archived, No session, Closed; a click on a
+// row brings its session back (or starts one there) and closes the list.
+let wipOpen = false;
+const WIP_GROUPS = [['archived', 'Archived', 'you were done with these'], ['none', 'No session', 'none is known for these'], ['closed', 'Closed', 'stopped for now']];
+const wipRows = () => (data?.orph || []).filter(o => o.st === 'archived' || o.st === 'none' || o.st === 'closed');
+function orphWork(o){
+  const w = [];
+  if (o.f) w.push(plural(o.f, 'file'));
+  if (o.u) w.push(o.u + ' unpushed');
+  return w.join(', ');
+}
+function orphHTML(o){
+  const where = (o.m ? o.m + ' ' : '') + o.p;
+  const who = o.n || o.b || where;
+  const when = !o.t ? '' : ago(o.t) === 'now' ? ' · just now' : ' · ' + ago(o.t) + ' ago';
+  const go = o.st === 'none' ? 'Start a session' : 'Bring back';
+  const tip = `${where}${o.b ? ' on ' + o.b : ''}: ${orphWork(o)} not committed or not pushed.`
+    + (o.st === 'none' ? ' No session of it is known. Click to start a Claude session there that looks at the work first and changes nothing.'
+      : ` Its session ${o.n ? '“' + o.n + '” ' : ''}is ${o.st}. Click to bring it back in this work tree${o.st === 'archived' ? ' (it leaves the archive)' : ''}.`);
+  const sub = `${o.m ? o.m + ' · ' : ''}${o.p} · ${orphWork(o)}${when}`;
+  const icon = o.st === 'archived' ? 'archive' : o.st === 'none' ? 'warn' : 'term';
+  return `<button class="orbtn${o.st === 'closed' ? ' calm' : ''}" data-orph="${esc(o.k || '')}" data-om="${esc(o.m || '')}" data-op="${esc(o.fp)}" title="${esc(tip)}">`
+    + `${ic(icon, 16, 2.4)}<span class="pt"><b>${esc(who)}</b><small>${esc(sub)}</small></span><span class="go">${go}</span></button>`;
+}
+function wipBtnHTML(){
+  const rows = wipRows();
+  if (!rows.length) return '';
+  const n = st => rows.filter(o => o.st === st).length;
+  const parts = WIP_GROUPS.map(([st, word]) => n(st) ? `${n(st)} ${word.toLowerCase()}` : '').filter(Boolean).join(', ');
+  const tip = `${plural(rows.length, 'work tree')} with uncommitted or unpushed work and no open session: ${parts}.\nOff sessions are not counted. Click to see them.`;
+  return `<button class="newbtn wipbtn${n('archived') ? ' hot' : ''}" data-wip aria-expanded="${wipOpen}" aria-haspopup="dialog" aria-label="${esc(plural(rows.length, 'work tree') + ' with uncommitted work: ' + parts)}" title="${esc(tip)}">`
+    + `${ic(n('archived') ? 'archive' : 'warn', 13, 2.4)}<span>${rows.length}</span></button>`;
+}
+function wipList(){
+  const rows = wipRows(), all = data?.orph || [];
+  const off = all.filter(o => o.st === 'off').length, open = all.filter(o => o.st === 'open').length;
+  let h = `<span class="hd">Uncommitted work · ${rows.length}</span><div class="orrows">`;
+  for (const [st, word, note] of WIP_GROUPS){
+    const g = rows.filter(o => o.st === st);
+    if (g.length) h += `<div class="grp">${word} · ${g.length}<small>${note}</small></div>` + g.map(orphHTML).join('');
+  }
+  h += '</div>';
+  const not = [off ? `${off} Off` : '', open ? `${open} open` : ''].filter(Boolean).join(' and ');
+  if (not) h += `<span class="ft">Not listed: the work trees of ${not} ${off + open === 1 ? 'session' : 'sessions'}.</span>`;
+  $('#wippop').innerHTML = h;
+}
+const WIP_MIN = 380, WIP_MAX = 680;
+let wipW = WIP_MIN;
+function placeWip(){
+  const f = $('#wippop'), b = $('[data-wip]');
+  if (!b) return;
+  const r = b.getBoundingClientRect(), w = Math.min(wipW, innerWidth - 20);
+  f.style.top = (r.bottom + 6) + 'px';
+  f.style.left = Math.max(10, Math.min(r.left, innerWidth - 10 - w)) + 'px';
+  f.style.width = w + 'px';
+  $('#scrim').style.top = (r.bottom + 2) + 'px';
+}
+function openWip(){
+  if (nf.open) closeNew(false);
+  closeDep(); closeLim();
+  wipOpen = true;
+  render();
+  const f = $('#wippop'), b = $('[data-wip]');
+  if (!b){ wipOpen = false; return; }
+  wipList();
+  // As wide as its rows need, 380 to 680 px, past the sidebar over the window (wideOn).
+  f.style.visibility = 'hidden'; f.hidden = false; f.style.width = 'max-content';
+  wipW = Math.min(WIP_MAX, Math.max(WIP_MIN, Math.ceil(f.getBoundingClientRect().width) + 2));
+  const r = b.getBoundingClientRect();
+  wideOn('wip', Math.max(10, r.left) + wipW + 10, () => {
+    if (!wipOpen) return;
+    placeWip();
+    f.style.visibility = '';
+    $('#scrim').hidden = false;
+    f.querySelector('.orrows').scrollTop = 0;
+  });
+}
+addEventListener('resize', () => { if (wipOpen && $('#wippop').style.visibility !== 'hidden') placeWip(); });
+function closeWip(){
+  if (!wipOpen) return;
+  wipOpen = false;
+  $('#wippop').hidden = true; $('#wippop').style.visibility = '';
+  if (!nf.open && !depOpen && !limOpen) $('#scrim').hidden = true;
+  wideOff('wip');
+  render();
+}
+document.addEventListener('keydown', e => { if (wipOpen && e.key === 'Escape'){ e.preventDefault(); closeWip(); } });
 // Folded: one strip (pinsOpen false). Open: every pin. Remembered across restarts.
 let pinsOpen = store.get('pinsOpen', false);
 // The order you just dragged to, until the app sends it back (a moment), so the pins do not jump back.
@@ -1651,7 +1771,7 @@ function depHTML(b){
 function openDep(id){
   const b = (data && data.dep || []).find(x => x.id === id);
   if (!b) return;
-  closeLim();
+  closeLim(); closeWip();
   depOpen = id;
   const to = b.to ? ' to ' + b.to : '';
   $('#dfhead').textContent = b.n != null ? `${b.l} ${plural(b.n, 'commit')}${to}?` : b.to ? `${b.l}${to}?` : `Run “${b.l}”?`;
@@ -1760,7 +1880,7 @@ function limCards(){
 const LIM_MAX = 760;
 function openLim(){
   if (nf.open) closeNew(false);
-  closeDep();
+  closeDep(); closeWip();
   limOpen = true;
   render();
   const f = $('#limpop'), btn = $('[data-lim]');
@@ -1827,10 +1947,11 @@ function renderNow(){
   if (drag || pressing || pinDrag?.on){ renderLater = true; return; }
   const dep = data.dep || [];
   $('#newbtns').innerHTML = `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
-    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + limBtnHTML() + `</span>`;
+    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + wipBtnHTML() + limBtnHTML() + `</span>`;
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
   if (limOpen) limCards();
+  if (wipOpen){ if (wipRows().length) wipList(); else closeWip(); }
   renderPins();
 
   const host = $('#cols');
@@ -1966,7 +2087,7 @@ function addFiles(paths){
 function nfGrow(){ nfMsg.style.height = 'auto'; nfMsg.style.height = Math.min(nfMsg.scrollHeight + 2, 240) + 'px'; }
 function openNew(login){
   const was = nf.open;
-  closeLim();
+  closeLim(); closeWip();
   nf.open = true; nf.login = login || (was ? nf.login : '') || lastLogin();
   if (!was){ nf.machine = lastMachine(); nf.agent = login ? 'claude' : lastAgent(); nf.tmux = store.get('newTmux', false) === true; nf.pi = store.get('newPi', false) === true; }
   login = nf.login;
@@ -1986,10 +2107,10 @@ function openNew(login){
 // (Calvin, 2026-12-10: "make each of the dropdowns close on click outside"). A press on a
 // dropdown's own button is left to its click, which closes or switches it. The app calls
 // sbCloseDrops for a click outside this page (the terminal, the browser, the title bar).
-window.sbCloseDrops = () => { closeDep(); closeNew(); closeLim(); };
+window.sbCloseDrops = () => { closeDep(); closeNew(); closeLim(); closeWip(); };
 document.addEventListener('mousedown', e => {
-  if (!(nf.open || depOpen || limOpen)) return;
-  if (e.target.closest && e.target.closest('#newform,#depform,#limpop,[data-new],[data-dep],[data-lim]')) return;
+  if (!(nf.open || depOpen || limOpen || wipOpen)) return;
+  if (e.target.closest && e.target.closest('#newform,#depform,#limpop,#wippop,[data-new],[data-dep],[data-lim],[data-wip]')) return;
   sbCloseDrops();
 }, true);
 // keep: the draft stays (Esc, ×, a click outside). Starting clears it.
@@ -2141,7 +2262,7 @@ document.addEventListener('click', e => {
   if (t.closest('#navFwd')){ bridge('histForward'); return; }
   if (t.closest('#navHist')){ const r = $('#navHist').getBoundingClientRect(); bridge('histMenu', {x: r.left, y: r.bottom + 4}); return; }
   // The scrim, or the clear part of the page over the window (a dropdown is open): it closes.
-  if (t.closest('#scrim') || (document.documentElement.classList.contains('wide') && !t.closest('#app') && !t.closest('#limpop'))){ closeDep(); closeNew(); closeLim(); return; }
+  if (t.closest('#scrim') || (document.documentElement.classList.contains('wide') && !t.closest('#app') && !t.closest('#limpop') && !t.closest('#wippop'))){ closeDep(); closeNew(); closeLim(); closeWip(); return; }
   const df = t.closest('[data-df]');
   if (df){ if (df.dataset.df === 'go' && depOpen) op({op: 'deploy', id: depOpen}); closeDep(); return; }
   const pu = t.closest('#depform [data-prurl]'); if (pu){ e.preventDefault(); bridge('openLink', {url: pu.dataset.prurl}); return; }
@@ -2188,6 +2309,10 @@ document.addEventListener('click', e => {
   // A second click on New session closes the form (its draft stays).
   const nb = t.closest('[data-new]'); if (nb){ if (nf.open && nb.closest('#newdep')) closeNew(true); else openNew(nb.dataset.new); return; }
   if (t.closest('[data-newq]')){ newFromQuery(); return; }
+  const orb = t.closest('[data-orph]');
+  if (orb){ op({op: 'orphan_open', k: orb.dataset.orph || null, m: orb.dataset.om || null, p: orb.dataset.op}); closeWip(); return; }
+  if (t.closest('[data-wip]')){ if (wipOpen) closeWip(); else openWip(); return; }
+  if (t.closest('#wippop')) return;
   const si = t.closest('[data-signin]');
   if (si){ op({op: 'signin', login: si.dataset.signin}); return; }
   // A usage card: only that login's sessions (a second click: every login's). The cards close.

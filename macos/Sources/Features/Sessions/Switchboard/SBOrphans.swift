@@ -25,6 +25,11 @@ final class SBOrphans {
         /// The session simplero-slot names as its owner, if any.
         var key: String?
         var name: String?
+        /// Where the work tree was before simplero-slot moved it (~/Simplero-14 → ~/Simplero/.slots/14):
+        /// sessions started before the move still have the old folder.
+        var oldPaths: [String] = []
+        /// "slot", "named", "subagent" (a Claude sub-agent's copy, .claude/worktrees/agent-…).
+        var place: String = ""
     }
 
     static let every: Double = 600
@@ -89,12 +94,13 @@ final class SBOrphans {
             let s = d["session"] as? [String: Any]
             let key = (s?["key"] ?? d["session_key"] ?? d["key"]) as? String
             let name = (s?["name"] ?? d["session_name"]) as? String
-            let files = num(d["files"] ?? d["changed_files"] ?? d["dirty"] ?? d["uncommitted"])
-            let unpushed = num(d["unpushed"] ?? d["ahead"])
+            let files = num(d["files_changed"] ?? d["files"] ?? d["changed_files"] ?? d["dirty"] ?? d["uncommitted"])
+            let unpushed = num(d["unpushed_commits"] ?? d["unpushed"] ?? d["ahead"])
             guard files > 0 || unpushed > 0 else { return nil }
             return Row(machine: nil, path: path, branch: d["branch"] as? String ?? "", files: files, unpushed: unpushed,
                        changed: time(d["last_change"] ?? d["last_change_at"] ?? d["changed_at"] ?? d["mtime"]),
-                       key: (key?.isEmpty ?? true) ? nil : key, name: (name?.isEmpty ?? true) ? nil : name)
+                       key: (key?.isEmpty ?? true) ? nil : key, name: (name?.isEmpty ?? true) ? nil : name,
+                       oldPaths: d["old_paths"] as? [String] ?? [], place: d["place"] as? String ?? "")
         }
     }
 
@@ -103,10 +109,10 @@ final class SBOrphans {
     func session(of r: Row) -> SBEntry? {
         let sb = Switchboard.shared
         if let k = r.key, let e = sb.reg.sessions[k] ?? sb.reg.sessions.values.first(where: { $0.was == k }) { return e }
-        let p = r.path.hasSuffix("/") ? String(r.path.dropLast()) : r.path
+        let ps = ([r.path] + r.oldPaths).map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
         func inside(_ f: String?) -> Bool {
             guard let f else { return false }
-            return f == p || f.hasPrefix(p + "/")
+            return ps.contains { p in f == p || f.hasPrefix(p + "/") }
         }
         let here = sb.reg.sessions.values.filter { e in
             e.machine == r.machine && e.agent != "shell" && (inside(e.wt_folder) || inside(e.cwd))
@@ -145,7 +151,7 @@ final class SBOrphans {
             let n: Any = (x.e?.name ?? r.name).map { $0 as Any } ?? NSNull()
             let k: Any = x.e.map { $0.key as Any } ?? NSNull()
             return ["m": r.machine ?? "", "p": home(r.path), "fp": r.path, "b": r.branch, "f": r.files, "u": r.unpushed,
-                    "t": t, "k": k, "n": n, "st": x.st]
+                    "t": t, "k": k, "n": n, "st": x.st, "sa": r.place == "subagent"]
         }
     }
 

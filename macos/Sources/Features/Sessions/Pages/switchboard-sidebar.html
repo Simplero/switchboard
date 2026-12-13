@@ -231,6 +231,8 @@ html.wideform #newform textarea{min-height:132px}
 #wippop .grp{display:flex;align-items:baseline;gap:6px;padding:6px 3px 0;font-size:12px;font-weight:750;color:var(--ink)}
 #wippop .grp:first-child{padding-top:0}
 #wippop .grp small{font-weight:500;color:var(--muted);font-size:11.5px}
+#wippop button.grp{border:0;background:none;font:inherit;font-size:12px;font-weight:750;color:var(--ink);text-align:left;cursor:pointer;padding:8px 3px 2px;flex-wrap:wrap}
+#wippop button.grp:hover small{color:var(--ink2)}
 /* One work tree: archived and no session = a dashed alert row; closed = a plain row. */
 .orbtn{display:flex;align-items:center;gap:10px;width:100%;border:1.5px dashed var(--alert);border-radius:10px;padding:7px 11px;background:var(--alert-soft);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
 .orbtn > svg{flex:none;color:var(--alert)}
@@ -1412,9 +1414,14 @@ function renderSignIns(){
 // most important part, because archived means I think I'm done"). Off and open ones are not counted.
 // No such work tree: no button. A click opens the list: Archived, No session, Closed; a click on a
 // row brings its session back (or starts one there) and closes the list.
-let wipOpen = false;
+// Sub-agent copies (a Claude sub-agent's work tree, .claude/worktrees/agent-…) are not counted: the
+// session that ran the sub-agent is not known, and most of their work went back to it. They are
+// listed last, folded.
+let wipOpen = false, wipCopies = false;
 const WIP_GROUPS = [['archived', 'Archived', 'you were done with these'], ['none', 'No session', 'none is known for these'], ['closed', 'Closed', 'stopped for now']];
-const wipRows = () => (data?.orph || []).filter(o => o.st === 'archived' || o.st === 'none' || o.st === 'closed');
+const wipLost = o => o.st === 'archived' || o.st === 'none' || o.st === 'closed';
+const wipRows = () => (data?.orph || []).filter(o => wipLost(o) && !o.sa);
+const wipCopyRows = () => (data?.orph || []).filter(o => wipLost(o) && o.sa);
 function orphWork(o){
   const w = [];
   if (o.f) w.push(plural(o.f, 'file'));
@@ -1450,6 +1457,11 @@ function wipList(){
   for (const [st, word, note] of WIP_GROUPS){
     const g = rows.filter(o => o.st === st);
     if (g.length) h += `<div class="grp">${word} · ${g.length}<small>${note}</small></div>` + g.map(orphHTML).join('');
+  }
+  const cp = wipCopyRows();
+  if (cp.length){
+    h += `<button class="grp ormore" data-wipcopies aria-expanded="${wipCopies}">${wipCopies ? '▾' : '▸'} Sub-agent copies · ${cp.length}<small>not counted; most of their work went back to the session that ran them</small></button>`;
+    if (wipCopies) h += cp.map(orphHTML).join('');
   }
   h += '</div>';
   const not = [off ? `${off} Off` : '', open ? `${open} open` : ''].filter(Boolean).join(' and ');
@@ -2311,6 +2323,7 @@ document.addEventListener('click', e => {
   if (t.closest('[data-newq]')){ newFromQuery(); return; }
   const orb = t.closest('[data-orph]');
   if (orb){ op({op: 'orphan_open', k: orb.dataset.orph || null, m: orb.dataset.om || null, p: orb.dataset.op}); closeWip(); return; }
+  if (t.closest('[data-wipcopies]')){ wipCopies = !wipCopies; wipList(); return; }
   if (t.closest('[data-wip]')){ if (wipOpen) closeWip(); else openWip(); return; }
   if (t.closest('#wippop')) return;
   const si = t.closest('[data-signin]');

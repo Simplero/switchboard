@@ -742,10 +742,25 @@ final class SBRemote {
             guard let typed = seen.text else { return reply(c, msg, ok: false, "Still sending it.", extra: ["busy": true]) }
             return reply(c, msg, ok: true, "Sent.", extra: ["text": typed, "dup": true])
         }
-        guard let (_, sf) = liveSurface(c, msg) else { return }
         let text = (msg["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let files = Self.phoneFiles(msg)
         guard !text.isEmpty || !files.isEmpty else { return reply(c, msg, ok: false, "Nothing to send.") }
+        guard let k = msg["k"] as? String, let e = entry(for: Watch(key: k, surface: msg["sf"] as? String)) else {
+            return reply(c, msg, ok: false, "That session is not running. Reopen it first.")
+        }
+        let sb = Switchboard.shared
+        // Not running (Closed, Off, in the Archive): it starts here, out of sight, and the message
+        // goes in once its agent shows the prompt. You do not reopen it first.
+        var sf: String
+        if e.isOpen, let s = e.surface_id, SessionsAPI.surface(id: s) != nil {
+            sf = s
+        } else {
+            guard e.agent != "shell" else { return reply(c, msg, ok: false, "That terminal is closed. Reopen it on the Mac.") }
+            let r = sb.wakeForPhone(e.key)
+            guard r.ok, let s = r.surface else { return reply(c, msg, ok: false, r.message) }
+            sf = s
+        }
+        let wait = sb.phoneMustWait(e.key), key = e.key, agent = e.agent ?? "claude"
         if let cid { notePhoneSend(cid, nil) }
         Task {
             let (paths, problem) = await Switchboard.shared.filesFor(surface: sf, files)
@@ -754,6 +769,16 @@ final class SBRemote {
                 return reply(c, msg, ok: false, problem)
             }
             let all = Switchboard.firstMessage(text, files: paths)
+            if wait {
+                sb.typeForPhone(key, sf, all, agent: agent, sent: {
+                    if let cid { self.notePhoneSend(cid, all) }
+                    self.reply(c, msg, ok: true, "Started it and sent.", extra: ["text": all])
+                }, failed: {
+                    if let cid { self.phoneSends[cid] = nil }
+                    self.reply(c, msg, ok: false, "It started, but its prompt did not show within 90 seconds. The message did not go yet.")
+                })
+                return
+            }
             let ok = SessionsAPI.sendInput(sf, text: all, enter: true)
             if let cid {
                 if ok { notePhoneSend(cid, all) } else { phoneSends[cid] = nil }
@@ -923,11 +948,12 @@ final class SBRemote {
     ///   priority {on}, board_move {col | null: off the Board}, card_note {note}
     /// - Not one session: pin_order {keys}, move_all {from, to}, move_all_cancel {from},
     ///   new_shell {cwd?}, signin {login}, deploy {button: the Deploy button's id}, restore {keys?}
+    /// - wake: start a session that does not run, out of sight (you began a message to it on the phone)
     static let ops: Set<String> = [
         "open", "done", "park", "close", "ack", "rename", "switch", "resume_conv",
         "restart", "unarchive", "forget", "pin", "unpin", "pin_off", "turn_off", "pin_order", "cls", "label",
         "continue_in", "move", "move_cancel", "priority", "board_move", "card_note",
-        "move_all", "move_all_cancel", "new_shell", "signin", "deploy", "restore",
+        "move_all", "move_all_cancel", "new_shell", "signin", "deploy", "restore", "wake",
     ]
 
     /// The phone's search, as ⌘O on the Mac: sessions by their titles, also the ones in the Archive

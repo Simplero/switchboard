@@ -1915,6 +1915,10 @@ final class Switchboard {
         case "close": return close(k, park: false)
         case "done": return done(k)
         case "unarchive": return unarchive(k)
+        case "wake":
+            // The phone: you started a message to a session that does not run. It starts now, out of sight.
+            let r = wakeForPhone(k)
+            return (r.ok, r.message)
         case "switch":
             // You chose its login: it no longer goes back by itself after a reset.
             let to = msg["login"] as? String ?? ""
@@ -4083,6 +4087,34 @@ final class Switchboard {
                                    ignore: ignore, then: then, failed: failed)
             }
         }
+    }
+
+    /// Sessions the phone started (a message to one that did not run, or the phone's "wake" while you
+    /// speak), by key: until a message from the phone went in, the next one waits for the agent's prompt.
+    private(set) var phoneWokeAt: [String: Double] = [:]
+
+    /// The phone wants to send to a session that does not run (Closed, Off, in the Archive): start it
+    /// here without bringing it to the front. Its terminal; the message then waits for the prompt.
+    func wakeForPhone(_ k: String) -> (ok: Bool, message: String, surface: String?) {
+        guard reg.sessions[k] != nil else { return (false, "Unknown session.", nil) }
+        let r = openEntry(k, focus: false)
+        let sf = r.surface ?? reg.sessions[k]?.surface_id
+        guard r.ok, let sf, SessionsAPI.surface(id: sf) != nil else {
+            return (false, r.ok ? "It did not start. Reopen it on the Mac." : r.message, nil)
+        }
+        if r.surface != nil || phoneWokeAt[k] == nil { phoneWokeAt[k] = now }
+        return (true, r.message, sf)
+    }
+
+    /// True while a message from the phone must wait for the agent's prompt (started for the phone
+    /// in the last 3 minutes, and nothing from the phone went in since).
+    func phoneMustWait(_ k: String) -> Bool { now - (phoneWokeAt[k] ?? 0) < 180 }
+
+    /// Type the phone's message once the agent shows its prompt (up to 90 seconds).
+    func typeForPhone(_ k: String, _ sf: String, _ text: String, agent: String,
+                      sent: @escaping () -> Void, failed: @escaping () -> Void) {
+        typeWhenReady(sf, text, since: now, seenAt: nil, quiet: true, agent: agent, timeout: 90,
+                      then: { [weak self] in self?.phoneWokeAt[k] = nil; sent() }, failed: failed)
     }
 
     /// When Switchboard last pressed a key in a terminal's account question (SBOwnerDialog).

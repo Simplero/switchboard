@@ -1479,6 +1479,31 @@ final class Switchboard {
         ]
     }
 
+    /// What needs you now, one id per occasion: "key|ask|since" (it asks you something: Approve,
+    /// Answer, Look at it, Read this) and "key|answer|at" (a new answer you have not looked at).
+    /// The same sessions the sidebar's Needs you lists. nil until the first look after launch.
+    private var needsOccasions: Set<String>?
+
+    /// The Dock icon bounces once when a session comes into Needs you while Switchboard is not the
+    /// app in front, so a bounce always means a card to look at. Terminal bells (a BEL from a
+    /// shell, tmux or an agent) do not bounce it any more (AppDelegate.ghosttyBellDidRing): they
+    /// came from tabs with nothing new to show. Sessions of your other Macs do not count.
+    private func bounceForNewNeeds() {
+        var now = Set<String>()
+        for (k, e) in reg.sessions where e.isOpen && e.agent != "shell" && !k.hasPrefix("peer:") {
+            if let t = needsSince[k], Self.needsStates.contains(e.state ?? "") {
+                now.insert("\(k)|ask|\(Int(t))")
+            } else if let t = answeredAt[k], t > (macSeen[k] ?? 0), Self.answeredStates.contains(e.state ?? "") {
+                now.insert("\(k)|answer|\(Int(t))")
+            }
+        }
+        defer { needsOccasions = now }
+        guard let before = needsOccasions, !now.subtracting(before).isEmpty, !NSApp.isActive else { return }
+        NSApp.requestUserAttention(.informationalRequest)
+        let names = now.subtracting(before).compactMap { reg.sessions[String($0.split(separator: "|")[0])]?.name }
+        SessionSwitchLog.line("Dock bounced: in Needs you now: " + names.sorted().joined(separator: ", "))
+    }
+
     /// When you last looked at each session here (the sidebar says so), for the phone: an answer
     /// you read on the Mac is not new there. Kept in seen.json.
     private lazy var macSeen: [String: Double] = {
@@ -1568,6 +1593,7 @@ final class Switchboard {
     /// Send the sidebar and the panel the current data, if it changed.
     func publish() {
         guard loaded else { return }
+        bounceForNewNeeds()
         var p = payloadObject()
         p["at"] = 0
         guard let same = try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys]) else { return }

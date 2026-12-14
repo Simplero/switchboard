@@ -779,10 +779,9 @@ class AppDelegate: NSObject,
             }
         }
 
-        if ghostty.config.bellFeatures.contains(.attention) {
-            // Bounce the dock icon if we're not focused.
-            NSApp.requestUserAttention(.informationalRequest)
-        }
+        // Switchboard: a bell does not bounce the Dock icon. It came from any tab (a shell, tmux on
+        // another machine, an agent), often one with nothing new to show. The icon bounces when a
+        // session comes into Needs you instead (Switchboard.bounceForNewNeeds).
     }
 
     @objc private func terminalWindowHasBell(_ notification: Notification) {

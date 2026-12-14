@@ -1416,12 +1416,11 @@ function renderSignIns(){
 // row brings its session back (or starts one there) and closes the list.
 // Sub-agent copies (a Claude sub-agent's work tree, .claude/worktrees/agent-…) are not counted: the
 // session that ran the sub-agent is not known, and most of their work went back to it. They are
-// listed last, folded.
-let wipOpen = false, wipCopies = false;
+// not listed: simplero-slot gc deletes one 7 days after its last change, its diff saved first.
+let wipOpen = false;
 const WIP_GROUPS = [['archived', 'Archived', 'you were done with these'], ['none', 'No session', 'none is known for these'], ['closed', 'Closed', 'stopped for now']];
 const wipLost = o => o.st === 'archived' || o.st === 'none' || o.st === 'closed';
 const wipRows = () => (data?.orph || []).filter(o => wipLost(o) && !o.sa);
-const wipCopyRows = () => (data?.orph || []).filter(o => wipLost(o) && o.sa);
 function orphWork(o){
   const w = [];
   if (o.f) w.push(plural(o.f, 'file'));
@@ -1457,11 +1456,6 @@ function wipList(){
   for (const [st, word, note] of WIP_GROUPS){
     const g = rows.filter(o => o.st === st);
     if (g.length) h += `<div class="grp">${word} · ${g.length}<small>${note}</small></div>` + g.map(orphHTML).join('');
-  }
-  const cp = wipCopyRows();
-  if (cp.length){
-    h += `<button class="grp ormore" data-wipcopies aria-expanded="${wipCopies}">${wipCopies ? '▾' : '▸'} Sub-agent copies · ${cp.length}<small>not counted; most of their work went back to the session that ran them</small></button>`;
-    if (wipCopies) h += cp.map(orphHTML).join('');
   }
   h += '</div>';
   const not = [off ? `${off} Off` : '', open ? `${open} open` : ''].filter(Boolean).join(' and ');
@@ -2323,7 +2317,6 @@ document.addEventListener('click', e => {
   if (t.closest('[data-newq]')){ newFromQuery(); return; }
   const orb = t.closest('[data-orph]');
   if (orb){ op({op: 'orphan_open', k: orb.dataset.orph || null, m: orb.dataset.om || null, p: orb.dataset.op}); closeWip(); return; }
-  if (t.closest('[data-wipcopies]')){ wipCopies = !wipCopies; wipList(); return; }
   if (t.closest('[data-wip]')){ if (wipOpen) closeWip(); else openWip(); return; }
   if (t.closest('#wippop')) return;
   const si = t.closest('[data-signin]');

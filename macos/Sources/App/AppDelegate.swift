@@ -489,6 +489,9 @@ class AppDelegate: NSObject,
     /// This is called when the application is already open and someone double-clicks the icon
     /// or clicks the dock icon.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Switchboard: the Dock icon bounced for a session; this click shows that session.
+        if flag, MainActor.assumeIsolated({ Switchboard.shared.showBounced() }) { return false }
+
         // If we have visible windows then we allow macOS to do its default behavior
         // of focusing one of them.
         guard !flag else { return true }

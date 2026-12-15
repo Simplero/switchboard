@@ -727,7 +727,7 @@ esac
 
     // MARK: The helper on the machine
 
-    static let helperVersion = 24
+    static let helperVersion = 25
 
     static let helper = #"""
 #!/usr/bin/env bash
@@ -796,6 +796,52 @@ else
   rm -f "$conf_new"
 fi
 expand() { case "$1" in "~") echo "$HOME" ;; "~/"*) echo "$HOME/${1#\~/}" ;; *) echo "$1" ;; esac; }
+# follow_move <folder>: where simplero-slot migrate moved it (~/.cache/simplero-slot/moves.json:
+# {"<new>": ["<old>", …]}, a folder inside an old tree too); nothing when it did not move.
+follow_move() {
+  python3 - "$1" <<'MOVES' 2>/dev/null
+import json, os, sys
+f = sys.argv[1].rstrip('/')
+try:
+    m = json.load(open(os.path.expanduser('~/.cache/simplero-slot/moves.json')))
+except Exception:
+    m = {}
+for new, olds in m.items():
+    for o in olds:
+        o = o.rstrip('/')
+        if f == o or f.startswith(o + '/'):
+            print(new.rstrip('/') + f[len(o):])
+            sys.exit()
+MOVES
+}
+# follow_convo <agent> <id> <login> <folder>: Claude and Grok keep a conversation per folder; one that
+# is in another folder's place (its work tree moved) moves to this folder's, so the resume finds it.
+follow_convo() {
+  local real root want f d
+  real="$(cd "$4" 2>/dev/null && pwd -P)" || return 0
+  case "$1" in
+    claude)
+      root="$(expand "$3")/projects"
+      want="$root/$(printf %s "$real" | sed 's/[^A-Za-z0-9]/-/g')"
+      [ -f "$want/$2.jsonl" ] && return 0
+      for f in "$root"/*/"$2.jsonl"; do
+        [ -f "$f" ] || continue
+        mkdir -p "$want" && mv "$f" "$want/" || return 0
+        [ -d "${f%.jsonl}" ] && [ ! -e "$want/$2" ] && mv "${f%.jsonl}" "$want/"
+        return 0
+      done ;;
+    grok)
+      root="$AHOME/.grok/sessions"
+      want="$root/$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="-._~"))' "$real")"
+      [ -d "$want/$2" ] && return 0
+      for d in "$root"/*/"$2"; do
+        [ -d "$d" ] || continue
+        mkdir -p "$want" && mv "$d" "$want/"
+        return 0
+      done ;;
+  esac
+  return 0
+}
 # signed_in <login folder>: the folder has a claude.ai sign-in of its own (.credentials.json, as on
 # Linux) that has not reached its time limit. Reads only the two fields it needs, prints nothing.
 signed_in() {
@@ -1018,7 +1064,10 @@ attach|start)
   gone "$id"
   folder="$(expand "$dir")"
   infocmp "${TERM:-dumb}" >/dev/null 2>&1 || export TERM=xterm-256color
+  # simplero-slot moved its work tree into ~/Simplero/.slots: it goes on there, with its conversation.
+  if [ ! -d "$folder" ]; then moved="$(follow_move "$folder")"; [ -n "$moved" ] && [ -d "$moved" ] && folder="$moved"; fi
   if [ ! -d "$folder" ]; then echo "There is no folder $dir on $(hostname)."; exit 3; fi
+  [ "$mode" = resume ] && follow_convo "$AGENT" "$id" "$login" "$folder"
   run="$STATE/run-$id.sh"
   {
     echo '#!/usr/bin/env bash'

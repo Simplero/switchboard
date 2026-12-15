@@ -207,7 +207,7 @@ final class Switchboard {
         // The Deploy button: starts a GitHub workflow and follows its run (SBDeploy).
         SBDeploy.shared.start()
         // Work trees with work no open session has (SBOrphans). Only the Switchboard that keeps the list.
-        if writable { SBOrphans.shared.start() }
+        if writable { SBOrphans.shared.start(); SBMoves.shared.start() }
         if !writable {
             SessionsStore.shared.showFailure("Another program keeps the session list (\(SBPaths.registry)): another Switchboard, or the old session helper. This window shows your sessions but does not save changes to the list.")
         }
@@ -2019,6 +2019,8 @@ final class Switchboard {
         if runningElsewhere(k) != nil {
             return (false, "“\(e.name ?? "This session")” still runs outside Switchboard (\(elsewhereName(e))). Click its row in the sidebar to move it here.", nil)
         }
+        // simplero-slot moved its work tree into ~/Simplero/.slots: it resumes there (SBMoves).
+        if followMove(k), let moved = reg.sessions[k] { e = moved }
         // Its login is almost out or signed out: it starts with the login that has room (see switchOffFullLogins).
         if e.agent == "claude", e.backend != "claude-app", !switching.contains(k), SBLocalTmux.running(e) == nil,
            leaves(SBLogins.norm(e.login_dir), remote: e.machine != nil), let to = loginWithRoom {
@@ -2055,6 +2057,42 @@ final class Switchboard {
             typeWhenReady(sf, "You were parked. Your work is on the branch \(b) (a draft PR). Get it back with simplero-slot --branch \(b), work in that slot from now on, and continue where you left off.", since: now, seenAt: nil, quiet: true)
         }
         return (true, "Reopened.", sf)
+    }
+
+    /// A closed session whose folder simplero-slot moved (an old ~/Simplero-N or ~/wt/NAME, now in
+    /// ~/Simplero/.slots): its folder becomes the new one. On this Mac, Claude's conversation moves to
+    /// the new folder's project folder (relocate) and Grok's to its folder there, so the resume finds
+    /// it; on another machine, and in tmux here, the helper moves it (follow_move). true: it moved.
+    private func followMove(_ k: String) -> Bool {
+        guard let e = reg.sessions[k], !e.isOpen, let old = e.cwd, !old.isEmpty,
+              let new = SBMoves.shared.newFolder(of: old, machine: e.machine) else { return false }
+        let fm = FileManager.default
+        if e.machine == nil {
+            guard !fm.fileExists(atPath: SBPaths.expand(old)), fm.fileExists(atPath: SBPaths.expand(new)) else { return false }
+        }
+        let name = e.name ?? "A session"
+        if e.machine == nil, e.tmux == nil, e.agent == "claude", e.session_id != nil {
+            update(k) { $0.move_to = SBPaths.expand(new) }
+            let r = relocate(k)
+            if !r.ok {
+                update(k) { $0.move_to = nil }
+                SessionSwitchLog.line("“\(name)”: its folder moved to \(SBPaths.tilde(new)); its conversation did not: \(r.message)")
+            }
+        } else if e.machine == nil, e.tmux == nil, e.agent == "grok", let sid = e.session_id {
+            let root = SBPaths.home + "/.grok/sessions"
+            let to = root + "/" + (Self.realPath(new).addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? "")
+            for d in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where root + "/" + d != to && fm.fileExists(atPath: root + "/" + d + "/" + sid) {
+                try? fm.createDirectory(atPath: to, withIntermediateDirectories: true)
+                try? fm.moveItem(atPath: root + "/" + d + "/" + sid, toPath: to + "/" + sid)
+                break
+            }
+        }
+        update(k) { x in
+            if x.cls == nil || x.cls == defaultClass(old) { x.cls = defaultClass(new) }
+            x.cwd = new
+        }
+        SessionSwitchLog.line("“\(name)” resumes in \(SBPaths.tilde(new)): simplero-slot moved \(SBPaths.tilde(old)) there")
+        return true
     }
 
     /// The process id of a session that still runs outside this app (in cmux), if any.

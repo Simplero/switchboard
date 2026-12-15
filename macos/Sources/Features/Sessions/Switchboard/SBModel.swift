@@ -319,6 +319,9 @@ struct SBRegistry {
         top["sessions"] = sessions
         top["classes"] = classes
         top["labels"] = labels
+        // For simplero-slot: this Switchboard resumes a closed session in the folder its work tree
+        // moved to (SBMoves), so a closed session's tree may move.
+        top["follows_moves"] = true
         return try? JSONSerialization.data(withJSONObject: top, options: [.sortedKeys])
     }
 }

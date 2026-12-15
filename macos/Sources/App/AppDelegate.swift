@@ -489,9 +489,6 @@ class AppDelegate: NSObject,
     /// This is called when the application is already open and someone double-clicks the icon
     /// or clicks the dock icon.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Switchboard: the Dock icon bounced for a session; this click shows that session.
-        if flag, MainActor.assumeIsolated({ Switchboard.shared.showBounced() }) { return false }
-
         // If we have visible windows then we allow macOS to do its default behavior
         // of focusing one of them.
         guard !flag else { return true }
@@ -782,9 +779,8 @@ class AppDelegate: NSObject,
             }
         }
 
-        // Switchboard: a bell does not bounce the Dock icon. It came from any tab (a shell, tmux on
-        // another machine, an agent), often one with nothing new to show. The icon bounces when a
-        // session comes into Needs you instead (Switchboard.bounceForNewNeeds).
+        // Switchboard: the Dock icon never bounces (Calvin, 2026-12-14: "don't bounce at all.").
+        // A bell came from any tab (a shell, tmux on another machine, an agent).
     }
 
     @objc private func terminalWindowHasBell(_ notification: Notification) {

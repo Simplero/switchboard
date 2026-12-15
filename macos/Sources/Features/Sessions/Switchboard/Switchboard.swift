@@ -1479,57 +1479,6 @@ final class Switchboard {
         ]
     }
 
-    /// The sessions in Needs you at the last look (it asks you something: Approve, Answer, Look at
-    /// it, Read this; or it has a new answer you have not looked at). nil until the first look.
-    private var needsKeys: Set<String>?
-    /// When the Dock icon last bounced for each session. It bounces for a session again only after
-    /// you looked at it: a session that keeps finishing turns while you are away bounces once.
-    private var bouncedAt: [String: Double] = [:]
-    /// The session of the last bounce, while you have not looked at it: a click on the Dock icon
-    /// shows it (showBounced).
-    private var lastBounced: String?
-    private let startedAt = Date().timeIntervalSince1970
-
-    /// It waits for you: a permission to approve or a question to answer, or a card marked Urgent.
-    /// A new answer, Look at it and Read this do not bounce the icon: with 20 sessions they came
-    /// every few minutes (b258: 15 bounces in 2 hours, most for answers), and they stay in Needs you.
-    private func wantsYou(_ k: String, _ e: SBEntry) -> Bool {
-        guard needsSince[k] != nil, Self.needsStates.contains(e.state ?? "") else { return false }
-        return e.state == "permission" || e.state == "question" || e.summary?.urgent == true
-    }
-
-    /// The Dock icon bounces once when a session starts to wait for you (wantsYou) while Switchboard
-    /// is not the app in front, so a bounce always means a card that waits for you. Terminal bells (a BEL from a
-    /// shell, tmux or an agent) do not bounce it (AppDelegate.ghosttyBellDidRing). Not in the
-    /// first 90 s after Switchboard starts (the sessions' states are still coming in). Sessions of
-    /// your other Macs do not count. Each bounce is a line in switches.log with the session's name.
-    private func bounceForNewNeeds() {
-        var now = Set<String>()
-        for (k, e) in reg.sessions where e.isOpen && e.agent != "shell" && !k.hasPrefix("peer:") && wantsYou(k, e) {
-            now.insert(k)
-        }
-        defer { needsKeys = now }
-        guard let before = needsKeys, Date().timeIntervalSince1970 - startedAt > 90 else { return }
-        let fresh = now.subtracting(before).filter { (bouncedAt[$0] ?? 0) <= (macSeen[$0] ?? 0) }
-        guard !fresh.isEmpty, !NSApp.isActive else { return }
-        let t = Date().timeIntervalSince1970
-        for k in fresh { bouncedAt[k] = t }
-        lastBounced = fresh.max { (reg.sessions[$0]?.last_activity ?? 0) < (reg.sessions[$1]?.last_activity ?? 0) }
-        NSApp.requestUserAttention(.informationalRequest)
-        let names = fresh.compactMap { k in reg.sessions[k].map { "\($0.name ?? "a session") (\($0.state ?? ""))" } }
-        SessionSwitchLog.line("Dock bounced: waits for you now: " + names.sorted().joined(separator: ", "))
-    }
-
-    /// A click on the Dock icon after a bounce: the session it bounced for comes to the front,
-    /// while it still needs you and you have not looked at it. false: nothing to show.
-    func showBounced() -> Bool {
-        guard let k = lastBounced else { return false }
-        lastBounced = nil
-        guard let e = reg.sessions[k], e.isOpen, wantsYou(k, e), (macSeen[k] ?? 0) < (bouncedAt[k] ?? 0) else { return false }
-        SessionSwitchLog.because("a click on the Dock icon: it bounced for “\(e.name ?? "a session")”")
-        return openEntry(k).ok
-    }
-
     /// When you last looked at each session here (the sidebar says so), for the phone: an answer
     /// you read on the Mac is not new there. Kept in seen.json.
     private lazy var macSeen: [String: Double] = {
@@ -1619,7 +1568,6 @@ final class Switchboard {
     /// Send the sidebar and the panel the current data, if it changed.
     func publish() {
         guard loaded else { return }
-        bounceForNewNeeds()
         var p = payloadObject()
         p["at"] = 0
         guard let same = try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys]) else { return }

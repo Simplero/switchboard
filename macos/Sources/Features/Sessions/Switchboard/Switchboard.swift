@@ -1490,14 +1490,16 @@ final class Switchboard {
     private var lastBounced: String?
     private let startedAt = Date().timeIntervalSince1970
 
+    /// It waits for you: a permission to approve or a question to answer, or a card marked Urgent.
+    /// A new answer, Look at it and Read this do not bounce the icon: with 20 sessions they came
+    /// every few minutes (b258: 15 bounces in 2 hours, most for answers), and they stay in Needs you.
     private func wantsYou(_ k: String, _ e: SBEntry) -> Bool {
-        if needsSince[k] != nil, Self.needsStates.contains(e.state ?? "") { return true }
-        if let t = answeredAt[k], t > (macSeen[k] ?? 0), Self.answeredStates.contains(e.state ?? "") { return true }
-        return false
+        guard needsSince[k] != nil, Self.needsStates.contains(e.state ?? "") else { return false }
+        return e.state == "permission" || e.state == "question" || e.summary?.urgent == true
     }
 
-    /// The Dock icon bounces once when a session comes into Needs you while Switchboard is not the
-    /// app in front, so a bounce always means a card to look at. Terminal bells (a BEL from a
+    /// The Dock icon bounces once when a session starts to wait for you (wantsYou) while Switchboard
+    /// is not the app in front, so a bounce always means a card that waits for you. Terminal bells (a BEL from a
     /// shell, tmux or an agent) do not bounce it (AppDelegate.ghosttyBellDidRing). Not in the
     /// first 90 s after Switchboard starts (the sessions' states are still coming in). Sessions of
     /// your other Macs do not count. Each bounce is a line in switches.log with the session's name.
@@ -1514,8 +1516,8 @@ final class Switchboard {
         for k in fresh { bouncedAt[k] = t }
         lastBounced = fresh.max { (reg.sessions[$0]?.last_activity ?? 0) < (reg.sessions[$1]?.last_activity ?? 0) }
         NSApp.requestUserAttention(.informationalRequest)
-        let names = fresh.compactMap { reg.sessions[$0]?.name }
-        SessionSwitchLog.line("Dock bounced: in Needs you now: " + names.sorted().joined(separator: ", "))
+        let names = fresh.compactMap { k in reg.sessions[k].map { "\($0.name ?? "a session") (\($0.state ?? ""))" } }
+        SessionSwitchLog.line("Dock bounced: waits for you now: " + names.sorted().joined(separator: ", "))
     }
 
     /// A click on the Dock icon after a bounce: the session it bounced for comes to the front,

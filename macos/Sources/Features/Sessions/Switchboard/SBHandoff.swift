@@ -158,11 +158,17 @@ enum SBHandoff {
         var pid: pid_t = 0
         let rc = posix_spawn(&pid, holderPath, &actions, &attr, &cargs, environ)
         guard rc == 0 else { return false }
-        // Ready when its socket exists.
-        for _ in 0..<40 {
+        // Ready when its socket exists. The first start of a newly installed holder can take
+        // seconds (macOS checks the new binary), so wait up to 15 s, but stop as soon as it ended.
+        // (1 s was too short: "The terminal holder (switchboard-holder) did not start", Calvin's
+        // restart to b265, 2026-12-16, while the holder was only slow.)
+        for _ in 0..<600 {
             if FileManager.default.fileExists(atPath: socket) { return true }
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == pid { return false }
             usleep(25_000)
         }
+        kill(pid, SIGTERM)
         return false
     }
 

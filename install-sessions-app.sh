@@ -48,6 +48,9 @@ codesign --force --deep -s "${IDENTITY:--}" --entitlements "$(dirname "$0")/maco
 rm -rf "$DST"
 mv "$DST.new" "$DST"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DST" || true
+# Start the new terminal holder once now (no arguments: it ends at once), so macOS checks the new
+# binary here and not during the restart, when Switchboard waits for it.
+T0=$(/usr/bin/python3 -c "import time;print(time.time())"); "$DST/Contents/MacOS/switchboard-holder" >/dev/null 2>&1 || true; /usr/bin/python3 -c "import time;print(\"holder first start: %.2fs\" % (time.time()-$T0))"
 # The app used to be called "Ghostty Sessions". Point the old path at the new app,
 # so a running old copy sees the update and its restart opens Switchboard.
 OLD="/Applications/Ghostty Sessions.app"
@@ -60,7 +63,7 @@ echo "Installed $DST"
 if [ "$DST" = "/Applications/Switchboard.app" ]; then
   for H in ${SWITCHBOARD_COPY_TO-calvins-mba-13-m4}; do
     ( timeout 600 rsync -a --delete "$DST/" "$H:/Applications/Switchboard.app.new/" >/dev/null 2>&1 \
-        && ssh -o BatchMode=yes -o ConnectTimeout=8 "$H" 'rm -rf /Applications/Switchboard.app.old; mv /Applications/Switchboard.app /Applications/Switchboard.app.old && mv /Applications/Switchboard.app.new /Applications/Switchboard.app && rm -rf /Applications/Switchboard.app.old' >/dev/null 2>&1 \
+        && ssh -o BatchMode=yes -o ConnectTimeout=8 "$H" 'rm -rf /Applications/Switchboard.app.old; mv /Applications/Switchboard.app /Applications/Switchboard.app.old && mv /Applications/Switchboard.app.new /Applications/Switchboard.app && rm -rf /Applications/Switchboard.app.old; /Applications/Switchboard.app/Contents/MacOS/switchboard-holder >/dev/null 2>&1; true' >/dev/null 2>&1 \
         && echo "$(date '+%F %T') copied to $H" >> "$HOME/.config/session-inbox/copies.log" ) &
   done
 fi

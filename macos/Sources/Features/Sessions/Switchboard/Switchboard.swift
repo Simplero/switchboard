@@ -2073,10 +2073,16 @@ final class Switchboard {
     /// it; on another machine, and in tmux here, the helper moves it (follow_move). true: it moved.
     private func followMove(_ k: String) -> Bool {
         guard let e = reg.sessions[k], !e.isOpen, let old = e.cwd, !old.isEmpty,
-              let new = SBMoves.shared.newFolder(of: old, machine: e.machine) else { return false }
+              var new = SBMoves.shared.newFolder(of: old, machine: e.machine) else { return false }
         let fm = FileManager.default
         if e.machine == nil {
-            guard !fm.fileExists(atPath: SBPaths.expand(old)), fm.fileExists(atPath: SBPaths.expand(new)) else { return false }
+            guard !fm.fileExists(atPath: SBPaths.expand(old)) else { return false }
+            // Its moved tree is gone too (simplero-slot gc deletes a tree with nothing to lose): it
+            // resumes in the checkout the slots belong to (~/Simplero), and simplero-slot gives it a slot.
+            if !fm.fileExists(atPath: SBPaths.expand(new)), let r = new.range(of: "/.slots/") {
+                new = String(new[..<r.lowerBound])
+            }
+            guard fm.fileExists(atPath: SBPaths.expand(new)) else { return false }
         }
         let name = e.name ?? "A session"
         if e.machine == nil, e.tmux == nil, e.agent == "claude", e.session_id != nil {

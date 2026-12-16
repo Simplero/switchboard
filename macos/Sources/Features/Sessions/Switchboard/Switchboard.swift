@@ -1608,7 +1608,12 @@ final class Switchboard {
             guard r["o"] as? Bool == true || r["el"] as? Bool == true else { return nil }
             return r["k"] as? String
         })
-        return SBPeers.shared.sidebarPart(localKeys: local)
+        var out = SBPeers.shared.sidebarPart(localKeys: local)
+        // Not signed in with Simplero: no other machine's sessions can show. The sidebar says so,
+        // with the sign-in button (Calvin, 2026-12-15, on the MacBook Air: "right now I'm only
+        // seeing six sessions ... I don't know why that is").
+        out["peerSignIn"] = !SBAccount.shared.signedIn
+        return out
     }
 
     // MARK: Search

@@ -338,6 +338,9 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             let x = body["x"] as? Double ?? 0, y = body["y"] as? Double ?? 0
             let point = webView.isFlipped ? NSPoint(x: x, y: y) : NSPoint(x: x, y: webView.bounds.height - y)
             menu.popUp(positioning: nil, at: point, in: webView)
+        case "phoneLinkSignIn":
+            // The sidebar's "Your other machines' sessions" card: sign in with Simplero (the browser).
+            SBAccount.shared.signIn()
         case "newWarm":
             // The new-session form opened on a login (or closed): start its Claude now, so it
             // is at its prompt by the time you press Enter.

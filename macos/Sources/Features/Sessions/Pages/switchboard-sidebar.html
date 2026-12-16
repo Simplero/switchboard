@@ -413,6 +413,10 @@ body.dragging-rows,body.dragging-rows *{cursor:grabbing!important}
 .old .tt{color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
 .old .age{font-size:10.5px;color:var(--faint)}
 .empty{padding:14px 12px;color:var(--muted2);font-size:12.5px}
+/* Not signed in with Simplero: the other machines' sessions cannot show. */
+.peersignin{margin:10px 10px 6px;padding:11px 12px;border-radius:10px;background:var(--accent-soft);font-size:12.5px;line-height:1.4}
+.peersignin b{display:block;margin-bottom:3px;font-weight:600}
+.peersignin button{margin-top:8px;padding:4px 11px;border:0;border-radius:6px;background:var(--sel);color:var(--sel-ink);font-weight:600}
 /* search: a conversation that says the words, with the words around the match */
 .hit{display:flex;flex-direction:column;gap:2px;padding:6px 10px;border-radius:8px}
 .hit:hover{background:var(--sunk)}
@@ -1048,6 +1052,7 @@ function rowsFor(ci){
       if (!folded[fold]) list.forEach(s => peerOut.push({s, peer: true, off: g.off}));
     }
   }
+  if (data.peerSignIn && !c.mach && ci === 0) peerOut.push({signin: true});   // once, in the first column
   if (!shown.length && !peerOut.length) out.push({empty: c.filter === 'needs' ? 'Nothing needs you right now.' : c.filter === 'done' ? 'No session has finished yet.' : 'Nothing here.'});
   out.push(...peerOut);
   if (c.filter !== 'all'){
@@ -1988,7 +1993,9 @@ function renderNow(){
     if (ci === navColOf()) rows.forEach(r => r.s && r.s.o && !r.aside && !r.peer && nav.push(r.s.k));
     html += `<div class="col${colState[ci].sort === 'manual' ? ' manual' : ''}" data-col="${ci}">${colToolbar(ci)}<div class="list">` + rows.map(r =>
       r.h ? `<div class="group${folded[r.fold || r.h] ? ' folded' : ''}" data-fold="${esc(r.fold || r.h)}"${r.peer ? ` title="${esc(r.h)}: sessions that run on that machine. Click one to read and answer it here."` : ''}><span class="chev">${ic('chev',10,2.6)}</span>${esc(r.h)} <span class="n">${r.n}</span></div>`
-      : r.empty ? `<div class="empty">${esc(r.empty)}</div>` : r.card ? parkedHTML(r.s) : r.peer ? peerItemHTML(r.s, ci, r.off) : itemHTML(r.s, ci)).join('') + `</div></div>`;
+      : r.empty ? `<div class="empty">${esc(r.empty)}</div>`
+      : r.signin ? `<div class="peersignin"><b>Your other machines' sessions</b>Sign in with Simplero to see and answer the sessions on your other Macs and on om01 here too.<br><button data-peersignin>Sign in with Simplero…</button></div>`
+      : r.card ? parkedHTML(r.s) : r.peer ? peerItemHTML(r.s, ci, r.off) : itemHTML(r.s, ci)).join('') + `</div></div>`;
   }
   host.innerHTML = html;
   [...host.querySelectorAll('.list')].forEach((l, i) => { if (scroll[i]) l.scrollTop = scroll[i]; });
@@ -2262,6 +2269,7 @@ window.addEventListener('blur', () => { if (pinDrag) endPinDrag(false); if (drag
 // ---------- events ----------
 document.addEventListener('click', e => {
   const t = e.target;
+  if (t.closest('[data-peersignin]')){ bridge('phoneLinkSignIn'); return; }
   const ack = t.closest('[data-ack]'); if (ack){ e.stopPropagation(); op({op:'ack', k: ack.dataset.ack}); return; }
   const send = t.closest('[data-send]'); if (send){ op({op:'send', k: send.dataset.k, text: send.dataset.send}); return; }
   if (t.closest('#navBack')){ bridge('histBack'); return; }

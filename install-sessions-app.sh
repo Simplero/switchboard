@@ -54,3 +54,13 @@ OLD="/Applications/Ghostty Sessions.app"
 if [ -d "$OLD" ] && [ ! -L "$OLD" ]; then rm -rf "$OLD"; fi
 [ -e "$OLD" ] || ln -s "$DST" "$OLD"
 echo "Installed $DST"
+# Your other Macs get the same build, in the background (each one's corner badge then offers the
+# restart). Before, only this Mac had it, and the MacBook Air stayed on an old build with no
+# update offered (Calvin, 2026-12-15). SWITCHBOARD_COPY_TO: the Macs, by ssh name ("" for none).
+if [ "$DST" = "/Applications/Switchboard.app" ]; then
+  for H in ${SWITCHBOARD_COPY_TO-calvins-mba-13-m4}; do
+    ( timeout 600 rsync -a --delete "$DST/" "$H:/Applications/Switchboard.app.new/" >/dev/null 2>&1 \
+        && ssh -o BatchMode=yes -o ConnectTimeout=8 "$H" 'rm -rf /Applications/Switchboard.app.old; mv /Applications/Switchboard.app /Applications/Switchboard.app.old && mv /Applications/Switchboard.app.new /Applications/Switchboard.app && rm -rf /Applications/Switchboard.app.old' >/dev/null 2>&1 \
+        && echo "$(date '+%F %T') copied to $H" >> "$HOME/.config/session-inbox/copies.log" ) &
+  done
+fi

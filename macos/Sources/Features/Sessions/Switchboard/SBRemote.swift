@@ -445,8 +445,9 @@ final class SBRemote {
     // MARK: What the phone gets
 
     /// The protocol's version. 2: the Board, logins with their usage, deploys, card notes, and
-    /// every action of the sidebar's menus (`ops`). A phone reads only the fields it knows.
-    static let version = 2
+    /// every action of the sidebar's menus (`ops`). 3: Reopen in (`reopen_in`: machine, agent, login).
+    /// A phone reads only the fields it knows.
+    static let version = 3
 
     private func welcome(_ p: Person, for c: Client) -> [String: Any] {
         let logins = SBLogins.dirs.map { ["d": $0, "lg": SBLogins.short($0), "email": SBLogins.email($0)] }
@@ -953,7 +954,7 @@ final class SBRemote {
         "open", "done", "park", "close", "ack", "rename", "switch", "resume_conv",
         "restart", "unarchive", "forget", "pin", "unpin", "pin_off", "turn_off", "pin_order", "cls", "label",
         "continue_in", "move", "move_cancel", "priority", "board_move", "card_note",
-        "move_all", "move_all_cancel", "new_shell", "signin", "deploy", "restore", "wake",
+        "move_all", "move_all_cancel", "new_shell", "signin", "deploy", "restore", "wake", "reopen_in",
     ]
 
     /// The phone's search, as ⌘O on the Mac: sessions by their titles, also the ones in the Archive

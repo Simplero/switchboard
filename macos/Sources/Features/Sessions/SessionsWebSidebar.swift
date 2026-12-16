@@ -660,6 +660,39 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         return parent
     }
 
+    /// Reopen in: a closed session runs again on the machine, agent and Claude login you pick, in
+    /// one step (Switchboard.reopenIn). Machine › agent › login; a check mark on what it was.
+    private func reopenInItems(_ s: SessionItem) -> [NSMenuItem] {
+        let store = SessionsStore.shared
+        let from = s.a ?? "claude"
+        let canMove = from == "claude" || from == "agy"
+        let places: [(String, String)] = [("", "This Mac")] + SBMachines.all.map { ($0.name, $0.name) }
+        return places.compactMap { (m, title) -> NSMenuItem? in
+            let here = m == (s.m ?? "")
+            guard here || canMove else { return nil }
+            let agents: [NSMenuItem] = SBContinue.startable(on: m.isEmpty ? nil : m).map { a in
+                let go = { (login: String?) in
+                    var msg: [String: Any] = ["op": "reopen_in", "k": s.k, "machine": m, "agent": a]
+                    if let login { msg["login"] = login }
+                    SessionSwitchLog.because("Reopen in on “\(s.n)”")
+                    store.send(msg)
+                }
+                guard a == "claude" else { return item(SBContinue.name(a), checked: here && a == from) { go(nil) } }
+                let logins = SBLogins.dirs.map { d in
+                    let i = item(store.payload?.spares?[d]?.lg ?? SBLogins.short(d), checked: here && from == "claude" && s.ld == d) { go(d) }
+                    Self.addStanding(i, d)
+                    return i
+                }
+                let sub = submenu("Claude", logins)
+                if here && from == "claude" { sub.state = .on }
+                return sub
+            }
+            let i = submenu(title, agents)
+            if here { i.state = .on }
+            return i
+        }
+    }
+
     private func ask(_ title: String, placeholder: String, initial: String = "", done: @escaping (String) -> Void) {
         let alert = NSAlert()
         alert.messageText = title
@@ -783,6 +816,10 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         menuActions = []
         let menu = NSMenu()
         menu.addItem(item(s.isOpen ? "Go to session" : s.isPinned || s.isOff ? "Start it" : "Reopen here") { store.open(s) })
+        // Reopen in: another machine, agent or Claude login, in one step.
+        if !s.isOpen && !s.isPinned && s.a != "shell" && s.k.contains(":") && !s.k.hasPrefix("surface:") && !s.k.hasPrefix("peer:") {
+            menu.addItem(submenu("Reopen in", reopenInItems(s)))
+        }
         // Restart: its agent stops and starts again on the same conversation, in the same terminal.
         // Also while it works (it is stuck), with no question.
         if s.isOpen && s.a != "shell" {

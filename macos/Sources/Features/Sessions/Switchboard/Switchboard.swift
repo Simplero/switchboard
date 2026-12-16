@@ -1934,6 +1934,9 @@ final class Switchboard {
         case "restart": return await restart(k, focus: focus)
         case "move": return await moveSession(k, to: msg["cwd"] as? String ?? "", now: msg["now"] as? Bool == true)
         case "move_cancel": return cancelMove(k)
+        case "reopen_in":
+            return await reopenIn(k, machine: msg["machine"] as? String ?? "", agent: msg["agent"] as? String ?? "",
+                                  login: msg["login"] as? String, focus: focus)
         case "continue_in":
             // Continue in: a new session of another agent takes the work over (SBContinue).
             let r = await SBContinue.run(k, to: msg["agent"] as? String ?? "", login: msg["login"] as? String, focus: focus)
@@ -2710,7 +2713,8 @@ final class Switchboard {
     /// folder in Claude Code and Claude resumes it there, with the same name, login and tab.
     /// A running session moves when its turn is over and you are not looking at it, so nothing
     /// it does stops and nothing you type gets lost (`now`: right away, whatever it does).
-    func moveSession(_ k: String, to raw: String, now force: Bool = false) async -> (Bool, String) {
+    /// `reopen`: a closed session that moves to another machine runs there at once (Reopen in), with `focus`.
+    func moveSession(_ k: String, to raw: String, now force: Bool = false, reopen: Bool = false, focus: Bool = true) async -> (Bool, String) {
         guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
         // Antigravity sessions move to another machine (not to another folder).
         if e.agent == "agy", raw.hasPrefix("@") {
@@ -2752,7 +2756,7 @@ final class Switchboard {
             }
             update(k) { $0.move_to = raw }
             moveFreeSince[k] = nil
-            if !e.isOpen || force || moveBlocker(k, asked: true) == nil { return await performMove(k) }
+            if !e.isOpen || force || moveBlocker(k, asked: true) == nil { return await performMove(k, reopen: reopen, focus: focus) }
             return (true, "“\(name)” moves to \(to) when its turn is over and you are not looking at it.")
         }
         if let m = e.machine { return (false, "“\(name)” runs on \(m). Moving it to another folder works only for sessions on this Mac for now.") }
@@ -3268,7 +3272,8 @@ final class Switchboard {
 
     /// Close Claude, move the conversation, resume it in the new folder in the same session
     /// (as Switch login does). The session in front stays in front.
-    private func performMove(_ k: String) async -> (Bool, String) {
+    /// `reopen`: a closed session runs again after it moved (Reopen in), with `focus`.
+    private func performMove(_ k: String, reopen: Bool = false, focus: Bool = true) async -> (Bool, String) {
         guard let e = reg.sessions[k], let target = e.move_to else { return (false, "Unknown session.") }
         let name = e.name ?? "This session"
         moving.insert(k)
@@ -3342,7 +3347,7 @@ final class Switchboard {
             r = relocate(k)
         }
         if !r.ok { update(k) { $0.move_to = nil } }
-        guard e.isOpen else {
+        guard e.isOpen || (reopen && r.ok) else {
             guard toMachine && r.ok else { return r }
             return (true, (r.message == "Moved." ? "“\(name)” moved to \(toName)." : r.message) + " It resumes there when you reopen it.")
         }
@@ -3353,7 +3358,7 @@ final class Switchboard {
             x.opening_at = nil
         }
         switchOpening = true
-        let o = openEntry(k, focus: front, tabOf: mate)
+        let o = openEntry(k, focus: e.isOpen ? front : focus, tabOf: mate)
         switchOpening = false
         if !o.ok { return (false, o.message) }
         if !r.ok { return r }
@@ -3364,6 +3369,56 @@ final class Switchboard {
         }
         SessionSwitchLog.did("“\(name)” moved to \(toName)")
         return (true, r.message == "Moved." ? "“\(name)” moved to \(toName)." : r.message)
+    }
+
+    /// Reopen in: a closed session runs again where you pick, in one step (Calvin, 2026-12-15: "reopen
+    /// on a different computer of my choice, using a different harness of my choice, using a different
+    /// subscription of my choice ... So I don't have to start it in the wrong one first and then switch it").
+    /// `machine`: "" for this Mac. 1. Another machine: it moves there with its work tree (Claude and
+    /// Antigravity, as Move to machine). 2. Another agent: a new session of that agent continues its
+    /// work there (Continue in, with `login` for Claude). 3. Else another Claude login: it resumes on
+    /// that login (Switch login). 4. Else it reopens as it was.
+    func reopenIn(_ k: String, machine: String, agent: String, login: String?, focus: Bool) async -> (Bool, String) {
+        guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
+        let name = e.name ?? "This session"
+        guard !e.isOpen else { return (false, "“\(name)” runs already. Right-click it for Move to machine, Continue in or Switch login.") }
+        guard e.agent != "shell", e.pinned == nil else { return (false, "“\(name)” is a shell or a pin: click it to start it.") }
+        let from = e.agent ?? "claude"
+        let to = agent.isEmpty ? from : agent
+        let here = e.machine ?? ""
+        if !machine.isEmpty, SBMachines.named(machine) == nil { return (false, "Switchboard does not know the machine \(machine).") }
+        if let d = login, !d.isEmpty, !SBLogins.dirs.contains(d) { return (false, "Unknown login \(d).") }
+        // It runs again: out of the Archive. (Another agent: the old one goes to the Archive anyway.)
+        if e.archived == true && to == from { _ = unarchive(k) }
+        // 1. Another machine.
+        if machine != here {
+            guard from == "claude" || from == "agy" else {
+                return (false, "Only Claude and Antigravity sessions move to another machine. Reopen “\(name)” in Claude here first.")
+            }
+            // Its agent stays: it runs there at once. Another agent: that one continues there (step 2).
+            let reopenNow = to == from
+            if reopenNow, from == "claude", let d = login, !d.isEmpty, d != e.login_dir {
+                // You chose its login: it no longer goes back by itself after a reset.
+                youChoseLogin(k)
+                update(k) { $0.login_dir = d }
+            }
+            let r = await moveSession(k, to: "@" + machine, reopen: reopenNow, focus: focus)
+            guard r.0 else { return r }
+            if reopenNow { return r }
+        }
+        // 2. Another agent: a new session continues the work.
+        if to != from {
+            let r = await SBContinue.run(k, to: to, login: to == "claude" ? login : nil, focus: focus)
+            return (r.ok, r.message)
+        }
+        // 3. Another Claude login.
+        if from == "claude", let d = login, !d.isEmpty, d != e.login_dir {
+            youChoseLogin(k)
+            return await switchLogin(k, d, focus: focus)
+        }
+        // 4. As it was.
+        let o = openEntry(k, focus: focus)
+        return (o.ok, o.message)
     }
 
     /// What Switchboard types into a session that works in the shared checkout, to put its work

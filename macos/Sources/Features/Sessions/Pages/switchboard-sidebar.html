@@ -207,6 +207,8 @@ html.wideform #newform textarea{min-height:132px}
    an icon and words (never color alone). Sign in again opens Claude's /login. */
 .sibtn{display:flex;align-items:center;gap:10px;width:100%;border:1.5px solid var(--alert);border-radius:10px;padding:8px 11px;background:var(--alert-soft);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
 .sibtn.soon{border-color:var(--needs);background:var(--needs-soft)}
+.sibtn.simp{border-color:var(--accent);background:var(--accent-soft)}
+.sibtn.simp > svg{color:var(--accent)}
 .sibtn > svg{flex:none;color:var(--alert)}
 .sibtn.soon > svg{color:var(--needs)}
 .sibtn:hover{filter:brightness(1.04)}
@@ -413,10 +415,6 @@ body.dragging-rows,body.dragging-rows *{cursor:grabbing!important}
 .old .tt{color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
 .old .age{font-size:10.5px;color:var(--faint)}
 .empty{padding:14px 12px;color:var(--muted2);font-size:12.5px}
-/* Not signed in with Simplero: the other machines' sessions cannot show. */
-.peersignin{margin:10px 10px 6px;padding:11px 12px;border-radius:10px;background:var(--accent-soft);font-size:12.5px;line-height:1.4}
-.peersignin b{display:block;margin-bottom:3px;font-weight:600}
-.peersignin button{margin-top:8px;padding:4px 11px;border:0;border-radius:6px;background:var(--sel);color:var(--sel-ink);font-weight:600}
 /* search: a conversation that says the words, with the words around the match */
 .hit{display:flex;flex-direction:column;gap:2px;padding:6px 10px;border-radius:8px}
 .hit:hover{background:var(--sunk)}
@@ -1052,7 +1050,6 @@ function rowsFor(ci){
       if (!folded[fold]) list.forEach(s => peerOut.push({s, peer: true, off: g.off}));
     }
   }
-  if (data.peerSignIn && !c.mach && ci === 0) peerOut.push({signin: true});   // once, in the first column
   if (!shown.length && !peerOut.length) out.push({empty: c.filter === 'needs' ? 'Nothing needs you right now.' : c.filter === 'done' ? 'No session has finished yet.' : 'Nothing here.'});
   out.push(...peerOut);
   if (c.filter !== 'all'){
@@ -1397,12 +1394,16 @@ function inWords(x){
 const endWords = x => x <= 0 ? 'any time now' : inWords(x);
 // A login that is almost out or signed out: its sessions leave it.
 const leaving = d => (data?.lfull || []).includes(d) || (data?.lout || []).includes(d);
+// This Mac is not signed in with Simplero: it cannot show your other machines' sessions. A box above
+// the pins says so, with the sign-in, so you see it without scrolling (Calvin, 2026-12-18: "the
+// problem is it doesn't prompt me to log in!"; the card under this Mac's sessions was out of sight).
+const SIMPLERO_SIGNIN = `<button class="sibtn simp" data-peersignin title="This Mac is not signed in with Simplero, so it cannot show the sessions on your other Macs and on om01. Click to sign in in the browser.">${ic('laptop', 18, 2.2)}<span class="pt"><b>Not signed in with Simplero</b><small>Sign in to see your other machines' sessions here.</small></span><span class="go">Sign in</span></button>`;
 function renderSignIns(){
   const el = $('#signin');
   const rows = LOGINS.map(d => [d, signIn(d)]).filter(x => x[1]);
-  el.hidden = !rows.length;
+  el.hidden = !rows.length && !data.peerSignIn;
   const room = LOGINS.includes(data.lroom) ? data.lroom : null;
-  el.innerHTML = rows.map(([d, x]) => {
+  el.innerHTML = (data.peerSignIn ? SIMPLERO_SIGNIN : '') + rows.map(([d, x]) => {
     const name = loginName(d);
     const head = x.out ? `${name} is signed out` : `${name} sign-in can end ${endWords(x.left)}`;
     const sub = x.out
@@ -1994,7 +1995,6 @@ function renderNow(){
     html += `<div class="col${colState[ci].sort === 'manual' ? ' manual' : ''}" data-col="${ci}">${colToolbar(ci)}<div class="list">` + rows.map(r =>
       r.h ? `<div class="group${folded[r.fold || r.h] ? ' folded' : ''}" data-fold="${esc(r.fold || r.h)}"${r.peer ? ` title="${esc(r.h)}: sessions that run on that machine. Click one to read and answer it here."` : ''}><span class="chev">${ic('chev',10,2.6)}</span>${esc(r.h)} <span class="n">${r.n}</span></div>`
       : r.empty ? `<div class="empty">${esc(r.empty)}</div>`
-      : r.signin ? `<div class="peersignin"><b>Your other machines' sessions</b>Sign in with Simplero to see and answer the sessions on your other Macs and on om01 here too.<br><button data-peersignin>Sign in with Simplero…</button></div>`
       : r.card ? parkedHTML(r.s) : r.peer ? peerItemHTML(r.s, ci, r.off) : itemHTML(r.s, ci)).join('') + `</div></div>`;
   }
   host.innerHTML = html;

@@ -62,8 +62,7 @@ echo "Installed $DST"
 # update offered (Calvin, 2026-12-15). SWITCHBOARD_COPY_TO: the Macs, by ssh name ("" for none).
 if [ "$DST" = "/Applications/Switchboard.app" ]; then
   for H in ${SWITCHBOARD_COPY_TO-calvins-mba-13-m4}; do
-    ( timeout 600 rsync -a --delete "$DST/" "$H:/Applications/Switchboard.app.new/" >/dev/null 2>&1 \
-        && ssh -o BatchMode=yes -o ConnectTimeout=8 "$H" 'rm -rf /Applications/Switchboard.app.old; mv /Applications/Switchboard.app /Applications/Switchboard.app.old && mv /Applications/Switchboard.app.new /Applications/Switchboard.app && rm -rf /Applications/Switchboard.app.old; /Applications/Switchboard.app/Contents/MacOS/switchboard-holder >/dev/null 2>&1; true' >/dev/null 2>&1 \
-        && echo "$(date '+%F %T') copied to $H" >> "$HOME/.config/session-inbox/copies.log" ) &
+    # Its own session: it outlives this script and the terminal or tool that ran it.
+    nohup perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$(cd "$(dirname "$0")" && pwd)/copy-to-mac.sh" "$H" >/dev/null 2>&1 &
   done
 fi

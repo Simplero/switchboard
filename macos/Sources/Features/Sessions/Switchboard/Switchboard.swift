@@ -2059,6 +2059,8 @@ final class Switchboard {
             x.park_branch = nil
             x.surface_id = sf      // the scan ties the agent in this terminal to this session
         }
+        // What you type there before the agent's prompt shows waits for it (SBTypeAhead).
+        SBTypeAhead.shared.begin(sf, agent: e.agent ?? "claude", ignore: cmd)
         if focus { SessionsAPI.focusTerminal(sf) }
         // Parked after it saved its work: its work tree was freed, so tell it where the work is.
         if let b = e.park_branch, e.agent == "claude" {
@@ -4476,9 +4478,23 @@ final class Switchboard {
     }
 
     func send(_ k: String, _ text: String) -> (Bool, String) {
-        guard let e = reg.sessions[k], e.isOpen, let sf = e.surface_id else { return (false, "That session is not running.") }
-        let ok = SessionsAPI.sendInput(sf, text: text, enter: true)
-        return (ok, ok ? "Sent." : "That terminal is gone.")
+        guard let e = reg.sessions[k] else { return (false, "Unknown session.") }
+        if e.isOpen, let sf = e.surface_id {
+            let ok = SessionsAPI.sendInput(sf, text: text, enter: true)
+            return (ok, ok ? "Sent." : "That terminal is gone.")
+        }
+        // Not running (Closed, Off, in the Archive): it starts now, out of sight, and the message goes
+        // in once its agent shows the prompt, as from the phone (Calvin, 2026-12-17: "the moment I hit
+        // submit, that session should start, and then once it's ready to receive input, then send the
+        // input to it").
+        guard e.agent != "shell" else { return (false, "That terminal is closed.") }
+        let r = openEntry(k, focus: false)
+        guard r.ok, let sf = r.surface ?? reg.sessions[k]?.surface_id, SessionsAPI.surface(id: sf) != nil else {
+            return (false, r.ok ? "It did not start. Click its row to start it." : r.message)
+        }
+        if SBTypeAhead.shared.isStarting(sf) { SBTypeAhead.shared.queue(sf, text) }
+        else { typeWhenReady(sf, text, since: now, seenAt: nil, quiet: true, agent: e.agent ?? "claude", timeout: 90) }
+        return (true, "Starting it. Your message goes in once it is ready.")
     }
 
     /// Type text into the session's prompt without sending it, and give that terminal the

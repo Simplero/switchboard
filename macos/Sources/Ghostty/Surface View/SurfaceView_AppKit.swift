@@ -1151,6 +1151,9 @@ extension Ghostty {
                 return
             }
 
+            // Switchboard: the session in this terminal is starting; what you type waits for its prompt (SBTypeAhead).
+            if !hasMarkedText(), SBTypeAhead.shared.key(id.uuidString, event) { return }
+
             // On any keyDown event we unset our bell state
             bell = false
 
@@ -1693,6 +1696,7 @@ extension Ghostty {
 
         @IBAction func paste(_ sender: Any?) {
             guard let surface = self.surface else { return }
+            if SBTypeAhead.shared.paste(id.uuidString) { return }
             let action = "paste_from_clipboard"
             if !ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8))) {
                 AppDelegate.logger.warning("action failed action=\(action, privacy: .public)")
@@ -1701,6 +1705,7 @@ extension Ghostty {
 
         @IBAction func pasteAsPlainText(_ sender: Any?) {
             guard let surface = self.surface else { return }
+            if SBTypeAhead.shared.paste(id.uuidString) { return }
             let action = "paste_from_clipboard"
             if !ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8))) {
                 AppDelegate.logger.warning("action failed action=\(action, privacy: .public)")
@@ -2161,6 +2166,12 @@ extension Ghostty.SurfaceView: NSTextInputClient {
         if var acc = keyTextAccumulator {
             acc.append(chars)
             keyTextAccumulator = acc
+            return
+        }
+
+        // Switchboard: the session in this terminal is starting (SBTypeAhead).
+        if !chars.isEmpty, SBTypeAhead.shared.holds(id.uuidString) {
+            SBTypeAhead.shared.text(id.uuidString, chars)
             return
         }
 

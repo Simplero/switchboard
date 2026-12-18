@@ -1294,11 +1294,19 @@ enum SessionsLinkHelper {
 
 /// Opens web links as tabs in the browser of the session in front (SessionsBrowser.swift).
 /// Sign-in pages, links with `nextToSession: false` (a tab's "Open in browser") and links
-/// while no session is in front open where Link Router would (dev pages in Chrome, artifacts in
-/// the Arc Space of the login that published them), when Link Router is installed, even while
-/// it is not the default browser. Otherwise the default browser.
+/// while no session is in front open in your default browser. (Before, an installed Link Router
+/// took them even when it was not the default, so they opened in Arc: Calvin, 2026-12-17: "It
+/// should open the default browser.") When Link Router is the default, it decides as usual.
 enum SessionsLinkOpener {
     static let routerID = "com.simplero.link-router"
+
+    /// Link Router, only while it is the default browser.
+    static func routerIfDefault() -> URL? {
+        guard let probe = URL(string: "https://example.com"),
+              let app = NSWorkspace.shared.urlForApplication(toOpen: probe),
+              Bundle(url: app)?.bundleIdentifier == routerID else { return nil }
+        return app
+    }
 
     /// A test copy (SWITCHBOARD_QUIET) notes the links it opens ("tab …" for a tab in the
     /// session's browser), and opens no other app.
@@ -1313,7 +1321,7 @@ enum SessionsLinkOpener {
             || ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"].contains(host)
     }
 
-    /// Your own browser (Link Router, else the default browser), never the session's browser:
+    /// Your own browser (the default browser), never the session's browser:
     /// ⌘⇧-click in the terminal or in a page, ⌘⇧O and "Open in browser" all come here. A test
     /// copy notes "system <url>" and opens nothing.
     static func openInSystemBrowser(_ url: URL) {
@@ -1368,8 +1376,7 @@ enum SessionsLinkOpener {
             c.scheme = "x-link-router"
             c.path = "background"
             c.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
-            if let router = NSWorkspace.shared.urlForApplication(withBundleIdentifier: routerID),
-               routerOpensInBackground(router), let bg = c.url {
+            if let router = routerIfDefault(), routerOpensInBackground(router), let bg = c.url {
                 NSWorkspace.shared.open([bg], withApplicationAt: router, configuration: config) { _, error in
                     if error != nil { DispatchQueue.main.async { open(url, nextToSession: false) } }
                 }
@@ -1382,7 +1389,7 @@ enum SessionsLinkOpener {
                 return
             }
         }
-        if web, let router = NSWorkspace.shared.urlForApplication(withBundleIdentifier: routerID) {
+        if web, let router = routerIfDefault() {
             NSWorkspace.shared.open([url], withApplicationAt: router, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                 if error != nil { DispatchQueue.main.async { NSWorkspace.shared.open(url) } }
             }

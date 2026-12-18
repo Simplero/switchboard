@@ -22,7 +22,10 @@ final class SessionsDocPanes: ObservableObject {
     /// Simplero Docs: the share host, and Docs in the admin.
     nonisolated static func isDoc(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
-        if host == "doc.simplero.me" || host == "doc.simplero.me.test" { return true }   // .test: the development server
+        // doc.simplero.link since 2026-12-17 (Calvin: "Docs are now at https://doc.simplero.link/…, so
+        // open those in local browser"); doc.simplero.me for older links. A development server's
+        // (doc.simplero.link.N.test, .om01…) is a dev host, which opens here too.
+        if ["doc.simplero.link", "doc.simplero.me", "doc.simplero.me.test"].contains(host) { return true }
         return (host == "simplero.com" || host.hasSuffix(".simplero.com")) && url.path.hasPrefix("/admin/docs")
     }
 

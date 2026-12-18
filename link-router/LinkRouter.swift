@@ -6,7 +6,7 @@
 // - claude.ai artifacts open in the Arc Space of the login that published them (the
 //   Claude Code hook records it in ~/.config/session-inbox/artifacts.jsonl). An artifact
 //   already open in that Space comes to the front.
-// - Simplero Docs (doc.simplero.me, /admin/docs/ on simplero.com) open in the main Arc
+// - Simplero Docs (doc.simplero.link, doc.simplero.me, /admin/docs/ on simplero.com) open in the main Arc
 //   Space: "docs" in arc-spaces.json, else the Space of ~/.claude.
 // - Every other link opens in Arc.
 //
@@ -39,7 +39,7 @@ func route(_ url: URL) -> Target {
     if host == "claude.ai", let id = artifactID(url) {
         return .arc(space: arcSpace(forLogin: loginForArtifact(id)))
     }
-    if host == "doc.simplero.me" || ((host == "simplero.com" || host.hasSuffix(".simplero.com")) && url.path.hasPrefix("/admin/docs/")) {
+    if host == "doc.simplero.link" || host == "doc.simplero.me" || ((host == "simplero.com" || host.hasSuffix(".simplero.com")) && url.path.hasPrefix("/admin/docs/")) {
         return .arc(space: arcSpace(forLogin: "docs") ?? arcSpace(forLogin: "~/.claude"))
     }
     return .arc(space: nil)

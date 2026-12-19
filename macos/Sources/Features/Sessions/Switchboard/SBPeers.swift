@@ -319,6 +319,41 @@ final class SBPeers: ObservableObject {
         }
     }
 
+    /// Search (the sidebar's box): the other machines' sessions whose name, title or goal has every
+    /// word, running or not. Not the ones open on this Mac (`localOpen`), and not a closed one this
+    /// Mac also lists (`localAll`): this Mac's own row shows it. Running ones first, then the
+    /// newest. Each row is a peer row ("pm": its machine's name); a click shows its conversation,
+    /// and a reply there starts a closed session on its machine, as from the phone.
+    /// (Calvin, 2026-12-18, on the MacBook Air: "When I search for ios-coach2 on my mb air, I don't
+    /// find anything, although that session exists on eithre m5 or om01".)
+    func search(_ words: [String], localOpen: Set<String>, localAll: Set<String>, limit: Int = 40) -> [[String: Any]] {
+        guard !words.isEmpty else { return [] }
+        let srcs = sources
+        var hits: [(Int, Int, Int, [String: Any])] = []
+        for (i, r) in Self.merge(srcs) {
+            guard let k = r["k"] as? String, !localOpen.contains(k), r["ar"] as? Bool != true else { continue }
+            let name = (r["n"] as? String ?? "").lowercased()
+            let hay = [name, (r["t"] as? String ?? "").lowercased(), (r["gl"] as? String ?? "").lowercased()].joined(separator: " \n ")
+            guard words.allSatisfy({ hay.contains($0) }) else { continue }
+            let running = r["o"] as? Bool == true && r["el"] as? Bool != true
+                || r["el"] as? Bool == true && (r["m"] as? String).map { !$0.isEmpty } == true
+            if !running, localAll.contains(k) { continue }
+            var row = r
+            for f in ["sf", "pn", "fa", "ar", "bt", "bl", "ci", "cn", "tx"] { row.removeValue(forKey: f) }
+            row["k"] = Self.peerKey(srcs[i].id, k)
+            row["rk"] = k
+            row["o"] = running
+            row["el"] = false
+            row["be"] = "ghostty"
+            row["pm"] = srcs[i].name
+            row["poff"] = srcs[i].stale
+            let nameHit = words.allSatisfy { name.contains($0) }
+            hits.append((running ? 0 : 1, nameHit ? 0 : 1, -(r["la"] as? Int ?? 0), row))
+        }
+        hits.sort { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
+        return hits.prefix(limit).map(\.3)
+    }
+
     /// The peer row of a peer key, with whether its machine answers.
     func row(_ k: String) -> (row: [String: Any], link: SBPeerLink?, off: Bool)? {
         guard let (mid, key) = Self.split(k) else { return nil }

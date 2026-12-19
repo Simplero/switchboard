@@ -1637,6 +1637,13 @@ final class Switchboard {
         return hits.prefix(limit).map { compact($0.3) }
     }
 
+    /// The search box: the other machines' sessions that match (SBPeers.search).
+    func searchPeers(_ q: String) -> [[String: Any]] {
+        let words = q.lowercased().split(separator: " ").map(String.init)
+        let open = Set(reg.sessions.values.filter { $0.isOpen || elsewhereKeys.contains($0.key) }.map(\.key))
+        return SBPeers.shared.search(words, localOpen: open, localAll: Set(reg.sessions.keys))
+    }
+
     /// "Search inside conversations", only when you ask for it (a row under the name results):
     /// every conversation on this Mac that says all the words (the index, SBHistory), apart
     /// from the sessions the name search already shows. Sessions in the list come first; each

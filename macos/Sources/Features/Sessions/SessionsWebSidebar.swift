@@ -301,6 +301,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         }
         // As you type: the sessions in the list, by name, summary, folder…
         var reply: [String: Any] = ["s": Switchboard.shared.search(q)]
+        // …and your other machines' sessions (SBPeers), running or not.
+        reply["p"] = Switchboard.shared.searchPeers(q)
         // A pasted session id (or "claude --resume <id>"): offer to resume it.
         guard let r = q.lowercased().range(of: #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#, options: .regularExpression) else {
             replyHandler(reply, nil)

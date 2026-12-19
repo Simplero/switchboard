@@ -638,6 +638,8 @@ const isNewAnswer = s => s.o && s.a !== 'shell' && s.fa > 0 && (stateOf(s) === '
 const wantsYou = s => needsYou(s) || isNewAnswer(s);
 
 let data = null, focusSf = null, query = '', results = [], idHit = null;
+// The search box's matches on your other machines (SBPeers.search): peer rows, "pm" is the machine.
+let peerResults = [];
 // "Search inside conversations" (only when you ask for it): on or not, waiting for the answer,
 // the conversations that say the words (not the ones the name search shows), how many in all,
 // and how far the index is.
@@ -775,7 +777,7 @@ const sessionOf = k => (data && data.s.find(x => x.k === k)) || results.find(x =
 // The sessions of your other machines (SBPeers): one group per machine, {id, n, off, s}. Their keys
 // start with "peer:"; a click shows the conversation in place of the terminal.
 const peerGroups = () => (data && data.peers) || [];
-const peerRow = k => { if (!k || !k.startsWith('peer:')) return null; for (const g of peerGroups()){ const s = g.s.find(x => x.k === k); if (s) return s; } return null; };
+const peerRow = k => { if (!k || !k.startsWith('peer:')) return null; for (const g of peerGroups()){ const s = g.s.find(x => x.k === k); if (s) return s; } return peerResults.find(x => x.k === k) || null; };
 const runsHere = s => s && s.o && s.be === 'ghostty';
 
 function initialCursor(){
@@ -841,18 +843,18 @@ q.addEventListener('focus', () => { clearTimeout(blurTimer); if (!cur) cur = ini
 q.addEventListener('blur', () => { blurTimer = setTimeout(() => { if (document.activeElement !== q) setKbd(false); }, 250); });
 
 let searchTimer, searchGen = 0;
-function clearSearch(){ clearTimeout(searchTimer); searchGen++; q.value = ''; query = ''; results = []; idHit = null; clearDeep(); }
+function clearSearch(){ clearTimeout(searchTimer); searchGen++; q.value = ''; query = ''; results = []; peerResults = []; idHit = null; clearDeep(); }
 function clearDeep(){ deep = false; deepBusy = false; deepGen++; convHits = []; convTotal = 0; }
 q.addEventListener('input', e => {
   query = e.target.value.trim();
   clearTimeout(searchTimer);
   const gen = ++searchGen;
-  if (!query){ results = []; idHit = null; clearDeep(); render(); cur = initialCursor(); applyCursor(true); return; }
+  if (!query){ results = []; peerResults = []; idHit = null; clearDeep(); render(); cur = initialCursor(); applyCursor(true); return; }
   searchTimer = setTimeout(async () => {
     let j = null;
     j = await ask('search', {q: query});
     if (gen !== searchGen) return;   // a newer search, or Esc, came after this one
-    results = (j && j.s) || []; idHit = (j && j.id) || null;
+    results = (j && j.s) || []; peerResults = (j && j.p) || []; idHit = (j && j.id) || null;
     cur = null;
     if (deep) runDeep(false); else render();
     const first = colRows(0)[0];
@@ -1152,6 +1154,14 @@ function itemHTML(s, ci, selected){
 
 // A session of another machine: the same row, selected while its conversation shows here. Its
 // machine offline: dimmed, and its state word says Offline.
+// The search's matches on your other machines: a group per machine, headed by its name, as in the
+// list. A click shows the conversation; a reply there starts a closed one on its machine.
+function peerSearchHTML(){
+  const by = new Map();
+  for (const s of peerResults){ if (!by.has(s.pm)) by.set(s.pm, []); by.get(s.pm).push(s); }
+  return [...by].map(([m, list]) => `<div class="group" title="${esc(m)}: sessions on that machine. Click one to read it here; a reply starts it there if it is not running.">${esc(m)}${list[0].poff ? ' · Offline' : ''} <span class="n">${list.length}</span></div>`
+    + list.map(s => peerItemHTML(s, 0, s.poff)).join('')).join('');
+}
 function peerItemHTML(s, ci, off){
   const h = itemHTML(off ? {...s, st: 'offline', u: false, wl: '', ns: s.ns || s.t || ''} : s, ci, !!data && data.peerOpen === s.k);
   return h.replace('<div class="item', `<div class="item peer${off ? ' off' : ''}`);
@@ -1975,13 +1985,14 @@ function renderNow(){
     const open = results.filter(s => s.o), away = results.filter(s => !s.o && s.el), older = results.filter(s => !s.o && !s.el);
     host.innerHTML = `<div class="col" data-col="0"><div class="list">
       ${idHitHTML()}
-      ${!results.length && !idHit ? `<div class="empty">No session matches “${esc(query)}”.</div>` : ''}
-      ${!results.length && !idHit ? newFromQueryHTML() : ''}
+      ${!results.length && !peerResults.length && !idHit ? `<div class="empty">No session matches “${esc(query)}”.</div>` : ''}
+      ${!results.length && !peerResults.length && !idHit ? newFromQueryHTML() : ''}
       ${open.length ? `<div class="group">Open now <span class="n">${open.length}</span></div>` + open.map(s => itemHTML(s)).join('') : ''}
       ${away.length ? `<div class="group">Running elsewhere <span class="n">${away.length}</span></div>` + away.map(s => itemHTML(s)).join('') : ''}
       ${older.length ? `<div class="group">Older <span class="n">${older.length}</span></div>` + older.map(s => itemHTML(s)).join('') : ''}
+      ${peerSearchHTML()}
       ${deepHTML()}
-      ${results.length || idHit ? newFromQueryHTML() : ''}
+      ${results.length || peerResults.length || idHit ? newFromQueryHTML() : ''}
     </div></div>`;
     if (scroll[0]) host.querySelector('.list').scrollTop = scroll[0];
     applyCursor(false);

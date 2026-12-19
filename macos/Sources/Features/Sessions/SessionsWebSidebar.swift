@@ -153,6 +153,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         }
         var ctx: [String: Any] = ["surfaces": surfaces, "tabs": tabs, "board": SBBoard.shared.summary,
                                   "conv": Array(SBConvView.shared.on).sorted()]
+        // Another machine's session in front (SBPeers): the panel is about it, not the terminal under it.
+        if let p = SBPeers.shared.panelContext() { ctx["peer"] = p }
         // The session's browser while it is hidden (⌘B): the panel offers it again, with its tab count.
         if let ws = (shown?.windowController as? TerminalController)?.sessionsWorkspace,
            let b = SessionsDocPanes.shared.browsers[ws], b.isOpen, b.hidden {
@@ -264,9 +266,10 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             return
         }
         if body["type"] as? String == "convSend", let k = body["k"] as? String, let text = body["text"] as? String, SBPeers.isPeer(k) {
-            // The reply box of another machine's session: sent there, typed once.
+            // The reply box of another machine's session: sent there, typed once (its files first).
+            let files = (body["files"] as? [String] ?? []).filter { FileManager.default.fileExists(atPath: $0) }
             Task { @MainActor in
-                let r = await SBPeers.shared.send(k, text)
+                let r = await SBPeers.shared.send(k, text, files: files)
                 replyHandler(["ok": r.ok, "message": r.message], nil)
             }
             return
@@ -288,8 +291,24 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         }
         if body["type"] as? String == "convSend", let k = body["k"] as? String, let text = body["text"] as? String {
             // The conversation page's reply box: typed into the session's terminal, with Return.
-            let (ok, msg) = Switchboard.shared.send(k, text)
-            replyHandler(["ok": ok, "message": msg], nil)
+            // Files dropped or pasted there go below the message, as paths (for a session on
+            // another machine, copied there first, as from the phone).
+            let files = (body["files"] as? [String] ?? []).filter { FileManager.default.fileExists(atPath: $0) }
+            guard !files.isEmpty else {
+                let (ok, msg) = Switchboard.shared.send(k, text)
+                replyHandler(["ok": ok, "message": msg], nil)
+                return
+            }
+            Task { @MainActor in
+                var paths = files
+                if let e = Switchboard.shared.entry(k), e.isOpen, let sf = e.surface_id {
+                    let r = await Switchboard.shared.filesFor(surface: sf, files)
+                    guard let p = r.paths else { replyHandler(["ok": false, "message": r.problem], nil); return }
+                    paths = p
+                }
+                let (ok, msg) = Switchboard.shared.send(k, Switchboard.firstMessage(text, files: paths))
+                replyHandler(["ok": ok, "message": msg], nil)
+            }
             return
         }
         guard body["type"] as? String == "search" else { replyHandler(nil, nil); return }
@@ -324,6 +343,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         case "convView":
             // Conversation | Terminal (the panel's switch, or the conversation page's).
             guard let k = body["k"] as? String else { return }
+            if SBPeers.isPeer(k) {
+                // Another machine's session: Conversation | Terminal is its screen there, or not.
+                if let on = body["on"] as? Bool { SBPeers.shared.setScreen(k, !on) } else { SBPeers.shared.toggleScreen() }
+                return
+            }
             if let on = body["on"] as? Bool { SBConvView.shared.set(k, on) } else { SBConvView.shared.toggle(k) }
         case "convFocus":
             // The composer was clicked: the page takes the keyboard from the terminal under it.
@@ -373,7 +397,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         case "peerScreen":
             // The conversation page of another machine's session shows its terminal screen, or not.
             guard let k = body["k"] as? String else { return }
-            SBPeers.shared.showScreen(k, body["on"] as? Bool == true)
+            SBPeers.shared.setScreen(k, body["on"] as? Bool == true)
         case "pageMenu":
             // A menu the page describes: the toolbar menus over each column of the sidebar (where
             // it runs, the agent's state, sort and group, the filters). Native, so it is never
@@ -1040,7 +1064,8 @@ final class SessionsWebView: WKWebView {
         let action: Selector
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "v":
-            if Self.newFormOpen, SessionsAttachments.hasFiles(.general) {
+            // The new-session form, or the conversation page's reply box: the files or the picture.
+            if Self.newFormOpen || self === SessionsWeb.conv.webView, SessionsAttachments.hasFiles(.general) {
                 let paths = SessionsAttachments.fromPasteboard(.general)
                 if let data = try? JSONSerialization.data(withJSONObject: paths), let json = String(data: data, encoding: .utf8) {
                     evaluateJavaScript("window.Sessions && Sessions.droppedFiles && Sessions.droppedFiles(\(json))")

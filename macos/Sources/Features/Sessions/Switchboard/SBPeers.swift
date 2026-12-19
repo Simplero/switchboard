@@ -376,6 +376,7 @@ final class SBPeers: ObservableObject {
         links[mid]?.watch(key, surface: sf)
         changed()
         SessionsWeb.conv.show(k)
+        SessionsWeb.banner.refreshContext()
     }
 
     /// Back to this Mac's own sessions.
@@ -384,6 +385,37 @@ final class SBPeers: ObservableObject {
         if let (mid, key) = Self.split(k) { links[mid]?.leave(key) }
         openKey = nil
         changed()
+        SessionsWeb.banner.refreshContext()
+    }
+
+    /// The panel above (switchboard-panel.html) shows the session of another machine that is in
+    /// front, not the terminal under it: its row ("pm": its machine), and whether its terminal
+    /// screen shows. (Calvin, 2026-12-18, on the MacBook Air: "The conversation/terminal toggle at
+    /// the top does nothing on my MBA for sessions running on M5.")
+    func panelContext() -> [String: Any]? {
+        guard let k = openKey, let (mid, _) = Self.split(k), let r = row(k) else { return nil }
+        var x = r.row
+        for f in ["sf", "pn", "fa", "ar", "bt", "bl", "ci", "cn", "tx"] { x.removeValue(forKey: f) }
+        x["k"] = k
+        x["pm"] = peers.first { $0.id == mid }?.name ?? "another machine"
+        x["poff"] = r.off
+        return ["row": x, "screen": links[mid]?.wantsScreen ?? false]
+    }
+
+    /// Conversation | Terminal for another machine's session: the panel's switch, ⌘J, or the
+    /// page's own button. The page and the panel follow.
+    func setScreen(_ k: String, _ on: Bool) {
+        guard let (mid, _) = Self.split(k) else { return }
+        links[mid]?.showScreen(on)
+        guard openKey == k else { return }
+        SessionsWeb.conv.webView.evaluateJavaScript("window.Conv && Conv.setScreen && Conv.setScreen(\(on))")
+        SessionsWeb.banner.refreshContext()
+    }
+
+    /// ⌘J while another machine's session is in front.
+    func toggleScreen() {
+        guard let k = openKey, let (mid, _) = Self.split(k) else { return }
+        setScreen(k, !(links[mid]?.wantsScreen ?? false))
     }
 
     /// The conversation page asks for its items (SBConvView.items): all, or what is new. With the
@@ -412,17 +444,36 @@ final class SBPeers: ObservableObject {
     }
 
     /// The reply box: typed into the session there, with Return. The same id ("cid") on every try,
-    /// so the other machine types it once.
-    func send(_ k: String, _ text: String) async -> (ok: Bool, message: String) {
+    /// so the other machine types it once. Files (dropped or pasted on the page) go there first, as
+    /// the phone sends them ("put"); the message names them by their paths there, and for a session
+    /// on yet another machine (om01) that machine copies them on. (Calvin, 2026-12-18: "I also
+    /// cannot drag an image into the conversation, like I can on the phone".)
+    func send(_ k: String, _ text: String, files: [String] = []) async -> (ok: Bool, message: String) {
         guard let (mid, key) = Self.split(k) else { return (false, "Which session?") }
         let cid = UUID().uuidString.lowercased()
         var last = "Not connected to that machine."
+        var there: [String]? = files.isEmpty ? [] : nil
         for attempt in 0..<6 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(min(8, 1 << attempt)) * 1_000_000_000) }
             guard let link = links[mid] else { break }
             if link.status != .connected { link.wake(); continue }
+            if there == nil {
+                var got: [String] = []
+                var failed: (message: String, lost: Bool)?
+                for f in files {
+                    let u = await Self.upload(link, f)
+                    guard let p = u.path else { failed = (u.message, u.lost); break }
+                    got.append(p)
+                }
+                if let failed {
+                    last = failed.message
+                    if failed.lost { continue }
+                    break
+                }
+                there = got
+            }
             let sf = row(k)?.row["sf"] as? String
-            let r = await link.request(["t": "send", "k": link.currentKey(key), "sf": sf ?? NSNull(), "text": text, "files": [String](),
+            let r = await link.request(["t": "send", "k": link.currentKey(key), "sf": sf ?? NSNull(), "text": text, "files": there ?? [],
                                         "cid": cid], timeout: 20)
             if r.ok { return (true, r.message) }
             last = r.message
@@ -431,6 +482,30 @@ final class SBPeers: ObservableObject {
             guard r.fields["busy"] as? Bool == true || r.lost else { break }
         }
         return (false, last)
+    }
+
+    /// One file to that machine, in 512 KB parts (as the phone sends them): its path there.
+    static func upload(_ link: SBPeerLink, _ path: String) async -> (path: String?, message: String, lost: Bool) {
+        let name = (path as NSString).lastPathComponent
+        let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.intValue ?? -1
+        guard size >= 0, let fh = FileHandle(forReadingAtPath: path) else { return (nil, "Switchboard could not read \(name).", false) }
+        defer { try? fh.close() }
+        guard size <= 500 << 20 else { return (nil, "\(name) is too big (more than 500 MB).", false) }
+        let up = UUID().uuidString.lowercased(), part = 512 << 10
+        var seq = 0, sent = 0
+        while true {
+            let data = fh.readData(ofLength: part)
+            sent += data.count
+            let last = sent >= size || data.count < part
+            let r = await link.request(["t": "put", "up": up, "name": name, "seq": seq, "last": last,
+                                        "data": data.base64EncodedString()], timeout: 60)
+            guard r.ok else { return (nil, r.message.isEmpty ? "\(name) did not get to that machine." : r.message, r.lost) }
+            if last {
+                guard let p = r.fields["path"] as? String, !p.isEmpty else { return (nil, "\(name) did not get to that machine.", false) }
+                return (p, "", false)
+            }
+            seq += 1
+        }
     }
 
     /// Keys for the terminal there: "esc", "ctrl-c", "enter", "up", "down", "1"…

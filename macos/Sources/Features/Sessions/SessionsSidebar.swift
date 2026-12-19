@@ -253,6 +253,8 @@ final class SessionsStore: ObservableObject {
         // keyboard commands as simple as possible.")
         if mods == .command, key == "j" {
             return once {
+                // Another machine's session in front: its screen there, or its conversation.
+                if SBPeers.shared.openKey != nil { SBPeers.shared.toggleScreen(); return }
                 if let sf = SessionsStore.shared.focusedSurfaceID, let k = SBConvView.key(surfaces: [sf]) { SBConvView.shared.toggle(k) }
             }
         }

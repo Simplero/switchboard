@@ -271,7 +271,8 @@ function stageHTML(s){
 
 // Conversation | Terminal: the session's conversation drawn like the Claude app, or its terminal (the default).
 function convSeg(s){
-  const on = (ctx.conv || []).includes(s.k);
+  // Another machine's session: its conversation shows unless its terminal screen does.
+  const on = ctx.peer && ctx.peer.row && ctx.peer.row.k === s.k ? !ctx.peer.screen : (ctx.conv || []).includes(s.k);
   return `<span class="seg" role="group" aria-label="Show the conversation or the terminal (⌘J)">`
     + `<button data-act="conv" data-k="${esc(s.k)}" data-on="1" aria-pressed="${on}" title="Show the conversation, like the Claude app (⌘J). The terminal keeps running under it.">${ic('chat',11,2.2)} Conversation</button>`
     + `<button data-act="conv" data-k="${esc(s.k)}" data-on="0" aria-pressed="${!on}" title="Show the terminal (⌘J)">${ic('term',11,2.4)} Terminal</button></span>`;
@@ -290,7 +291,23 @@ function render(){
     if (s) setTimeout(render, ARM_MS + 50);
   }
   const wait = s && !armed(s.k) ? ' disabled' : '';
-  if (!s){
+  // A session of another machine in front of the terminal (SBPeers): the panel is about it. Its
+  // login and the buttons for this Mac's sessions do not apply to it.
+  const peer = ctx.peer && ctx.peer.row;
+  if (peer){
+    const st = peer.poff ? 'info' : stateOf(peer), L = LOOK[st] || LOOK.info;
+    const br = peer.br && peer.br !== 'master' && peer.br !== 'main' ? peer.br : '';
+    const where = ['On ' + esc(peer.pm) + (peer.poff ? ' · Offline' : ''), peer.cwd ? esc(peer.cwd) : '', br ? '⎇ ' + esc(br) : ''].filter(Boolean).join(' · ');
+    b.className = '';
+    b.innerHTML = `
+      <div class="r1">
+        <span class="name">${esc(peer.n)}</span>
+        <span class="badge" style="color:var(${L[2]});background:color-mix(in srgb, var(${L[2]}) 15%, transparent)">${ic(L[0],11,2.4)} ${L[1]}</span>
+        <span class="upd">updated ${ago(peer.la)}</span>
+        ${convSeg(peer)}
+      </div>
+      <div class="r0"><span class="upd">${where}</span></div>`;
+  } else if (!s){
     b.className = '';
     b.innerHTML = `<div class="r1"><span class="none">No session in this window.</span></div><div class="r0"></div>`;
   } else if (s.a === 'shell'){
@@ -329,7 +346,10 @@ function render(){
   // A pin stays (Chief of staff, lazygit): no Done. Unpin it first (right-click it in the sidebar).
   // The session's browser while it is hidden (⌘B): a button shows it again.
   const br = ctx.browser ? `<button class="donebtn" data-act="showbrowser" title="Show this session's browser again (⌘B)">${ic('globe',11,2.4)} Browser (${ctx.browser.tabs} ${ctx.browser.tabs === 1 ? 'tab' : 'tabs'}) <kbd class="k">⌘B</kbd></button>` : '';
-  const done = s && s.pn != null ? `<span class="pinned" title="Pinned: it stays in the Pinned row at the top of the sidebar. Right-click it there to unpin it.">${ic('pin',11,2.4)} Pinned</span>`
+  // Another machine's session in front: no Close or Archive here (they would act on this Mac's
+  // session under it); a button goes back to that one.
+  const done = peer ? `<button class="donebtn" data-act="peerclose" title="Hide ${esc(peer.n)} and show this Mac's session again. ${esc(peer.n)} keeps running on ${esc(peer.pm)}.">Back to this Mac</button>`
+    : s && s.pn != null ? `<span class="pinned" title="Pinned: it stays in the Pinned row at the top of the sidebar. Right-click it there to unpin it.">${ic('pin',11,2.4)} Pinned</span>`
     : s ? stageHTML(s) + (s.a === 'shell' ? '' : `<button class="donebtn" data-act="close" data-k="${esc(s.k)}"${wait} title="Close it: Claude stops, and the session waits under Not running in the sidebar until you archive it. Click it there to resume it.">${ic('moon',11,2.6)} Close</button>`)
       + `<button class="donebtn" data-act="done" data-k="${esc(s.k)}"${wait} title="${s.a === 'shell' ? 'Close this window and its tabs.' : 'We are done with it: close this session (Claude and every tab in this window) and move it to the Archive. It is under Archive in the sidebar; click it there to resume it.'}">${ic('check',11,2.6)} ${s.a === 'shell' ? 'Close' : 'Archive'}</button>` : '';
   $('#tabs').innerHTML = tabs.map(x => `<button class="tab" data-tab="${x.id}" aria-selected="${!!x.selected}"><span>${esc(tabTitle(x.title))}</span>${tabs.length > 1 ? `<span class="x" data-close="${x.id}" title="Close tab">✕</span>` : ''}</button>`).join('')
@@ -348,6 +368,7 @@ document.addEventListener('click', async e => {
   const t = e.target;
   const act = t.closest('[data-act]')?.dataset.act;
   if (act === 'restart'){ bridge('restartUpdate'); return; }
+  if (act === 'peerclose'){ bridge('peerClose'); return; }
   const lnk = t.closest('[data-url]'); if (lnk){ bridge('openLink', {url: lnk.dataset.url}); return; }
   if (act === 'newtab'){ bridge('newTab'); return; }
   if (act === 'changes'){ bridge('changes', {k: t.closest('[data-act]').dataset.k}); return; }

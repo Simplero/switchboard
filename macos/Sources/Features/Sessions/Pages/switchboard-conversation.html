@@ -94,6 +94,13 @@ textarea{flex:1;border:0;outline:0;background:transparent;color:var(--ink);font:
 textarea::placeholder{color:var(--faint)}
 .send{border:0;background:var(--ink);color:var(--bg);width:30px;height:30px;border-radius:50%;display:grid;place-items:center;flex:none}
 .send:disabled{opacity:.3}
+/* Files to send with the reply (dropped on the page or pasted): their names, each with × to remove it. */
+.files{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}
+.files:empty{display:none}
+.file{display:inline-flex;align-items:center;gap:6px;max-width:100%;font-size:12px;padding:3px 4px 3px 10px;border:1px solid var(--line2);border-radius:999px;background:var(--surface)}
+.file .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.file button{border:0;background:none;padding:0 5px;font-size:14px;line-height:1;color:var(--faint);cursor:pointer}
+.file button:hover{color:var(--ink)}
 .cfoot{font-size:11.5px;color:var(--faint);text-align:center;margin-top:6px;display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
 .cfoot .err{color:var(--needs);font-weight:600}
 .cfoot kbd{font:inherit;border:1px solid var(--line2);border-radius:4px;padding:0 4px}
@@ -110,6 +117,7 @@ textarea::placeholder{color:var(--faint)}
 <div id="app">
   <div id="scroll"><div class="conv" id="conv"></div></div>
   <div class="comp">
+    <div class="files" id="files" aria-label="Files to send with the reply"></div>
     <div class="box">
       <textarea id="input" rows="1" placeholder="Reply…" aria-label="Reply to this session"></textarea>
       <button class="send" id="send" disabled title="Send (Return). Shift-Return: a new line." aria-label="Send">
@@ -153,13 +161,34 @@ window.Conv = {
     if (o && o.jump){ const [u, at] = String(o.jump).split('@'); jump = {u, at: +at || 0}; }
     if (nk !== k){
       if (scr && isPeer()) bridge('peerScreen', {k, on: false});
-      k = nk; items = []; byId = new Map(); from = 0; none = ''; sent = ''; err = ''; open = new Set(); scr = false; screenText = ''; $('#conv').innerHTML = ''; load(true);
+      k = nk; items = []; byId = new Map(); from = 0; none = ''; sent = ''; err = ''; open = new Set(); scr = false; screenText = ''; $('#conv').innerHTML = ''; files = []; drawFiles(); load(true);
     }
     else if (jump) { place(); render(); }
     foot();
     $('#input').placeholder = 'Reply to ' + ((row() || {}).n || 'this session') + '…';
   },
+  // Another machine's session: the panel's Conversation | Terminal, or ⌘J (SBPeers.setScreen).
+  setScreen(on){
+    if (!isPeer() || scr === !!on) return;
+    scr = !!on; render(); foot();
+    if (scr) load(false);
+  },
 };
+
+// Files for the reply: dropped on the page or pasted (⌘V with a picture or files). Switchboard
+// gives their paths here; they go with the next message, below it, as paths.
+let files = [];
+window.Sessions = window.Sessions || {};
+Sessions.droppedFiles = paths => {
+  for (const p of paths || []) if (p && !files.includes(p)) files.push(p);
+  drawFiles(); grow(); input.focus();
+};
+function drawFiles(){
+  $('#files').innerHTML = files.map((p, i) => `<span class="file" title="${esc(p)}"><span class="nm">${esc(p.split('/').pop())}</span><button data-unfile="${i}" title="Do not send this file" aria-label="Remove ${esc(p.split('/').pop())}">×</button></span>`).join('');
+}
+// The page never opens a dropped file itself: Switchboard reads the drop.
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => e.preventDefault());
 
 // ---- Reading -------------------------------------------------------------------------------
 
@@ -376,6 +405,8 @@ document.addEventListener('click', e => {
   const a = t.closest('[data-url]'); if (a){ e.preventDefault(); bridge('openLink', {url: a.dataset.url}); return; }
   const run = t.closest('[data-run]');
   if (run){ const id = run.dataset.run; open.has(id) ? open.delete(id) : open.add(id); const sc = $('#scroll'), y = sc.scrollTop; render(); sc.scrollTop = y; return; }
+  const unfile = t.closest('[data-unfile]');
+  if (unfile){ files.splice(+unfile.dataset.unfile, 1); drawFiles(); grow(); return; }
   const act = t.closest('[data-act]')?.dataset.act;
   if (act === 'terminal' && k && isPeer()){ scr = !scr; bridge('peerScreen', {k, on: scr}); render(); foot(); return; }
   if (act === 'close' && isPeer()){ bridge('peerClose'); return; }
@@ -386,19 +417,23 @@ document.addEventListener('click', e => {
 });
 
 const input = $('#input'), sendB = $('#send');
-function grow(){ input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + 'px'; sendB.disabled = !input.value.trim(); }
+function grow(){ input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + 'px'; sendB.disabled = !input.value.trim() && !files.length; }
 input.addEventListener('input', grow);
 input.addEventListener('mousedown', () => bridge('convFocus'));
 input.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); send(); }
 });
 sendB.addEventListener('click', send);
+let sending = false;
 async function send(){
   const text = input.value.trim();
-  if (!text || !k) return;
-  const r = await ask('convSend', {k, text});
-  if (r && r.ok){ input.value = ''; grow(); err = ''; sent = text; render(); $('#scroll').scrollTop = $('#scroll').scrollHeight; }
-  else err = (r && r.message) || 'It did not get to the terminal.';
+  if ((!text && !files.length) || !k || sending) return;
+  sending = true; sendB.disabled = true;
+  if (files.length){ err = ''; $('#foot').innerHTML = 'Sending ' + (files.length === 1 ? 'the file' : files.length + ' files') + '…'; }
+  const r = await ask('convSend', {k, text, files});
+  sending = false;
+  if (r && r.ok){ input.value = ''; files = []; drawFiles(); grow(); err = ''; sent = text; render(); $('#scroll').scrollTop = $('#scroll').scrollHeight; }
+  else { grow(); err = (r && r.message) || 'It did not get to the terminal.'; }
   foot();
 }
 

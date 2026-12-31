@@ -111,6 +111,9 @@ final class SBReviewList {
             let path = Self.path
             SBFiles.queue.async { _ = SBFiles.writeAtomic(d, path) }
         }
+        // The items changed: the sidebar's badges (how many wait on you in each session) too.
+        waitingCache = nil
+        DispatchQueue.main.async { Switchboard.shared.publish() }
         if push { pushAll() }
     }
 
@@ -481,8 +484,6 @@ final class SBReviewList {
 
     func pushAll() {
         SBReviewPane.shared.waiting = waiting
-        waitingCache = nil
-        Switchboard.shared.publish()   // the sidebar's badges: how many wait on you in each session
         let all = pages.allObjects
         guard !all.isEmpty, let d = try? JSONSerialization.data(withJSONObject: pageJSON()) else { return }
         let js = "window.SBR && SBR.set(\(String(decoding: d, as: UTF8.self)))"

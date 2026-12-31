@@ -104,6 +104,20 @@ button{font:inherit;color:inherit;cursor:default}
 .limbtn .ub.no .ut{background:transparent;box-shadow:none;outline:1px dashed var(--muted2);outline-offset:-1px}
 /* Below this the letters would cut Deploy's words (a 437 px sidebar with "✓ Deployed 1:14 PM"). */
 @container (max-width: 383px){ .limbtn{column-gap:6px} .limbtn .ul{display:none} .limbtn .ut{width:18px} }
+/* Machine load: the same card, a bar per machine that runs your sessions (MAC this Mac first,
+   then OM om01, M4 …). The bar is the 1-minute load over the machine's cores, full at load =
+   cores. Overloaded (load over the cores, or its memory nearly full): the bar is full, in the
+   alert color, with a "!" after it (a mark, never color alone). A machine that does not answer:
+   an empty dashed track. Its tooltip says each in words. Nothing to click; right-click hides it.
+   It comes after the buttons' group, not in it: when the row has no room for it, it goes to a line
+   of its own instead of cutting Deploy's words; its letters always show. */
+.mlbtn{cursor:default;min-height:31px;column-gap:10px}
+.mlbtn:hover{background:var(--sunk)}
+.mlbtn:hover .ut{background:var(--line2)}
+.mlbtn .ul{width:23px}
+.limbtn.mlbtn .ub.over .uf{background:var(--alert)}
+.mlbtn .ub.over .ut::after{content:"!";position:absolute;right:-6px;top:-3px;font-size:10px;line-height:10px;font-weight:800;color:var(--alert)}
+@container (max-width: 383px){ .limbtn.mlbtn{column-gap:10px} .limbtn.mlbtn .ul{display:block} .limbtn.mlbtn .ut{width:22px} }
 /* The cards: Claude logins on one row, the other agents on the next, at most five to a row.
    It opens under the button, over the list, and may be wider than the sidebar (wideOn). */
 #limpop{position:absolute;left:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
@@ -1977,6 +1991,68 @@ function closeLim(){
 }
 document.addEventListener('keydown', e => { if (limOpen && e.key === 'Escape'){ e.preventDefault(); closeLim(); } });
 
+// ---------- machine load: a card next to the usage card ----------
+// One bar per machine that runs your sessions (data.mload: this Mac first, then each machine of
+// machines.json with open sessions). The app reads the load every 30 s (SBMachineLoad).
+// Calvin, 2026-12-31: "let's add a card like this that shows load average on each machine I'm
+// running sessions on?"
+const ML_STALE = 150;   // seconds: an older reading means the machine did not answer since
+const mlName = m => m.n === 'mac' ? 'This Mac' : m.n;
+// MAC for this Mac; else the name without its trailing digits (om01 → OM), whole when that
+// leaves one letter (m4 → M4); at most three letters.
+const mlShort = m => {
+  if (m.n === 'mac') return 'MAC';
+  const base = m.n.replace(/[-_.]?\d+$/, '');
+  return (base.length >= 2 ? base : m.n).slice(0, 3).toUpperCase();
+};
+const mlNum = x => x >= 10 ? String(Math.round(x)) : x.toFixed(1).replace(/\.0$/, '');
+function mlState(m){
+  const off = m.off || !m.c || !m.at || (data?.at && data.at - m.at > ML_STALE);
+  if (off) return {off: true, ratio: 0, over: false, memTight: false};
+  const ratio = m.l[0] / m.c;
+  const swapFull = m.st > 0 && m.su / m.st >= 0.9;
+  const memTight = (m.mt > 0 && m.ma / m.mt < 0.05) || swapFull || m.mp >= 4;
+  return {off: false, ratio, over: ratio >= 1 || memTight, memTight, swapFull};
+}
+function mlTip(m){
+  const st = mlState(m), name = mlName(m);
+  const sess = m.n === 'mac' ? '' : `\n${plural(m.s || 0, 'open session')}.`;
+  const read = r => {
+    const ratio = r.l[0] / r.c;
+    let t = `load ${mlNum(r.l[0])} on ${r.c} cores (${ratio >= 1 ? ratio.toFixed(1) + '×' : Math.round(ratio * 100) + '%'})`;
+    if (r.mt > 0) t += `, ${mlNum(r.ma)} of ${mlNum(r.mt)} GB memory free`;
+    if (r.st > 0) t += r.su / r.st >= 0.9 ? ', swap full' : r.su >= 0.1 ? `, ${mlNum(r.su)} of ${mlNum(r.st)} GB swap used` : '';
+    else if (r.su >= 0.1) t += `, ${mlNum(r.su)} GB swap used`;
+    if (r.mp === 2) t += ', memory pressure: warning';
+    if (r.mp >= 4) t += ', memory pressure: critical';
+    return t;
+  };
+  if (st.off){
+    const head = m.why ? m.why.replace(/\.$/, '') : `${name} does not answer`;
+    const last = m.c && m.at ? `\nLast read ${ago(m.at) === 'now' ? 'just now' : ago(m.at) + ' ago'}: ${read(m)}.` : '';
+    return `${head}.${last}${sess}`;
+  }
+  let t = `${name}: ${read(m)}.`;
+  if (st.ratio >= 1) t += `\nOverloaded: ${st.ratio.toFixed(1)} times more work than cores.`;
+  else if (st.memTight) t += '\nOverloaded: its memory is nearly full.';
+  t += `\nLoad over 5 and 15 minutes: ${mlNum(m.l[1])}, ${mlNum(m.l[2])}.${sess}`;
+  return t;
+}
+function mlBtnHTML(){
+  const ms = data?.mload || [];
+  if (!ms.length || hiddenCards.includes('machines')) return '';
+  const bar = m => {
+    const st = mlState(m), w = st.off ? 0 : st.over ? 100 : Math.max(0, Math.min(100, Math.round(st.ratio * 100)));
+    return `<span class="ub${st.over ? ' over' : ''}${st.off ? ' no' : ''}" title="${esc(mlTip(m))}"><span class="ul">${esc(mlShort(m))}</span>`
+      + `<span class="ut">${w ? `<span class="uf" style="width:${w}%"></span>` : ''}</span></span>`;
+  };
+  const label = 'Machine load: ' + ms.map(m => {
+    const st = mlState(m);
+    return `${mlName(m)} ${st.off ? 'does not answer' : st.ratio >= 1 ? st.ratio.toFixed(1) + ' times its cores, overloaded' : Math.round(st.ratio * 100) + '%' + (st.over ? ', overloaded' : '')}`;
+  }).join(', ');
+  return `<span class="limbtn mlbtn" data-mload role="img" aria-label="${esc(label)}">${ms.map(bar).join('')}</span>`;
+}
+
 // ---------- usage cards you hid ----------
 // Right-click a card › Hide this card. The page remembers them; a right-click on any card
 // shows them again (Show <name>). The last card you see cannot hide, so one is always there.
@@ -1984,12 +2060,13 @@ let hiddenCards = store.get('hiddenCards', []);
 const shownLogins = () => LOGINS.filter(d => !hiddenCards.includes(d));
 const shownAgents = () => (data?.ause || []).filter(a => !hiddenCards.includes('agent:' + a.id));
 const cardName = id => {
+  if (id === 'machines') return 'Machine load';
   if (!id.startsWith('agent:')) return loginName(id);
   const a = (data?.ause || []).find(x => 'agent:' + x.id === id);
   return a ? a.n || a.pr : id.slice(6);
 };
 // The hidden cards that still exist (a login or account that went away is not offered).
-const hiddenNow = () => hiddenCards.filter(id => LOGINS.includes(id) || (data?.ause || []).some(a => 'agent:' + a.id === id));
+const hiddenNow = () => hiddenCards.filter(id => LOGINS.includes(id) || id === 'machines' || (data?.ause || []).some(a => 'agent:' + a.id === id));
 function setCardShown(id, on){
   if (on) hiddenCards = id == null ? [] : hiddenCards.filter(x => x !== id);
   else if (id && !hiddenCards.includes(id)){
@@ -2011,7 +2088,7 @@ function renderNow(){
   if (drag || pressing || pinDrag?.on){ renderLater = true; return; }
   const dep = data.dep || [];
   setHTML($('#newbtns'), `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
-    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + wipBtnHTML() + limBtnHTML() + `</span>`);
+    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + wipBtnHTML() + limBtnHTML() + `</span>` + mlBtnHTML());
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
   if (limOpen) limCards();
@@ -2420,6 +2497,12 @@ document.addEventListener('contextmenu', e => {
     const id = sub.dataset.sub || sub.dataset.asub;
     bridge('subMenu', {d: sub.dataset.sub || null, card: id, last: shownLogins().length + shownAgents().length <= 1,
                        hidden: hiddenNow().map(h => [h, cardName(h)])});
+    return;
+  }
+  // The machine-load card: Hide this card, and Show <name> for each card you hid.
+  if (e.target.closest('[data-mload]')){
+    e.preventDefault();
+    bridge('subMenu', {d: null, card: 'machines', last: false, hidden: hiddenNow().map(h => [h, cardName(h)])});
     return;
   }
   const row = e.target.closest('[data-k]');

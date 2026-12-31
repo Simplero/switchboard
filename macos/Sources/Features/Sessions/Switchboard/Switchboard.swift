@@ -78,6 +78,8 @@ final class Switchboard {
     private var remoteRunning: [String: Set<String>] = [:]
     private var remoteAt: Double = 0
     private var remoteLooking = false
+    /// When this Mac's load was last read (SBMachineLoad, the machine-load card).
+    private var loadAt: Double = 0
     /// Was the text in a terminal's prompt typed (true) or Claude's suggestion (false), by terminal.
     private var draftMemo: [String: (text: String, draft: Bool)] = [:]
     private var elsewhereAt: Double = 0
@@ -471,6 +473,7 @@ final class Switchboard {
         renameCopiesWhenFree()
         writeSlotOwners()
         if t0 - remoteAt >= 30, !remoteLooking, !SBMachines.all.isEmpty { remoteAt = t0; lookAtMachines() }
+        if t0 - loadAt >= 30 { loadAt = t0; SBMachineLoad.readThisMac() }
         if t0 - worktreeAt >= 10, !worktreeLooking { worktreeAt = t0; lookAtWorktrees() }
         if let outside { mergeElsewhere(outside) }
         if let app { mergeClaudeApp(app) }
@@ -488,7 +491,7 @@ final class Switchboard {
         Task { @MainActor in
             for m in machines {
                 let st = await SBMachines.prepare(m)
-                remoteRunning[m.name] = st.ok ? await SBMachines.running(m) : nil
+                remoteRunning[m.name] = st.ok ? await SBMachines.running(m, load: true) : nil
                 guard st.ok, let home = st.home else { continue }
                 await SBServe.sync(m, home: home)
                 await adoptStarted(m, home: home)
@@ -1833,6 +1836,18 @@ final class Switchboard {
         // with the sign-in button (Calvin, 2026-12-15, on the MacBook Air: "right now I'm only
         // seeing six sessions ... I don't know why that is").
         out["peerSignIn"] = !SBAccount.shared.signedIn
+        // The machine-load card: this Mac and each machine with open sessions. Pages only, like
+        // the peers: it changes every 30 s and must not push to the phones.
+        let machines = SBMachines.all
+        let localNames = Set(machines.filter(\.isLocal).map(\.name))
+        var open: [String: Int] = [:]
+        for e in reg.sessions.values where e.isOpen || runsOnMachine(e) || (e.machine == nil && elsewhereKeys.contains(e.key)) {
+            let m = e.machine.flatMap { localNames.contains($0) ? nil : $0 } ?? ""
+            open[m, default: 0] += 1
+        }
+        out["mload"] = SBMachineLoad.cards(open: open, machines: machines) { n in
+            SBMachines.status[n].map { ($0.ok, $0.message) }
+        }
         return out
     }
 

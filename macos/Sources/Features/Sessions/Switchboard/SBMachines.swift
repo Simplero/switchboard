@@ -201,10 +201,13 @@ enum SBMachines {
     }
 
     /// The conversations that run there now (also with no terminal of Switchboard on them).
-    /// It also learns the aliases there (see `alias`).
-    static func running(_ m: Machine) async -> Set<String>? {
-        let r = await run(m, envPrefix(m) + ".local/bin/switchboard-remote list", timeout: 12)
+    /// It also learns the aliases there (see `alias`). `load`: the same command also reads the
+    /// machine's load and memory, for the sidebar's machine-load card (SBMachineLoad).
+    static func running(_ m: Machine, load: Bool = false) async -> Set<String>? {
+        let probe = load && !m.isLocal ? " && { " + SBMachineLoad.probe + "\ntrue; }" : ""
+        let r = await run(m, envPrefix(m) + ".local/bin/switchboard-remote list" + probe, timeout: 12)
         guard r.status == 0 else { return nil }
+        if !probe.isEmpty, let reading = SBMachineLoad.parse(r.out) { SBMachineLoad.set(m.name, reading) }
         var found: [String: String] = [:]
         var named: [String: String] = [:]
         let ids = Set(r.out.split(separator: "\n").compactMap { l -> String? in

@@ -126,6 +126,10 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
         case "check":
             guard let id = body["id"] as? String else { return }
             _ = list.setDone(id, body["on"] as? Bool != false, by: "you")
+        case "later":
+            // Later on a card (or Put back): off your list until you put it back or the session reopens it.
+            guard let id = body["id"] as? String else { return }
+            _ = list.setLater(id, body["on"] as? Bool != false)
         case "feedback":
             guard let id = body["id"] as? String else { return }
             let text = body["text"] as? String ?? ""

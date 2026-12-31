@@ -1604,6 +1604,8 @@ final class Switchboard {
             "wt": worktreeObject(e),
             // Files with uncommitted changes it left in its work tree (nil: not known).
             "uc": uncommitted(e).map { $0 as Any } ?? NSNull(),
+            // Items on its review list that wait on you (the badge on its row).
+            "rw": SBReviewList.shared.waiting(for: e.key),
         ]
     }
 

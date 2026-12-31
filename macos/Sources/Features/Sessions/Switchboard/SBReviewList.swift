@@ -53,6 +53,11 @@ struct SBReviewItem: Codable {
     /// Is there something to ship (a code change)? The session says so (`--ship`); the card then
     /// has a Ship it button. nil (an item from before): only an "Uncommitted: …" review item has it.
     var ship: Bool?
+    /// You said Later on it: it leaves your list (under Later) and does not count as waiting on
+    /// you, until you put it back or the session adds or reopens it. Calvin, 2026-12-31: "Maybe
+    /// there's a way that I can say later or something on stuff ... I don't want that to make noise
+    /// in my list. Only things that are actually needing me."
+    var later: Bool?
 
     /// Does the card offer Ship it? Asked 2026-12-30: "If it's just an answer to a question and
     /// there's no code change related to it, don't have a Ship It button". The page has the same
@@ -186,6 +191,7 @@ final class SBReviewList {
             it.kind = kind
             it.status = "open"
             it.doneBy = nil
+            it.later = nil
             it.updated = now
             if let b = j["shot"] as? String, !b.isEmpty {
                 let s = saveShot(b, id: it.id)
@@ -241,7 +247,7 @@ final class SBReviewList {
                 it.shot = name
             }
         }
-        if j["reopen"] as? Bool == true { it.status = "open"; it.doneBy = nil }
+        if j["reopen"] as? Bool == true { it.status = "open"; it.doneBy = nil; it.later = nil }
         it.updated = Date().timeIntervalSince1970
         items[i] = it
         save()
@@ -255,6 +261,15 @@ final class SBReviewList {
         items[i].status = done ? "done" : "open"
         items[i].doneBy = done ? by : nil
         items[i].updated = Date().timeIntervalSince1970
+        save()
+        return items[i]
+    }
+
+    /// Later (on), or back on your list (off). The card keeps its time: putting it back does not
+    /// make it look new.
+    func setLater(_ id: String, _ on: Bool) -> SBReviewItem? {
+        guard let i = index(id) else { return nil }
+        items[i].later = on ? true : nil
         save()
         return items[i]
     }
@@ -421,6 +436,7 @@ final class SBReviewList {
         }
         if let d = it.doneBy { o["doneBy"] = d }
         if let s = it.ship { o["ship"] = s }
+        if it.later == true { o["later"] = true }
         // The page gets the picture through sbreview:// (small copies for the cards); the command, its path.
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
         else if let s = it.shot { o["shot"] = Self.dir + "/" + s }
@@ -465,6 +481,8 @@ final class SBReviewList {
 
     func pushAll() {
         SBReviewPane.shared.waiting = waiting
+        waitingCache = nil
+        Switchboard.shared.publish()   // the sidebar's badges: how many wait on you in each session
         let all = pages.allObjects
         guard !all.isEmpty, let d = try? JSONSerialization.data(withJSONObject: pageJSON()) else { return }
         let js = "window.SBR && SBR.set(\(String(decoding: d, as: UTF8.self)))"
@@ -473,7 +491,23 @@ final class SBReviewList {
 
     /// How many items wait on you (open reviews and decisions), for the pane's header.
     /// Reviews and decisions you have not answered (planned and in-progress work does not wait on you).
-    var waiting: Int { items.filter { $0.status == "open" && ($0.kind == "review" || $0.kind == "decision") }.count }
+    var waiting: Int { items.filter(Self.waitsOnYou).count }
+
+    /// Open, a review or a decision, and not put off with Later.
+    static func waitsOnYou(_ it: SBReviewItem) -> Bool {
+        it.status == "open" && (it.kind == "review" || it.kind == "decision") && it.later != true
+    }
+
+    /// How many items wait on you in each session (by its key now), for the badge on its row.
+    private var waitingCache: [String: Int]?
+    func waiting(for key: String) -> Int {
+        if waitingCache == nil {
+            var c: [String: Int] = [:]
+            for it in items where Self.waitsOnYou(it) { c[currentKey(it.k), default: 0] += 1 }
+            waitingCache = c
+        }
+        return waitingCache?[key] ?? 0
+    }
 
     // MARK: API (/sb/review…, for the `switchboard review` command and for checks)
 

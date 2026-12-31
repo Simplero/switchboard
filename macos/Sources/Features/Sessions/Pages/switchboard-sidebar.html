@@ -428,6 +428,9 @@ body.dragging-rows,body.dragging-rows *{cursor:grabbing!important}
 .bk{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;color:var(--muted);background:var(--sunk);border-radius:4px;padding:0 5px;line-height:1.5;white-space:nowrap;max-width:9em;overflow:hidden;text-overflow:ellipsis}
 .bk i{flex:none;width:6px;height:6px;border-radius:3px;background:var(--col,var(--c-gray))}
 .item .top .bk{align-self:center}
+/* Items on its review list that wait on you: a count with an eye, in the needs-you color. */
+.rwb{flex:none;align-self:center;display:inline-flex;align-items:center;gap:3px;font-size:10.5px;font-weight:700;color:var(--needs);border:1px solid currentColor;border-radius:9px;padding:0 5px;line-height:1.45;white-space:nowrap}
+.item.sel .rwb{color:inherit}
 .item.sel .bk{background:rgba(255,255,255,.18);color:#fff}
 .item.sel .bk i{background:#fff}
 /* Its tabs (2 or more): a tabs icon and the count, on its card and its pin. */
@@ -1124,6 +1127,13 @@ function ucHTML(s, long){
   return s.uc > 0 ? `<span class="ucm" title="${s.uc} ${s.uc === 1 ? 'file' : 'files'} with changes that are not committed yet, in the work tree of this session. Open it and click the files chip above its terminal to see them.">${long ? '· ' : ''}⚠ ${s.uc}${long ? ' uncommitted' : ''}</span>` : '';
 }
 
+// How many items on its review list wait on you (open reviews and decisions, not Later): a
+// count with an eye, so you see where you have work to do. Calvin, 2026-12-31: "put a badge on
+// each card with the number of items in this session that are waiting for me".
+function rwHTML(s){
+  return s.rw > 0 ? `<span class="rwb" title="${s.rw} ${s.rw === 1 ? 'item' : 'items'} on its review list ${s.rw === 1 ? 'waits' : 'wait'} on you (⌘I shows them)">${ic('eye', 10, 2.4)}${s.rw}</span>` : '';
+}
+
 // The session's Board column (⌘⇧B): a dot in the column's color and the column's name.
 function bkHTML(s){
   const b = s.bk;
@@ -1176,7 +1186,7 @@ function itemHTML(s, ci, selected){
   return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}${isOff(s) ? ' off' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}">
     <span class="ico" title="${esc(tip)}" style="color:${sel ? 'var(--sel-ink)' : `var(${L[3]})`}">${ic(L[0], 14, 2.2, st==='working'?'spin':'')}</span>
     <span class="body">
-      <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${tabsHTML(s)}${bkHTML(s)}
+      <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${rwHTML(s)}${tabsHTML(s)}${bkHTML(s)}
         ${ageHTML(s, ci)}
       </span>
       <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>

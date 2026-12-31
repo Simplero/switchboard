@@ -56,6 +56,8 @@
     mic: '<svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>',
     rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/></svg>',
     stop: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/></svg>',
+    later: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    back: '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>',
     play: '<svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></svg>',
     doc: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>',
     text: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
@@ -135,6 +137,8 @@
   const expanded = new Set();  // open cards: the whole title and what to check
   let showDone = localStorage.getItem('rv.done') === '1';
   let showSent = localStorage.getItem('rv.sent') !== '0';
+  let showWorks = localStorage.getItem('rv.works') === '1';
+  let showLater = localStorage.getItem('rv.later') === '1';
   let filter = localStorage.getItem('rv.filter') || '';
   let kindFilter = localStorage.getItem('rv.kind') || '';
   let view = localStorage.getItem('rv.view') || 'text';
@@ -152,8 +156,13 @@
   const isOpen = it => it.status !== 'done';
   const isSent = it => it.status === 'feedback';
   // Waits on you, or you just acted on it and the list holds it in its place (see freeze).
-  const waits = it => it.status === 'open' || (isFrozen() && frozen.includes(it.id));
-  const isWaiting = it => it.status === 'open';
+  const waits = it => isWaiting(it) || (isFrozen() && frozen.includes(it.id));
+  // Waits on you: an open review or decision you did not put off with Later. Planned and
+  // in-progress work go under In the works; Later items under Later. Calvin, 2026-12-31: "Only
+  // things that are actually needing me."
+  const isWaiting = it => it.status === 'open' && (it.kind === 'review' || it.kind === 'decision') && !it.later;
+  const isWorks = it => it.status === 'open' && (it.kind === 'planned' || it.kind === 'working') && !it.later;
+  const isLater = it => it.status === 'open' && !!it.later;
   const shotFile = it => it.shot ? decodeURIComponent(String(it.shot).split('/').pop()) : '';
   // Cards show a small copy (a page holds every picture at its full size); the big view, the full one.
   const thumb = it => String(it.shot).startsWith('sbreview:') ? it.shot + (expanded.has(it.id) ? '?w=1000' : '?w=600') : it.shot;
@@ -219,6 +228,8 @@
       const draft = hasDraft(it.id);
       if (canShip(it) && !shipped(it))
         acts.push(`<button class="qb qb--ship" data-ship title="Ship it: tell the session to merge the PR"${shipping.has(it.id) ? ' disabled' : ''}>${ICON.ship}Ship it</button>`);
+      if (isWaiting(it)) acts.push(`<button class="qb" data-later="1" title="Later: off your list until you put it back or the session asks again">${ICON.later}Later</button>`);
+      else if (it.later) acts.push(`<button class="qb" data-later="0" title="Back on your list">${ICON.back}Put back</button>`);
       acts.push(`<button class="qb qb--reply${replying.has(it.id) ? ' on' : ''}" data-op="reply" aria-expanded="${replying.has(it.id)}">${ICON.reply}${draft && !replying.has(it.id) ? 'Reply (draft)' : 'Reply'}</button>`);
     }
     // Two rows: the title row, then what to check (one line; a click shows it all), when and what
@@ -414,7 +425,7 @@
     const g = document.createElement('section');
     g.className = 'grp';
     const s = info(k), open = items.filter(isWaiting).length;
-    g.innerHTML = `<h2 class="grp__head"><button class="grp__name" data-k="${esc(k)}" title="Go to this session">${esc(s.n)}</button>${s.m ? `<span class="grp__m">${esc(s.m)}</span>` : ''}${s.o === false ? '<span class="grp__m">not running</span>' : ''}${open ? `<span class="grp__count">${open} open</span>` : ''}</h2>`;
+    g.innerHTML = `<h2 class="grp__head"><button class="grp__name" data-k="${esc(k)}" title="Go to this session">${esc(s.n)}</button>${s.m ? `<span class="grp__m">${esc(s.m)}</span>` : ''}${s.o === false ? '<span class="grp__m">not running</span>' : ''}${open ? `<span class="grp__count">${open} waiting</span>` : ''}</h2>`;
     g.appendChild(cards(items, false));
     return g;
   }
@@ -481,6 +492,7 @@
         out.push(e);
       }
       if (open.length) out.push(cards(open, false));
+      extraSections(out, mine, false);
       const sentL = mine.filter(it => isSent(it) && !waits(it)).sort((a, b) => b.updated - a.updated);
       if (sentL.length) out.push(sentBar(sentL.length));
       if (showSent && sentL.length) out.push(cards(sentL, false));
@@ -494,7 +506,7 @@
       if (filter && !counts[filter] && !items.some(it => it.k === filter)) filter = '';
       const bar = document.createElement('div');
       bar.className = 'rv__bar';
-      bar.innerHTML = `<select aria-label="Which sessions"><option value="">All sessions (${openAll.filter(isWaiting).length} open)</option>${keys.map(k => `<option value="${esc(k)}"${k === filter ? ' selected' : ''}>${esc(info(k).n)} (${counts[k]})</option>`).join('')}${filter && !counts[filter] ? `<option value="${esc(filter)}" selected>${esc(info(filter).n)} (0)</option>` : ''}</select>`;
+      bar.innerHTML = `<select aria-label="Which sessions"><option value="">All sessions (${openAll.filter(isWaiting).length} waiting)</option>${keys.map(k => `<option value="${esc(k)}"${k === filter ? ' selected' : ''}>${esc(info(k).n)} (${counts[k]})</option>`).join('')}${filter && !counts[filter] ? `<option value="${esc(filter)}" selected>${esc(info(filter).n)} (0)</option>` : ''}</select>`;
       out.push(bar);
       const scoped = openAll.filter(it => !filter || it.k === filter);
       if (scoped.length) out.push(toolbar(scoped.filter(isWaiting)));
@@ -511,6 +523,7 @@
         ? Math.min(...a[1].map(x => frozenAt(x.id))) - Math.min(...b[1].map(x => frozenAt(x.id)))
         : Math.max(...b[1].map(x => x.updated)) - Math.max(...a[1].map(x => x.updated)));
       for (const [k, list] of groups) out.push(group(k, sortItems(list)));
+      extraSections(out, items.filter(it => !filter || it.k === filter), true);
       const sentL = items.filter(it => isSent(it) && !waits(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
       if (sentL.length) out.push(sentBar(sentL.length));
       if (showSent && sentL.length) out.push(cards(sentL, true));
@@ -574,6 +587,24 @@
     return b;
   }
 
+  function sectionBar(op, open, word, n, tip) {
+    const b = document.createElement('button');
+    b.className = 'donebar';
+    b.dataset.op = op;
+    b.setAttribute('aria-expanded', open);
+    b.title = tip;
+    b.textContent = (open ? '▾ ' : '▸ ') + word + ' (' + n + ')';
+    return b;
+  }
+  function extraSections(out, list, withSession) {
+    const works = list.filter(it => isWorks(it) && !waits(it)).sort((a, b) => b.updated - a.updated);
+    if (works.length) out.push(sectionBar('toggleWorks', showWorks, 'In the works', works.length, 'Planned and in progress: the sessions work on these, nothing for you yet'));
+    if (showWorks && works.length) out.push(cards(works, withSession));
+    const later = list.filter(it => isLater(it) && !waits(it)).sort((a, b) => b.updated - a.updated);
+    if (later.length) out.push(sectionBar('toggleLater', showLater, 'Later', later.length, 'You said Later: off your list until you put them back or the session asks again'));
+    if (showLater && later.length) out.push(cards(later, withSession));
+  }
+
   function doneBar(n) {
     const b = document.createElement('button');
     b.className = 'donebar';
@@ -633,6 +664,15 @@
       it.doneBy = on ? 'you' : null;
       render();
       bridge('check', { id, on });
+      return;
+    }
+    const lt = t.closest('[data-later]');
+    if (lt && it) {
+      const on = lt.dataset.later === '1';
+      freeze();
+      it.later = on || undefined;
+      render();
+      bridge('later', { id, on });
       return;
     }
     const ob = t.closest('[data-opt]');
@@ -713,6 +753,12 @@
     if (op && op.dataset.op === 'toggleSent') {
       showSent = !showSent;
       localStorage.setItem('rv.sent', showSent ? '1' : '0');
+      render();
+      return;
+    }
+    if (op && (op.dataset.op === 'toggleWorks' || op.dataset.op === 'toggleLater')) {
+      if (op.dataset.op === 'toggleWorks') { showWorks = !showWorks; localStorage.setItem('rv.works', showWorks ? '1' : '0') }
+      else { showLater = !showLater; localStorage.setItem('rv.later', showLater ? '1' : '0') }
       render();
       return;
     }

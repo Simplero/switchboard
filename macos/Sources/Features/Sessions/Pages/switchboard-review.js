@@ -43,6 +43,12 @@
   const bridge = (op, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({ type: 'review', op, ...d }) } catch (e) {} };
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const root = document.getElementById('rv');
+  // Links in a card's text are links: a click opens the page in that session's browser.
+  // Calvin, 2026-12-31: "These actual clickable links inside of the thing."
+  const linkify = t => esc(t).replace(/\bhttps?:\/\/[^\s<>"']+/g, u => {
+    const m = u.match(/[).,;:!?]+$/), tail = m ? m[0] : '', url = tail ? u.slice(0, -tail.length) : u;
+    return `<a class="lnk" href="${url}" data-href="${url}">${url}</a>${tail}`;
+  });
 
   const ICON = {
     review: '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
@@ -237,7 +243,7 @@
     const mark = shipped(it) ? '<span class="shipmark" title="You said: Ship it">Shipped</span>' : '';
     let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}${mark}${badge(it)}</div>`;
     const oo = optionsOf(it), checkText = oo.opts.length ? oo.rest : it.check;
-    const chk = checkText ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${esc(checkText)}</p>` : '';
+    const chk = checkText ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${linkify(checkText)}</p>` : '';
     const opts = oo.opts.length ? optsHTML(it, false) : '';
     h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}${opts}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
     // Full view, or an open card: its screenshot under it.
@@ -640,6 +646,13 @@
   root.addEventListener('click', e => {
     const t = e.target;
     const art = t.closest('article.it'), id = art && art.dataset.id;
+    const lnk = t.closest('a.lnk');
+    if (lnk && id) {
+      e.preventDefault();
+      const card = D.items.find(x => x.id === id);
+      bridge('link', { k: card ? card.k : '', url: lnk.dataset.href.replace(/&amp;/g, '&') });
+      return;
+    }
     const unatt = t.closest('[data-unatt]');
     if (unatt && id) {
       (atts.get(id) || []).splice(+unatt.dataset.unatt, 1);

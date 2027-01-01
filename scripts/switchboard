@@ -62,12 +62,15 @@ Commands (each takes --json for machine-readable output):
                                    start a new session; it shows in the sidebar and on the Board
   machines                         each machine: does it answer, load, free memory, sessions, notes
   review add --title T [--url U] [--check TEXT] [--note TEXT] [--shot PNG]
-             [--kind review|decision|planned|working] [--ship]
+             [--kind review|decision|planned|working] [--ship] [--build]
                                    put an item on the review list for this session (prints its id;
                                    the same url again updates that item and opens it again).
                                    --note: more for the sticky note on the page, never the check again
                                    --ship: there is a code change to ship, so the card has Ship it
-  review update ID [--title …] [--url …] [--check …] [--note …] [--shot …] [--kind …] [--ship|--no-ship] [--reopen]
+                                   --build: a PRD to build, so the card has Build it (a title with
+                                   "PRD" or "project outline" gets it by itself; Ship it wins)
+  review update ID [--title …] [--url …] [--check …] [--note …] [--shot …] [--kind …] [--ship|--no-ship]
+             [--build|--no-build] [--reopen]
   review done ID | reopen ID | rm ID
   review list [--all]              this session's items, with the checks and feedback from Switchboard
   review clear [--done]            take this session's items (or only the checked-off ones) away
@@ -594,7 +597,7 @@ def read_shot(a):
 
 
 def review_fields(a, body):
-    for name in ("title", "url", "check", "note", "kind", "ship"):
+    for name in ("title", "url", "check", "note", "kind", "ship", "build"):
         v = getattr(a, name, None)
         if v is not None:
             body[name] = v
@@ -626,6 +629,8 @@ def review_line(it, name=None):
         lines.append("    screenshot: yes")
     if it.get("ship"):
         lines.append("    ship: yes (the card has Ship it)")
+    if it.get("build"):
+        lines.append("    build: yes (the card has Build it)")
     for f in it.get("feedback") or []:
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(f.get("at") or 0))
         how = "sent" if f.get("sent") else "NOT sent (%s)" % f.get("problem", "")
@@ -850,6 +855,11 @@ def parser():
                        help="there is something to ship (a code change): the card gets a Ship it button. "
                             "Leave it off for an answer, a question or anything with no code change"
                             + ("" if new else "; --no-ship takes the button away"))
+        r.add_argument("--build", action=argparse.BooleanOptionalAction, default=None,
+                       help="a PRD (project outline) to build: the card gets a Build it button, which tells the "
+                            "session to build what the PRD describes. A title with \"PRD\" or \"project outline\" "
+                            "gets it by itself; Ship it wins over it"
+                            + ("" if new else "; --no-build takes the button away"))
 
     r = radd("add", "Put an item on the list (prints its id). The same url again updates that item and opens it again.")
     fields(r, True)

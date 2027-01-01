@@ -53,6 +53,9 @@ struct SBReviewItem: Codable {
     /// Is there something to ship (a code change)? The session says so (`--ship`); the card then
     /// has a Ship it button. nil (an item from before): only an "Uncommitted: …" review item has it.
     var ship: Bool?
+    /// Is it a plan to build (a PRD)? The session says so (`--build`); the card then has a Build it
+    /// button. nil: a card whose title says "PRD" or "project outline" has it.
+    var build: Bool?
     /// You said Later on it: it leaves your list (under Later) and does not count as waiting on
     /// you, until you put it back or the session adds or reopens it. Calvin, 2026-12-31: "Maybe
     /// there's a way that I can say later or something on stuff ... I don't want that to make noise
@@ -65,6 +68,16 @@ struct SBReviewItem: Codable {
     var canShip: Bool {
         if let ship { return ship }
         return kind == "review" && title.lowercased().hasPrefix("uncommitted:")
+    }
+
+    /// Does the card offer Build it? Asked 2026-12-31 on a PRD card: "This, we need a Build It
+    /// button that has another cool animation thing." Never next to Ship it: Ship it wins. The page
+    /// has the same rule (switchboard-review.js, canBuild).
+    var canBuild: Bool {
+        if canShip { return false }
+        if let build { return build }
+        return title.range(of: "\\bPRD\\b", options: [.regularExpression, .caseInsensitive]) != nil
+            || title.range(of: "project outline", options: .caseInsensitive) != nil
     }
 }
 
@@ -191,6 +204,7 @@ final class SBReviewList {
             if let n = j["note"] as? String { it.note = Self.clean(n, 2000) }
             if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
             if let b = j["ship"] as? Bool { it.ship = b }
+            if let b = j["build"] as? Bool { it.build = b }
             it.kind = kind
             it.status = "open"
             it.doneBy = nil
@@ -213,6 +227,7 @@ final class SBReviewList {
         it.note = Self.clean(j["note"], 2000)
         if let o = Self.options(j["options"]), !o.isEmpty { it.options = o }
         if let b = j["ship"] as? Bool { it.ship = b }
+        if let b = j["build"] as? Bool { it.build = b }
         if let b = j["shot"] as? String, !b.isEmpty {
             let s = saveShot(b, id: id)
             guard let name = s.name else { return (nil, s.problem, false) }
@@ -224,7 +239,7 @@ final class SBReviewList {
         return (it, nil, false)
     }
 
-    /// Change an item's title, url, check, note, kind, ship or screenshot. `reopen`: open again (another look).
+    /// Change an item's title, url, check, note, kind, ship, build or screenshot. `reopen`: open again (another look).
     /// "" for url, check, note or shot takes it away.
     func update(_ j: [String: Any]) -> (item: SBReviewItem?, problem: String?) {
         guard let id = j["id"] as? String, let i = index(id) else { return (nil, "No review item with that id.") }
@@ -235,6 +250,7 @@ final class SBReviewList {
         if let n = j["note"] as? String { it.note = Self.clean(n, 2000) }
         if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
         if let b = j["ship"] as? Bool { it.ship = b }
+        if let b = j["build"] as? Bool { it.build = b }
         if let kind = Self.clean(j["kind"], 20) {
             guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.") }
             it.kind = kind
@@ -340,6 +356,19 @@ final class SBReviewList {
         return await sendFeedback(id, text: msg, raw: msg)
     }
 
+    /// Build it on a PRD card: the session builds what the PRD describes (not an ask to ship).
+    static func buildMessage(_ it: SBReviewItem) -> String {
+        "Build it! Start building review item \(it.id) “\(it.title)”" + (it.url.map { " (\($0))" } ?? "") + " as its PRD describes."
+    }
+
+    /// Build it: its message goes to the item's session, and the card shows it as sent.
+    func sendBuild(_ id: String) async -> (ok: Bool, message: String) {
+        guard let it = items.first(where: { $0.id == id }) else { return (false, "No review item with that id.") }
+        guard it.canBuild else { return (false, "This card is not a plan to build.") }
+        let msg = Self.buildMessage(it)
+        return await sendFeedback(id, text: msg, raw: msg)
+    }
+
     /// An option clicked on a card (A, B…): its message goes to the item's session, and the card
     /// shows "You picked A" (a second, other pick: "You changed to B").
     func sendAnswer(_ id: String, label: String, text: String) async -> (ok: Bool, message: String) {
@@ -439,6 +468,7 @@ final class SBReviewList {
         }
         if let d = it.doneBy { o["doneBy"] = d }
         if let s = it.ship { o["ship"] = s }
+        if let b = it.build { o["build"] = b }
         if it.later == true { o["later"] = true }
         // The page gets the picture through sbreview:// (small copies for the cards); the command, its path.
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
@@ -575,8 +605,14 @@ final class SBReviewList {
                     let r = await self.sendShip(j["id"] as? String ?? "")
                     respond(200, ["ok": r.ok, "message": r.message])
                 }
+            case "build":
+                // As the card's Build it button does: {"id"}.
+                Task { @MainActor in
+                    let r = await self.sendBuild(j["id"] as? String ?? "")
+                    respond(200, ["ok": r.ok, "message": r.message])
+                }
             default:
-                respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check, feedback or ship"])
+                respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check, feedback, ship or build"])
             }
         case ("POST", "/sb/review/pane"):
             // For checks: the pane on the left and the list's window, as ⌘⇧L and Float do.

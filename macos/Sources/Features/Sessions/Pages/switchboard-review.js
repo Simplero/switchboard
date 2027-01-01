@@ -30,6 +30,12 @@
 // that has an "Uncommitted:" title and waits on review has it too (asked 2026-12-30: "If it's just
 // an answer to a question and there's no code change related to it, don't have a Ship It button").
 //
+// Build it (on a PRD card): a blueprint unrolls across the list, white lines draw a small building
+// on it, then it folds down into a small BUILDING mark on the card, and the session gets "Build it!
+// Start building review item …" (asked 2026-12-31: "This, we need a Build It button that has
+// another cool animation thing."). The session says so (`switchboard review add --build`); a card
+// whose title says "PRD" or "project outline" has it too. Never next to Ship it: Ship it wins.
+//
 // The microphone in the reply box: you speak, and the words go into the box as you say them
 // (Switchboard's own speech recognition, SBReviewDictation; it sends SBR.dictate). A second click,
 // or Enter, stops it.
@@ -70,6 +76,7 @@
     pics: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>',
     full: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="10" rx="1"/><path d="M3 17h18M3 21h12"/></svg>',
     ship: '<svg viewBox="0 0 24 24"><path d="M9 3h6v5l3 4H6l3-4z"/><path d="M4 15h16v3H4zM6 21h12"/></svg>',
+    build: '<svg viewBox="0 0 24 24"><path d="M7 21V3M3 5h18M7 9l5-4M17 5v4M15 9h4v4h-4zM4 21h7"/></svg>',
     srv_ready: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></svg>',
     srv_starting: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>',
     srv_checking: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></svg>',
@@ -104,6 +111,11 @@
   const shipped = it => (it.feedback || []).some(f => f.sent && SHIP_RE.test(f.text || ''));
   // Is there something to ship? The same rule as SBReviewItem.canShip.
   const canShip = it => typeof it.ship === 'boolean' ? it.ship : it.kind === 'review' && /^uncommitted:/i.test(it.title || '');
+  const building = new Set();  // items whose Build it blueprint is on its way (one click sends once)
+  const BUILD_RE = /^Build it! Start building review item /;
+  const built = it => (it.feedback || []).some(f => f.sent && BUILD_RE.test(f.text || ''));
+  // Is it a plan to build? The same rule as SBReviewItem.canBuild (Ship it wins).
+  const canBuild = it => !canShip(it) && (typeof it.build === 'boolean' ? it.build : /\bPRD\b|project outline/i.test(it.title || ''));
   const dict = {};             // item id → the box's text before this stretch of dictation
   // The options of an item: its own, or the "- A (my pick): …" lines of its check text (2 or more,
   // starting with A). `rest`: the check text without those lines.
@@ -140,6 +152,7 @@
     return `<div class="opts${compact ? ' opts--compact' : ''}" role="group" aria-label="Answers">${rows}</div>`;
   }
   const shipText = it => `Ship it! merge pr for review item ${it.id} “${it.title}”` + (it.url ? ` (${it.url})` : '');
+  const buildText = it => `Build it! Start building review item ${it.id} “${it.title}”` + (it.url ? ` (${it.url})` : '') + ' as its PRD describes.';
   const expanded = new Set();  // open cards: the whole title and what to check
   let showDone = localStorage.getItem('rv.done') === '1';
   let showSent = localStorage.getItem('rv.sent') !== '0';
@@ -234,21 +247,30 @@
       const draft = hasDraft(it.id);
       if (canShip(it) && !shipped(it))
         acts.push(`<button class="qb qb--ship" data-ship title="Ship it: tell the session to merge the PR"${shipping.has(it.id) ? ' disabled' : ''}>${ICON.ship}Ship it</button>`);
+      else if (canBuild(it) && !built(it))
+        acts.push(`<button class="qb qb--build" data-build title="Build it: tell the session to build what the PRD describes"${building.has(it.id) ? ' disabled' : ''}>${ICON.build}Build it</button>`);
       if (isWaiting(it)) acts.push(`<button class="qb" data-later="1" title="Later: off your list until you put it back or the session asks again">${ICON.later}Later</button>`);
       else if (it.later) acts.push(`<button class="qb" data-later="0" title="Back on your list">${ICON.back}Put back</button>`);
       acts.push(`<button class="qb qb--reply${replying.has(it.id) ? ' on' : ''}" data-op="reply" aria-expanded="${replying.has(it.id)}">${ICON.reply}${draft && !replying.has(it.id) ? 'Reply (draft)' : 'Reply'}</button>`);
     }
     // Two rows: the title row, then what to check (one line; a click shows it all), when and what
     // happened, and the buttons.
-    const mark = shipped(it) ? '<span class="shipmark" title="You said: Ship it">Shipped</span>' : '';
+    const mark = shipped(it) ? '<span class="shipmark" title="You said: Ship it">Shipped</span>'
+      : built(it) ? `<span class="buildmark" title="You said: Build it">${ICON.build}Building</span>` : '';
     let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}${mark}${badge(it)}</div>`;
     const oo = optionsOf(it), checkText = oo.opts.length ? oo.rest : it.check;
     const chk = checkText ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${linkify(checkText)}</p>` : '';
     const opts = oo.opts.length ? optsHTML(it, false) : '';
     h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}${opts}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
-    // Full view, or an open card: its screenshot under it.
-    if ((view === 'full' || expanded.has(it.id)) && it.shot) h += `<img class="it__shot" src="${esc(thumb(it))}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
     return h;
+  }
+
+  // Full view, or an open card: its screenshot, under the reply box (the box opens right under the
+  // Reply button, not below the picture: Calvin, 2026-12-31: "Put the input right next to the
+  // button that I just clicked.").
+  function picHTML(it) {
+    if (view === 'pics' || !it.shot || !(view === 'full' || expanded.has(it.id))) return '';
+    return `<img class="it__shot" src="${esc(thumb(it))}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
   }
 
   function card(it, withSession) {
@@ -264,7 +286,8 @@
           </div>
           <button class="ib dict" title="Dictate: speak, and the words go in the box" aria-label="Dictate">${ICON.mic}</button>
           <button class="ib rec" title="Record the browser with your voice; click again to stop and send" aria-label="Record">${ICON.rec}</button>
-        </div>`;
+        </div>
+        <div class="it__pic"></div>`;
       const ta = n.querySelector('textarea');
       const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight + 2) + 'px' };
       ta.addEventListener('input', e => {
@@ -301,7 +324,7 @@
     const draft = hasDraft(it.id);
     const sig = JSON.stringify([it, withSession, view, Math.floor((D.now || 0) / 60), D.sessions && D.sessions[it.k], pending[it.id],
                                 replying.has(it.id), expanded.has(it.id), !!draft]);
-    if (n._sig !== sig) { n.querySelector('.it__body').innerHTML = bodyHTML(it, withSession); n._sig = sig }
+    if (n._sig !== sig) { n.querySelector('.it__body').innerHTML = bodyHTML(it, withSession); n.querySelector('.it__pic').innerHTML = picHTML(it); n._sig = sig }
     const recOn = !!(D.rec && D.rec.id === it.id);
     if (recOn) replying.add(it.id);   // a recording keeps its box open
     n.querySelector('.reply').hidden = view === 'pics' || it.status === 'done' || !replying.has(it.id);
@@ -365,6 +388,56 @@
       stamp.style.transform = `translate(${dx}px, ${dy}px) rotate(-8deg) scale(${sc})`;
       setTimeout(() => fly.remove(), 450);
     }, 250 + 700);
+  }
+
+  // Build it: a blueprint unrolls across the list (~280 ms) and the message goes; white lines draw a
+  // small building on it (~500 ms); then it folds down into the card's BUILDING mark. Reduced
+  // motion: only the mark.
+  function build(it) {
+    const id = it.id;
+    if (building.has(id) || built(it)) return;
+    building.add(id);
+    freeze();
+    const go = () => {
+      pending[id] = { text: 'Sending…' };
+      it.feedback = [...(it.feedback || []), { at: Math.floor(Date.now() / 1000), text: buildText(it), sent: true }];
+      it.status = 'feedback';
+      render();
+      bridge('build', { id });
+    };
+    if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) { go(); return }
+    const fly = document.createElement('div');
+    fly.className = 'bpfly';
+    fly.setAttribute('aria-hidden', 'true');
+    // The building: ground, a two-floor block with windows and a door, a crane beside it.
+    const lines = ['M14 112H226', 'M44 112V52H124V112', 'M44 82H124', 'M58 64h14v10H58zM96 64h14v10H96zM58 92h14v10H58z',
+                   'M90 112V92h18v20', 'M170 112V18', 'M150 24H222', 'M170 40l22-16', 'M208 24v22', 'M202 46h12v10h-12z', 'M160 112h20'];
+    fly.innerHTML = `<div class="bp"><svg class="bp__art" viewBox="0 0 240 124">${lines.map((d, i) => `<path d="${d}" pathLength="1" style="animation-delay:${280 + i * 38}ms"/>`).join('')}</svg>`
+      + '<span class="bp__word">Build it</span><div class="bp__roll"></div></div>';
+    document.body.appendChild(fly);
+    const sheet = fly.firstChild;
+    setTimeout(() => {
+      nodes.get(id)?.classList.add('bpglow');
+      go();
+      setTimeout(() => nodes.get(id)?.classList.remove('bpglow'), 700);
+    }, 280);
+    setTimeout(() => {
+      // Folds down into the card's mark (or its place).
+      const target = nodes.get(id)?.querySelector('.buildmark') || nodes.get(id)?.querySelector('.it__row');
+      const a = sheet.getBoundingClientRect();
+      let dx = 0, dy = 0, sc = 0.12;
+      if (target && target.isConnected) {
+        const b = target.getBoundingClientRect();
+        dx = (b.left + b.width / 2) - (a.left + a.width / 2);
+        dy = (b.top + b.height / 2) - (a.top + a.height / 2);
+        if (target.classList.contains('buildmark')) sc = Math.max(0.08, b.width / a.width);
+      }
+      sheet.style.animation = 'none';
+      void sheet.offsetWidth;
+      sheet.classList.add('bp--away');
+      sheet.style.transform = `translate(${dx}px, ${dy}px) perspective(500px) rotateX(58deg) scale(${sc})`;
+      setTimeout(() => fly.remove(), 420);
+    }, 880);
   }
 
   const pasteText = {};
@@ -708,6 +781,8 @@
     }
     const sh = t.closest('[data-ship]');
     if (sh && it) { ship(it); return }
+    const bd = t.closest('[data-build]');
+    if (bd && it) { build(it); return }
     const sv = t.closest('[data-srv]');
     if (sv && it) {
       if (sv.dataset.srv === 'starting' || sv.dataset.srv === 'checking') return;
@@ -842,7 +917,7 @@
       if (ta) { ta.disabled = false; if (ok) { ta.value = ''; ta.style.height = '' } }
       if (ok) atts.delete(id);
       if (ok) replying.delete(id);
-      if (!ok) shipping.delete(id);
+      if (!ok) { shipping.delete(id); building.delete(id) }
       delete pending[id];
       if (!ok) pending[id] = { text: 'Not sent: ' + (message || 'the session did not take it.'), bad: true };
       render();
@@ -874,6 +949,9 @@
                               ship: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('[data-ship]')).map(a => a.dataset.id),
                               dictating: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('.dict.on')).map(a => a.dataset.id),
                               stamp: !!document.querySelector('.stampfly'),
+                              built: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('.buildmark')).map(a => a.dataset.id),
+                              build: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('[data-build]')).map(a => a.dataset.id),
+                              blueprint: !!document.querySelector('.bpfly'),
                               srv: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, a.querySelector('.srv')?.dataset.srv || ''])),
                               urlsShown: root.textContent.includes('://') });
     },

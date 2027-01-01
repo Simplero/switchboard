@@ -171,6 +171,13 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
                 let r = await list.sendShip(id)
                 sent(web, id, r.ok, r.message)
             }
+        case "build":
+            // Build it: "Build it! Start building review item …" to its session, as a reply goes.
+            guard let id = body["id"] as? String else { return }
+            Task { @MainActor in
+                let r = await list.sendBuild(id)
+                sent(web, id, r.ok, r.message)
+            }
         case "warm":
             // The server mark on a card: start the link's server and check it again (SBReviewProbe).
             guard let id = body["id"] as? String else { return }

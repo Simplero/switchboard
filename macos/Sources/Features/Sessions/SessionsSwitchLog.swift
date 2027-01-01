@@ -1,7 +1,7 @@
 import AppKit
 
 /// Why the session in front changed: one line per change in `<data>/switches.log` (the last
-/// 500). When Switchboard shows another session than you expect, the log names what did it: a
+/// 500 to 1,500). When Switchboard shows another session than you expect, the log names what did it: a
 /// click on the sidebar (and whether that click brought Switchboard back from another app), a
 /// key, back or forward, an API call, or AppKit on its own (with the key or click it handled).
 @MainActor
@@ -70,14 +70,27 @@ enum SessionSwitchLog {
         guard text != lastLine.text || now.timeIntervalSince(lastLine.at) > 2 else { return }
         lastLine = (text, now)
         SBCrash.crumb("log: " + text)
+        let row = "\(stampFormat.string(from: now))  \(text)\n"
+        // Appended on the files queue; the file goes back to its last 500 lines only when it has
+        // grown past about 1,000. Before, each line read and rewrote the whole file on the main thread.
+        let path = path
+        SBFiles.queue.async {
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: path) { fm.createFile(atPath: path, contents: nil) }
+            guard let h = FileHandle(forWritingAtPath: path) else { return }
+            h.appendSafely(Data(row.utf8))
+            let size = (try? h.offset()) ?? 0
+            try? h.close()
+            guard size > 160_000 else { return }
+            let lines = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n", omittingEmptySubsequences: true)
+            try? (lines.suffix(500).joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+    private static let stampFormat: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let row = "\(f.string(from: now))  \(text)\n"
-        var lines = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-        lines.append(String(row.dropLast()))
-        if lines.count > 500 { lines.removeFirst(lines.count - 500) }
-        try? (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
-    }
+        return f
+    }()
 
     static func describe(_ e: NSEvent?) -> String {
         guard let e else { return "no event" }

@@ -412,7 +412,7 @@ final class SBAgentUsage {
     }
 
     nonisolated static func isoDate(_ s: String) -> Date? {
-        ISO8601DateFormatter().date(from: s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
+        SBISODate.date(s)
     }
 
     nonisolated static func iso(_ t: Double) -> String {

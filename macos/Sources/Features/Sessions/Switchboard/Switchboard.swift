@@ -3299,7 +3299,7 @@ final class Switchboard {
 
     /// A time from the usage API ("2026-12-02T18:00:00.123+00:00").
     static func isoDate(_ s: String) -> Date? {
-        ISO8601DateFormatter().date(from: s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
+        SBISODate.date(s)
     }
 
     /// The logins at 98% or more of their week or of their 5 hours.

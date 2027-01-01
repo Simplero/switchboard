@@ -635,6 +635,18 @@ final class ToolWebHolder: NSView {
         addSubview(web)
     }
 
+    /// The page always fills this holder, also after it came from another session's window with
+    /// that window's size (as SessionsWebHolder).
+    override func layout() {
+        super.layout()
+        if web.superview === self, web.frame != bounds { web.frame = bounds }
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if web.superview === self, web.frame != bounds { web.frame = bounds }
+    }
+
     deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }

@@ -1299,6 +1299,21 @@ final class SessionsWebHolder: NSView {
         addSubview(web)
     }
 
+    /// The page always fills this holder. It moves between the session windows, and a page that
+    /// kept the size of the window it came from stuck out of its column, cut off (the panel at the
+    /// top, 2027-01-01: "how did it end up looking like this, wit the chat/terminal cut off").
+    override func layout() {
+        super.layout()
+        let web = page.webView
+        if web.superview === self, web.frame != bounds { web.frame = bounds }
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        let web = page.webView
+        if web.superview === self, web.frame != bounds { web.frame = bounds }
+    }
+
     deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }

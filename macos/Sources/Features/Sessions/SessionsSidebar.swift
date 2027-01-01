@@ -755,6 +755,8 @@ struct SessionsSidebarContainer<Content: View>: View {
     @State private var dragStart: Double?
     @State private var paneDragStart: Double?
     @State private var sessionDragStart: Double?
+    /// In this session's width when a drag of the browser's edge began.
+    @State private var edgeSessionStart: Double?
     @State private var bigDragStart: Double?
     @ObservedObject private var panes = SessionsDocPanes.shared
     @ObservedObject private var form = SessionsFormState.shared
@@ -1029,11 +1031,18 @@ struct SessionsSidebarContainer<Content: View>: View {
                 }
                 EdgeHandle(name: "normal") { dx in
                     // The browser's edge sets the terminal's width (the browser gets the rest), for
-                    // this size of window: laptop-size or big display.
-                    if paneDragStart == nil { paneDragStart = Double(both.term) }
-                    let t = Double(max(320, CGFloat(paneDragStart ?? 0) + dx).rounded())
+                    // this size of window: laptop-size or big display. With the terminal at its least
+                    // (320 points), In this session gives way next, down to 320 points too (Calvin,
+                    // 2027-01-01: "this is currently the widest the browser can be on my 16" mac,
+                    // that's not wide enough"). Dragged back, it gets its width back.
+                    if paneDragStart == nil { paneDragStart = Double(both.term); edgeSessionStart = Double(both.session) }
+                    let want = CGFloat(paneDragStart ?? 0) + dx
+                    let t = Double(max(320, want).rounded())
                     if lay.compact { termCompact = t } else { termWide = t }
-                } ended: { paneDragStart = nil }
+                    if beside, let s0 = edgeSessionStart {
+                        sessionWidth = Double(max(320, CGFloat(s0) - max(0, 320 - want)).rounded())
+                    }
+                } ended: { paneDragStart = nil; edgeSessionStart = nil }
                 if b.big {
                     Color.clear.frame(width: w)
                 } else {

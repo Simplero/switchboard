@@ -652,6 +652,7 @@ final class SessionsStore: ObservableObject {
                   SessionsAPI.windows(ofWorkspace: (controller as? TerminalController)?.sessionsWorkspace ?? "").count <= 1,
                   let leaves = controller.surfaceTree.root?.leaves(), leaves.count == 1,
                   let view = leaves.first, !view.needsConfirmQuit else { continue }
+            SBCrash.crumb("restore: the untouched launch shell closes")
             controller.closeSurface(view, withConfirmation: false)
         }
     }

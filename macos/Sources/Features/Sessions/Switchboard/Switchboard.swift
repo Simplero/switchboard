@@ -4979,7 +4979,17 @@ final class Switchboard {
         let terms = SessionsAPI.terminalList()
         let byID = Dictionary(terms.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var items: [[String: Any]] = []
-        for (k, e) in reg.sessions where e.isOpen && e.backend == "ghostty" {
+        // One item per terminal. Old shell rows can point at a terminal that a later shell row
+        // has (its key names the tab's workspace): on the QA copy 47 open rows pointed at 4
+        // terminals, and each would have come back as a shell. The row the tab names goes first.
+        let open = reg.sessions.filter { $0.value.isOpen && $0.value.backend == "ghostty" }.sorted { a, b in
+            let ca = byID[a.value.surface_id ?? ""].map { "shell:" + $0.ws == a.key } ?? false
+            let cb = byID[b.value.surface_id ?? ""].map { "shell:" + $0.ws == b.key } ?? false
+            return ca != cb ? ca : a.key < b.key
+        }
+        var taken = Set<String>()
+        for (k, e) in open {
+            if let sf = e.surface_id, byID[sf] != nil, !taken.insert(sf).inserted { continue }
             let t = byID[e.surface_id ?? ""]
             // The session's other tabs (a shell, a server): one new shell each, same folder.
             var tabs: [String] = []

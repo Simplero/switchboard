@@ -69,7 +69,9 @@ enum SBCrash {
             // Another Switchboard with this data folder still runs: its marker is its own.
             if pid != me, isSwitchboard(pid) { continue }
             let at = (j["at"] as? NSNumber)?.doubleValue ?? 0
-            let run = LastRun(pid: pid, build: j["build"] as? String ?? "?", startedAt: at, endedAt: at,
+            // The marker is touched every 30 s while the app runs (its last sign of life).
+            let beat = ((try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? at
+            let run = LastRun(pid: pid, build: j["build"] as? String ?? "?", startedAt: at, endedAt: max(at, beat),
                               streak: (j["streak"] as? NSNumber)?.intValue ?? 0, restored: j["restored"] as? Bool ?? false)
             if newest == nil || at > newest!.1 { newest = (run, at) }
             try? fm.removeItem(atPath: p)
@@ -79,9 +81,10 @@ enum SBCrash {
         rotate("stderr.log")
         if var run = newest?.0 {
             let mod = (try? fm.attributesOfItem(atPath: dir + "/breadcrumbs.prev.log"))?[.modificationDate] as? Date
-            run.endedAt = max(run.startedAt, mod?.timeIntervalSince1970 ?? run.startedAt)
+            run.endedAt = max(run.endedAt, mod?.timeIntervalSince1970 ?? run.startedAt)
             lastRun = run
-            streak = run.streak + 1
+            // Quick deaths in a row (under 3 minutes each); a run that lived longer starts over.
+            streak = run.endedAt - run.startedAt < 180 ? run.streak + 1 : 1
         }
         writeMarker(restored: false)
         crumbFD = open(dir + "/breadcrumbs.log", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
@@ -126,7 +129,10 @@ enum SBCrash {
     /// otherwise repeat at every launch; then the sidebar offers to reopen them instead).
     static var shouldRestore: Bool {
         guard let r = lastRun else { return false }
-        return !(r.restored && r.endedAt - r.startedAt < 180) && r.streak < 3
+        // It ran a while (3 minutes or more): whatever ended it, its sessions come back.
+        if r.endedAt - r.startedAt >= 180 { return true }
+        // A quick death: not after a run that reopened sessions, nor after 3 quick deaths in a row.
+        return !r.restored && r.streak < 3
     }
 
     // MARK: Breadcrumbs
@@ -219,14 +225,21 @@ enum SBCrash {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8) {
             let t0 = Date()
             keepSymbols()
-            let written = writeReports()
+            let (written, lastReport) = writeReports()
             trimStandardError()
             crumb("crash check: \(written.count) report(s) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
-            if let last = written.last {
+            let others = written.count - (lastReport == nil ? 0 : 1)
+            if lastReport != nil || others > 0 {
                 DispatchQueue.main.async {
-                    SessionSwitchLog.line("The last run of Switchboard ended without quitting. Report: \(SBPaths.tilde(last))")
+                    if let lastReport { SessionSwitchLog.line("The last run of Switchboard ended without quitting. Report: \(SBPaths.tilde(lastReport))") }
+                    if others > 0 { SessionSwitchLog.line("\(others) report(s) of earlier crashes in \(SBPaths.tilde(dir))") }
                 }
             }
+        }
+        // A sign of life: the marker's time, every 30 s (how long the run lived, when it ends uncleanly).
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
+            let path = markerPath
+            DispatchQueue.global(qos: .utility).async { _ = utimes(path, nil) }
         }
         // Standard error stays under 4 MB.
         Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { _ in
@@ -308,13 +321,13 @@ enum SBCrash {
 
     /// Reports for crash files not seen before (the last 60 days), and for an unclean end of the
     /// last run that left none. Returns the reports written.
-    private static func writeReports() -> [String] {
+    private static func writeReports() -> (all: [String], lastRun: String?) {
         let fm = FileManager.default
         let seenPath = dir + "/seen.txt"
         var seen = Set(((try? String(contentsOfFile: seenPath, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
         let tools = SBCrashReport.haveTools
         var written: [String] = []
-        var coveredLastRun = false
+        var lastReport: String?
         let files = ((try? fm.contentsOfDirectory(atPath: crashFiles)) ?? []).filter { $0.hasSuffix(".ghosttycrash") }.sorted()
         for f in files where !seen.contains(f) {
             seen.insert(f)
@@ -325,7 +338,6 @@ enum SBCrash {
             let at = dump.at > 0 ? dump.at : (eventAt ?? mod)
             // The last run's crash: its breadcrumbs, standard error and exception go with it.
             let isLast = lastRun.map { dump.pid == $0.pid || (at >= $0.startedAt - 5 && at <= startedAt) } ?? false
-            coveredLastRun = coveredLastRun || isLast
             var names: [UInt64: String] = [:]
             let frames = dump.crashed + dump.main
             if tools {
@@ -350,9 +362,10 @@ enum SBCrash {
             let out = dir + "/\(stamp(at, "yyyy-MM-dd-HHmmss"))-\(b.split(separator: " ").first ?? "b?").txt"
             try? text.write(toFile: out, atomically: true, encoding: .utf8)
             written.append(out)
+            if isLast { lastReport = out }
         }
         // An unclean end with no crash file: killed, force quit, frozen and stopped, or power loss.
-        if let r = lastRun, !coveredLastRun {
+        if let r = lastRun, lastReport == nil {
             var text = "Switchboard ended without quitting\n\n"
             text += "Started: \(stamp(r.startedAt, "yyyy-MM-dd HH:mm:ss zzz")), build b\(r.build), pid \(r.pid)\n"
             text += "Last sign of life: \(stamp(r.endedAt, "yyyy-MM-dd HH:mm:ss")) (it ran about \(Self.duration(r.endedAt - r.startedAt)))\n"
@@ -361,12 +374,13 @@ enum SBCrash {
             let out = dir + "/\(stamp(r.endedAt, "yyyy-MM-dd-HHmmss"))-b\(r.build)-unclean.txt"
             try? text.write(toFile: out, atomically: true, encoding: .utf8)
             written.append(out)
+            lastReport = out
         }
         try? seen.sorted().joined(separator: "\n").write(toFile: seenPath, atomically: true, encoding: .utf8)
         // The 40 newest reports stay.
         let reports = ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.first?.isNumber == true && $0.hasSuffix(".txt") }.sorted()
         for r in reports.dropLast(40) { try? fm.removeItem(atPath: dir + "/" + r) }
-        return written
+        return (written, lastReport)
     }
 
     /// The last run's exception, standard error and breadcrumbs, for its report.
@@ -396,13 +410,14 @@ enum SBCrash {
     /// A test build only (SWITCHBOARD_TEST_CRASH=trap|exception|fatal): crash on purpose, to check
     /// the report. Never in a copy that uses the real data folder.
     static func testCrashIfAsked() {
-        guard SBPaths.overridden, let how = ProcessInfo.processInfo.environment["SWITCHBOARD_TEST_CRASH"], !how.isEmpty else { return }
+        guard SBPaths.overridden, let how = ProcessInfo.processInfo.environment["SWITCHBOARD_TEST_CRASH"],
+              ["trap", "exception", "fatal"].contains(how) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
             crumb("test crash: \(how)")
             switch how {
             case "exception": NSException(name: .rangeException, reason: "SWITCHBOARD_TEST_CRASH", userInfo: nil).raise()
             case "fatal": fatalError("SWITCHBOARD_TEST_CRASH")
-            default: DispatchQueue.global().async { let a: [Int] = []; _ = a[Int(getpid()) % 7 + 1] }
+            default: DispatchQueue.global().async { let a: [Int] = []; _ = a[Int(getpid()) % 7 + 1] }   // "trap"
             }
         }
     }

@@ -1453,6 +1453,27 @@ final class SessionsAPI {
             } else if req.json["endfind"] as? Bool == true { SessionsDocPanes.shared.pages[controller.sessionsWorkspace]?.closeFind() }
             else { SessionsDocPanes.shared.open(url, session: controller.sessionsWorkspace) }
             return (200, ["session": controller.sessionsWorkspace, "tool": SessionsDocPanes.shared.tool ?? ""])
+        case ("POST", "/sb/panelclick"):
+            // For checks: a real click on the panel page (the session's header) at a point of the
+            // page (CSS pixels from its top left), sent through the app as a real click comes (its
+            // event monitors see it), with {"hold_ms"} between the press and the release (default
+            // 120, a person's click). Answers the layout before the press and at the release.
+            let web = SessionsWeb.banner.webView
+            guard let w = web.window, let x = req.json["x"] as? Double, let y = req.json["y"] as? Double else { return (404, ["error": "no panel"]) }
+            let p = web.convert(NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), to: nil)
+            let before = SBLayout.shared.state()
+            let t0 = ProcessInfo.processInfo.systemUptime
+            func send(_ type: NSEvent.EventType, _ dt: Double) {
+                if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: t0 + dt, windowNumber: w.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) { NSApp.sendEvent(e) }
+            }
+            let hold = req.json["hold_ms"] as? Double ?? 120
+            send(.leftMouseDown, 0)
+            RunLoop.current.run(until: Date().addingTimeInterval(hold / 1000))
+            let atRelease = SBLayout.shared.state()
+            send(.leftMouseUp, hold / 1000)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            return (200, ["before": before, "at_release": atRelease])
         case ("POST", "/sb/pagemouse"):
             // For checks: real mouse events in the session's page, at points of the page (CSS
             // pixels from its top left): {"path": [[x, y], ...]} presses at the first point, drags

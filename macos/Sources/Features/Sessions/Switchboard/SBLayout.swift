@@ -28,8 +28,18 @@ final class SBLayout: ObservableObject {
     /// The sidebar shows although the layout would hide it: ⌘S, ⌘1, ⌘2, ⌘P, ⌘N or the sidebar
     /// button brought it back, or you went to another session while it showed (⌘↑ ⌘↓, ⌘[ ⌘], a
     /// click on a session in it: it does not go away under you). A click in the session (terminal,
-    /// browser, In this session), a link, ⌘B, ⌘\ or ⌘L lets the layout hide it again.
-    @Published var held = false
+    /// browser, In this session; when the mouse goes up), a link, ⌘B, ⌘\ or ⌘L lets the layout
+    /// hide it again.
+    @Published var held = false { didSet { if held { holdCount += 1 } } }
+    /// Counts each time the sidebar is held again, so a click's late let-go (below) does not undo
+    /// a hold that came after that click.
+    private var holdCount = 0
+    /// A click in the session that lets the layout hide the sidebar: it waits for the mouse to go
+    /// up (the hold count at its mouse-down). Hiding the sidebar at the mouse-down moved the pane
+    /// under the pointer, so the button you pressed (Archive in the panel) was gone at the
+    /// mouse-up and the click did nothing (Calvin, 2027-01-01: "When I click archive, it just
+    /// switches into it. That's it. Then find the button and click it again").
+    private var letGoAfterClick: Int?
 
     /// In Review on a Compact window: the pane next to the big browser, In this session
     /// ("session", the default) or the terminal ("terminal"). The same for every session.
@@ -76,7 +86,7 @@ final class SBLayout: ObservableObject {
                 }
             }
         }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] e in
             MainActor.assumeIsolated { self?.clicked(e) }
             return e
         }
@@ -140,10 +150,21 @@ final class SBLayout: ObservableObject {
     }
 
     private func clicked(_ e: NSEvent) {
+        if e.type == .leftMouseUp {
+            guard let n = letGoAfterClick else { return }
+            letGoAfterClick = nil
+            // After the page under the pointer has had the click (it reaches a web page a moment
+            // after AppKit), and only if nothing held the sidebar again since the mouse-down.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                if self.held && self.holdCount == n { self.held = false }
+            }
+            return
+        }
+        letGoAfterClick = nil
         guard held, let w = e.window, let c = w.windowController as? TerminalController else { return }
         if SessionsFormState.shared.open { return }   // a dropdown of the sidebar, wider than it
         let right = sides[c.sessionsWorkspace]?.right ?? 0
-        if e.locationInWindow.x > right + 2 { held = false }
+        if e.locationInWindow.x > right + 2 { letGoAfterClick = holdCount }
     }
 
     /// Another session from the sidebar or the keys: the sidebar stays while it shows (P-2).

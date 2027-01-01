@@ -1500,6 +1500,7 @@ final class Switchboard {
         let worktrees: Int
         let board: Int
         let logins: Int
+        let status: String?
     }
 
     /// The rows of sessions that do not run (closed, pinned, archived: most of the list), with
@@ -1515,7 +1516,8 @@ final class Switchboard {
         let inputs = RowInputs(e: e, note: restartNote(e), seen: macSeen[e.key] ?? 0,
                                elsewhere: elsewhereKeys.contains(e.key) || runsOnMachine(e),
                                loginMove: loginMoves[e.key], worktrees: worktreesGen,
-                               board: SBBoard.shared.version, logins: SBLogins.version)
+                               board: SBBoard.shared.version, logins: SBLogins.version,
+                               status: SBStatus.shared.line(for: e.key, was: e.was)?.t)
         if let c = stillRows[e.key], c.inputs == inputs {
             stillRowsUsed[e.key] = c
             return c.row
@@ -1627,6 +1629,8 @@ final class Switchboard {
             "uc": uncommitted(e).map { $0 as Any } ?? NSNull(),
             // Items on its review list that wait on you (the badge on its row).
             "rw": SBReviewList.shared.waiting(for: e.key),
+            // Its own one-line status (`switchboard status`), for the card's summary line.
+            "ss": SBStatus.shared.line(for: e.key, was: e.was)?.t ?? "",
         ]
     }
 

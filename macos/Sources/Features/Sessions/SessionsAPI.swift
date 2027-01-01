@@ -96,6 +96,13 @@ final class SessionsAPI {
                         }
                         return
                     }
+                    if req.path == "/sb/status", req.headers["x-token"] == self.token {
+                        // A session's own one-line status: the `switchboard status` command (SBStatus).
+                        SBStatus.shared.api(method: req.method, query: req.query, json: req.json) { status, body in
+                            self.respond(conn, status: status, body: body)
+                        }
+                        return
+                    }
                     if req.method == "POST", req.path == "/sb/op", req.headers["x-token"] == self.token {
                         // For checks: run an op the way the sidebar does, and answer when it is done.
                         Task { @MainActor in

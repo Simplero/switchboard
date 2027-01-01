@@ -1129,7 +1129,7 @@ function rowsFor(ci){
 
 // A parked session under the Parked chip: a full card, so you see what it needs from you.
 function parkedHTML(s){
-  const line = s.ns || s.t || s.sd || '';
+  const line = s.ss || s.gl || '';
   return `<div class="item" data-k="${esc(s.k)}" title="Parked for later. Click to resume it here.">
     <span class="ico" style="color:var(--muted)">${ic('pause',14,2.2)}</span>
     <span class="body">
@@ -1198,7 +1198,8 @@ function itemHTML(s, ci, selected){
   const front = picking() ? s.k === pickedK : s.sf && s.sf === focusSf && !(data && data.peerOpen);
   // Filled in the column ⌘↑ ⌘↓ follow (or the only one), a border in the other.
   const sel = selected || (front && (ci == null || ci === navColOf())), ring = front && !sel;
-  const line = st === 'working' ? (s.wl || s.ns) : (s.ns || s.sd || s.t || '');
+  // The summary line: the session's own status (`switchboard status`), else its goal.
+  const line = s.ss || s.gl || '';
   const labs = (s.lb || []).map(l => `<span class="lab">#${esc(l)}</span>`).join(' ');
   const word = `<span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>`;
   return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}${isOff(s) ? ' off' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}">
@@ -1329,7 +1330,7 @@ function colMenuItems(kind, ci){
     {sep: true}, {head: 'Group:'},
     ...Object.entries(GROUPS).map(([v, t]) => ({t, v: 'group:' + v, on: c.group === v})),
     {sep: true}, {head: 'Cards:'},
-    {t: 'Show the summary line', v: 'ct:', on: cardText, tip: 'A line on each card with what the agent last said or what it needs from you. Off: each card takes two lines, so more fit.'}];
+    {t: 'Show the summary line', v: 'ct:', on: cardText, tip: 'A line on each card: the status the session writes itself (switchboard status), else what it is about. Off: each card takes two lines, so more fit.'}];
   const bcols = data.boardCols || [], logins = [...LOGINS.map(d => [d, loginName(d)]), ...(data.ause || []).map(a => ['agent:' + a.id, a.n || a.pr])];
   return [{head: 'Show only:'},
     {t: 'Priority' + n(F.tcount('pri', s => s.pri)), v: 'tf:pri', on: !!c.pri, tip: 'Only priority sessions: marked as priority, or in a priority column of the Board'},
@@ -1824,7 +1825,8 @@ function mss(s){
 }
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 let depOpen = null;
-// The summary line on each card (what the agent last said or what it needs from you). Off by
+// The summary line on each card: the status the session writes itself (`switchboard status`),
+// else its goal. Off by
 // default: the state word moves to the meta line, and each card takes two lines, not four.
 // Calvin, 2026-12-31: "I think it should be an on-off switch, so I can turn it off and then just
 // see more at a glance."

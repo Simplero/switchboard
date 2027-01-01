@@ -61,6 +61,8 @@ Commands (each takes --json for machine-readable output):
       [--login NAME] --name NAME [--column COL] "first message" | -
                                    start a new session; it shows in the sidebar and on the Board
   machines                         each machine: does it answer, load, free memory, sessions, notes
+  status "ONE LINE" | --clear      this session's own one-line status: where its work stands for the
+                                   user, on its card in the sidebar (no text: print it)
   review add --title T [--url U] [--check TEXT] [--note TEXT] [--shot PNG]
              [--kind review|decision|planned|working] [--ship] [--build]
                                    put an item on the review list for this session (prints its id;
@@ -270,7 +272,7 @@ def session_obj(r, caller):
         "login": r.get("lg") if r.get("a") == "claude" else None,
         "machine": r.get("m") or "mac", "folder": folder, "slot": int(slot.group(1)) if slot else None,
         "branch": wt.get("br") or r.get("br"), "state": group, "state_word": word,
-        "now": one_line(r.get("ns") or r.get("bn") or ""), "goal": r.get("gl") or "",
+        "now": one_line(r.get("ns") or r.get("bn") or ""), "goal": r.get("gl") or "", "status": r.get("ss") or "",
         "brief": r.get("bn") or "", "board": (r.get("bk") or {}).get("n"),
         "last_activity": r.get("la") or None, "last_activity_ago": ago(r.get("la")),
         "open": bool(r.get("o")), "pinned": r.get("pn") is not None, "self": caller.is_self(r),
@@ -540,6 +542,31 @@ def cmd_new(api, a, caller):
               % (a.machine, res.get("message"), a.name))
         if col:
             print("It is not on the Board column %s yet: move it when its row shows." % col[1])
+
+
+# MARK: Status
+
+def cmd_status(api, a, caller):
+    """This session's own one-line status, on its card in the sidebar."""
+    k, name = review_session(api, a, caller)
+    try:
+        if a.text is None and not a.clear:
+            res = api.call("GET", "/sb/status?k=" + urllib.request.quote(k, safe=""))
+            if a.json:
+                return out_json(res)
+            print(res.get("text") or "(no status)")
+            return
+        text = "" if a.clear else (sys.stdin.read() if a.text == "-" else a.text)
+        res = api.call("POST", "/sb/status", {"k": k, "text": text})
+    except Fail as e:
+        if "404" not in str(e) and "unknown endpoint" not in str(e):
+            raise
+        # A Switchboard older than build 345: it shows the status after its next restart.
+        print("switchboard: this Switchboard has no status line yet (it comes with its next restart).", file=sys.stderr)
+        return
+    if a.json:
+        return out_json(res)
+    print("Status of %s: %s" % (name, res.get("text") or "(none)"))
 
 
 # MARK: Review list
@@ -830,6 +857,13 @@ def parser():
 
     add("machines", "Each machine: does it answer, load, free memory, its sessions, what it is good for.")
 
+    sp = add("status", "This session's own one-line status: where its work stands for the user. It shows on "
+                       "the session's card in the sidebar. Set it at the end of each turn.")
+    sp.add_argument("text", nargs="?", help="the status, one line, at most 120 characters (- reads stdin). "
+                                            "No text: print the status")
+    sp.add_argument("--clear", action="store_true", help="take the status away")
+    sp.add_argument("--session", metavar="NAME|KEY", help="another session (default: the one that runs this)")
+
     sp = add("review", "The review list: what this session needs the user to look at, check or answer. "
                        "The user checks items off and sends feedback from Switchboard.")
     rsub = sp.add_subparsers(dest="rcmd", metavar="ACTION")
@@ -912,13 +946,13 @@ def main(argv):
     if info is None and not a.via and a.cmd == "review":
         forward_review(argv, a)
     if info is None and not a.via:
-        forward(argv, a.cmd in ("send", "new"))
+        forward(argv, a.cmd in ("send", "new") or (a.cmd == "status" and (a.text is not None or a.clear)))
     if info is None:
         raise Fail("Switchboard does not run on this Mac.", NOT_HERE)
     caller = Caller(a.caller_session, a.caller_claude, a.via)
     api = API(info)
     {"sessions": cmd_sessions, "show": cmd_show, "send": cmd_send, "new": cmd_new,
-     "machines": cmd_machines, "review": cmd_review}[a.cmd](api, a, caller)
+     "machines": cmd_machines, "review": cmd_review, "status": cmd_status}[a.cmd](api, a, caller)
     return 0
 
 

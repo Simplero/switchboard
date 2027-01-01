@@ -120,6 +120,10 @@
   const building = new Set();  // items whose Build it blueprint is on its way (one click sends once)
   const BUILD_RE = /^Build it! Start building review item /;
   const built = it => (it.feedback || []).some(f => f.sent && BUILD_RE.test(f.text || ''));
+  // Building: you said Build it and the session still has it (with the session, or In progress).
+  // When the session puts it back on your list for a look, or it is done, the build is over and
+  // the stamp goes (Calvin, 2027-01-01: "It shoudln't say building when it's done.").
+  const stillBuilding = it => built(it) && it.status !== 'done' && (it.status === 'feedback' || it.kind === 'working');
   // Is it a plan to build? The same rule as SBReviewItem.canBuild (Ship it wins).
   const canBuild = it => !canShip(it) && (typeof it.build === 'boolean' ? it.build : /\bPRD\b|project outline/i.test(it.title || ''));
   const dict = {};             // item id → the box's text before this stretch of dictation
@@ -262,7 +266,7 @@
     // Two rows: the title row, then what to check (one line; a click shows it all), when and what
     // happened, and the buttons.
     const mark = shipped(it) ? '<span class="shipmark" title="You said: Ship it">Shipped</span>'
-      : built(it) ? `<span class="buildmark" title="You said: Build it">${ICON.build}Building</span>` : '';
+      : stillBuilding(it) ? `<span class="buildmark" title="You said: Build it">${ICON.build}Building</span>` : '';
     let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}${mark}${badge(it)}</div>`;
     const oo = optionsOf(it), checkText = oo.opts.length ? oo.rest : it.check;
     const chk = checkText ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${linkify(checkText)}</p>` : '';

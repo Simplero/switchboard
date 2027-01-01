@@ -402,6 +402,9 @@ body.dragging-rows,body.dragging-rows *{cursor:grabbing!important}
 .item .word{font-weight:700}
 .item .meta{font-size:11px;line-height:1.45;height:1.45em;color:var(--muted2);display:flex;gap:6px;align-items:center;flex-wrap:nowrap;white-space:nowrap;overflow:hidden}
 .item .meta .lab{color:var(--label)}
+/* Summary line off: the state word leads the meta line, so no row loses its state. */
+.item .meta .sw{flex:none}
+.item.sel .meta .sw .word{color:inherit}
 /* Runs on another machine (a Linux box): its name, with a server icon, after the login. */
 .item .meta .mach{color:var(--ink2);font-weight:600}
 .item.sel .meta .mach{color:inherit}
@@ -1131,8 +1134,8 @@ function parkedHTML(s){
     <span class="ico" style="color:var(--muted)">${ic('pause',14,2.2)}</span>
     <span class="body">
       <span class="top"><span class="name">${esc(s.n)}</span><span class="age">${ago(s.ca || s.la)}</span></span>
-      <span class="line"><span class="word" style="color:var(--muted)">Parked</span>${line ? ' · ' + esc(line) : ''}</span>
-      <span class="meta"><span>${ic('folder',10,2.2)} ${esc(s.cwd || '~')}</span>${s.br && s.br !== 'master' ? '<span>· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
+      ${cardText ? `<span class="line"><span class="word" style="color:var(--muted)">Parked</span>${line ? ' · ' + esc(line) : ''}</span>` : ''}
+      <span class="meta">${cardText ? '' : '<span class="sw"><span class="word" style="color:var(--muted)">Parked</span> ·</span>'}<span>${ic('folder',10,2.2)} ${esc(s.cwd || '~')}</span>${s.br && s.br !== 'master' ? '<span>· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
     </span></div>`;
 }
 
@@ -1197,14 +1200,15 @@ function itemHTML(s, ci, selected){
   const sel = selected || (front && (ci == null || ci === navColOf())), ring = front && !sel;
   const line = st === 'working' ? (s.wl || s.ns) : (s.ns || s.sd || s.t || '');
   const labs = (s.lb || []).map(l => `<span class="lab">#${esc(l)}</span>`).join(' ');
+  const word = `<span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>`;
   return `<div class="item${sel ? ' sel' : ''}${ring ? ' sel-ring' : ''}${isOff(s) ? ' off' : ''}${asksOK(s) ? ' approve' : ''}" data-k="${esc(s.k)}">
     <span class="ico" title="${esc(tip)}" style="color:${sel ? 'var(--sel-ink)' : `var(${L[3]})`}">${ic(L[0], 14, 2.2, st==='working'?'spin':'')}</span>
     <span class="body">
       <span class="top">${s.pri ? `<span class="pri" title="Priority: first in every list. Right-click to change it.">${ic('star', 11, 2.4)}</span>` : ''}<span class="name">${esc(s.n)}</span>${rwHTML(s)}${tabsHTML(s)}${bkHTML(s)}
         ${ageHTML(s, ci)}
       </span>
-      <span class="line"><span class="word" title="${esc(tip)}" style="color:${sel ? 'inherit' : `var(${L[3]})`}">${L[1]}</span>${line ? ' · ' + esc(line) : ''}</span>
-      <span class="meta">${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${s.tx ? `<span class="tmx" title="Runs in tmux on this Mac: it keeps running when Switchboard quits, and comes back when Switchboard starts.">· ${ic('term',10,2.2)} tmux</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
+      ${cardText ? `<span class="line">${word}${line ? ' · ' + esc(line) : ''}</span>` : ''}
+      <span class="meta">${cardText ? '' : `<span class="sw">${word} ·</span>`}${s.a === 'shell' ? `<span class="dir">${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : `<span>${ic(loginIcon(s),10,2.2)} ${esc(s.lg)}${s.ml ? ` <span class="ml" title="Moves to the ${esc(s.ml)} login when its turn is over (Move all to, on its login card). Right-click its login card to keep it here.">→ ${esc(s.ml)}</span>` : ''}</span>${s.m ? `<span class="mach" title="Runs on ${esc(s.m)}. You see and type in it here.">· ${ic('server',10,2.2)} ${esc(s.m)}</span>` : ''}${s.tx ? `<span class="tmx" title="Runs in tmux on this Mac: it keeps running when Switchboard quits, and comes back when Switchboard starts.">· ${ic('term',10,2.2)} tmux</span>` : ''}${ucHTML(s, true)}${s.cwd ? `<span class="dir${s.mv || s.ml || s.uc > 0 ? ' shrink' : ''}" title="${esc(s.cwd)}">· ${ic('folder',10,2.2)} ${esc(s.cwd)}</span>` : ''}${s.mv ? `<span class="mv" title="Moves to ${esc(s.mv)} when its turn is over and you are not looking at it. Right-click › Move to folder to move it now or keep it here.">→ ${esc(s.mv)}</span>` : ''}`}${s.be !== 'ghostty' ? '<span>· cmux</span>' : ''}${labs ? '<span>· ' + labs + '</span>' : ''}${s.br && s.br !== 'master' ? '<span class="br" title="' + esc(s.br) + '">· ⎇ ' + esc(s.br) + '</span>' : ''}</span>
     </span></div>`;
 }
 
@@ -1323,7 +1327,9 @@ function colMenuItems(kind, ci){
   if (kind === 'sort') return [{head: 'Sort:'},
     ...Object.entries(SORTS).map(([v, t]) => ({t, v: 'sort:' + v, on: c.sort === v, tip: v === 'manual' ? 'Drag rows to put them in your order' : ''})),
     {sep: true}, {head: 'Group:'},
-    ...Object.entries(GROUPS).map(([v, t]) => ({t, v: 'group:' + v, on: c.group === v}))];
+    ...Object.entries(GROUPS).map(([v, t]) => ({t, v: 'group:' + v, on: c.group === v})),
+    {sep: true}, {head: 'Cards:'},
+    {t: 'Show the summary line', v: 'ct:', on: cardText, tip: 'A line on each card with what the agent last said or what it needs from you. Off: each card takes two lines, so more fit.'}];
   const bcols = data.boardCols || [], logins = [...LOGINS.map(d => [d, loginName(d)]), ...(data.ause || []).map(a => ['agent:' + a.id, a.n || a.pr])];
   return [{head: 'Show only:'},
     {t: 'Priority' + n(F.tcount('pri', s => s.pri)), v: 'tf:pri', on: !!c.pri, tip: 'Only priority sessions: marked as priority, or in a priority column of the Board'},
@@ -1343,6 +1349,7 @@ function colMenuItems(kind, ci){
 function colMenuPick(ci, v){
   const c = colState[ci], i = v.indexOf(':'), k = v.slice(0, i), x = v.slice(i + 1);
   if (k === 'login'){ loginFilter = x || null; store.set('loginFilter', loginFilter); render(); return; }
+  if (k === 'ct'){ cardText = !cardText; store.set('cardText', cardText); render(); return; }
   if (k === 'w') c.where = x; else if (k === 'f') c.filter = x; else if (k === 'sort') c.sort = x; else if (k === 'group') c.group = x;
   else if (k === 'tf'){ c[x] = !c[x]; if (!c[x]) delete c[x]; }
   else if (['bcol', 'dir', 'mach'].includes(k)){ if (x) c[k] = x; else delete c[k]; }
@@ -1817,6 +1824,11 @@ function mss(s){
 }
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 let depOpen = null;
+// The summary line on each card (what the agent last said or what it needs from you). Off by
+// default: the state word moves to the meta line, and each card takes two lines, not four.
+// Calvin, 2026-12-31: "I think it should be an on-off switch, so I can turn it off and then just
+// see more at a glance."
+let cardText = store.get('cardText', false);
 function depHTML(b){
   const now = Date.now() / 1000, a = b.act, last = b.last;
   const err = b.err ? `\nSwitchboard could not read GitHub: ${b.err}` : '';

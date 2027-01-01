@@ -178,6 +178,10 @@ def forward(argv, changes, data=None):
         if code == NOT_HERE:
             missed.append("Switchboard does not run on " + host)
             continue
+        if code == 127:
+            # That Mac has no switchboard command (Switchboard was never installed there): the next Mac.
+            missed.append(host + " has no switchboard command")
+            continue
         if code != 255:
             try:
                 with open(LAST_MAC, "w") as f:

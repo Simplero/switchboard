@@ -69,6 +69,22 @@ final class SBReviewDictation: NSObject {
         stop(keep: false)
     }
 
+    /// A recording starts: dictation stops (its last words still come into its box), so it does
+    /// not type your narration into a box.
+    func stopForRecording() {
+        if id != nil { stop(keep: true) }
+    }
+
+    /// A recording of this item stops: dictation into its box stops, and this returns once its last
+    /// words are in the box (at most 1.5 s), so they go with the video.
+    func finishWords(_ itemID: String) async {
+        if id == itemID { stop(keep: true) }
+        let until = Date().addingTimeInterval(1.6)
+        while let f = finishing, f.item == itemID, Date() < until {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
     private func changed() { SBReviewList.shared.pushAll() }
 
     private func fail(_ why: String) {

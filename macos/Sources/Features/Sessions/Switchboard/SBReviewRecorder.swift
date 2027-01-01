@@ -84,8 +84,9 @@ final class SBReviewRecorder: NSObject {
 
     // MARK: Start and stop
 
-    /// The record button: start recording for this item, or stop and send (with what is typed in
-    /// its box). A recording of another item stops first (and goes to that item).
+    /// The record button: start recording for this item, or stop and send (with what is in its box:
+    /// SBReviewList.takeDrafts; `text` is the page's draft when it asked, used when no page has one).
+    /// A recording of another item stops first (and goes to that item, with that item's draft).
     func toggle(_ itemID: String, text: String, web: WKWebView) {
         guard !busy else { return }
         if let cur = id {
@@ -107,6 +108,7 @@ final class SBReviewRecorder: NSObject {
         guard #available(macOS 15.0, *) else { fail("Recording needs macOS 15 or later."); return }
         problem = nil
         busy = true
+        SBReviewDictation.shared.stopForRecording()
         changed()
         Task { await self.begin(itemID) }
     }
@@ -196,7 +198,10 @@ final class SBReviewRecorder: NSObject {
         changed()
     }
 
-    /// Stop, finish the file, and send it with the text to the item's session.
+    /// Stop, finish the file, and send it to the item's session with what is in the item's reply
+    /// box, however it stops (the button, the cap, the stream ending): words still being dictated
+    /// come into the box first, then every list page gives its draft (text and attached files) and
+    /// waits until it hears how it went. A failure keeps the draft in the box.
     private func stop(sendText: String, web: WKWebView?) {
         guard let itemID = id else { return }
         busy = true
@@ -205,15 +210,27 @@ final class SBReviewRecorder: NSObject {
         Task { @MainActor in
             let url = await self.finish()
             self.id = nil; self.since = nil; self.micName = nil
-            guard let url, FileManager.default.fileExists(atPath: url.path) else {
-                self.fail("The recording could not be saved.")
-                return
-            }
-            let r = await SBReviewList.shared.sendFeedback(itemID, text: sendText, video: url.path)
-            self.busy = false
-            if let web { SBReviewPane.sent(web, itemID, r.ok, r.message) }
-            self.changed()
+            _ = await self.deliver(itemID, video: url, sendText: sendText, web: web)
         }
+    }
+
+    /// A finished recording goes to the item's session with the box's draft (see stop). Also for
+    /// checks (POST /sb/review {"op": "recsend"}): a file made elsewhere, as if a recording made it.
+    func deliver(_ itemID: String, video url: URL?, sendText: String, web: WKWebView?) async -> (ok: Bool, message: String, text: String) {
+        await SBReviewDictation.shared.finishWords(itemID)
+        let drafts = await SBReviewList.shared.takeDrafts(itemID, also: web)
+        let text = drafts.texts.isEmpty ? sendText : drafts.texts.joined(separator: "\n\n")
+        guard let url, FileManager.default.fileExists(atPath: url.path) else {
+            let why = "The recording could not be saved."
+            for w in drafts.pages { SBReviewPane.sent(w, itemID, false, why) }
+            fail(why)
+            return (false, why, text)
+        }
+        let r = await SBReviewList.shared.sendFeedback(itemID, text: text, video: url.path)
+        busy = false
+        for w in drafts.pages { SBReviewPane.sent(w, itemID, r.ok, r.message) }
+        changed()
+        return (r.ok, r.message, text)
     }
 
     private func finish() async -> URL? {

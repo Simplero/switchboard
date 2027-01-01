@@ -509,6 +509,25 @@ final class SBReviewList {
         return out
     }
 
+    /// A recording of an item stops: the draft in its reply box on every list page (its text, then
+    /// the attached files' paths, as Enter sends them), different drafts once each, and the pages
+    /// asked. Each page's box waits ("Sending…") until SBReviewPane.sent says how it went.
+    func takeDrafts(_ id: String, also web: WKWebView?) async -> (texts: [String], pages: [WKWebView]) {
+        var all = pages.allObjects
+        if let web, !all.contains(web) { all.append(web) }
+        guard let d = try? JSONSerialization.data(withJSONObject: [id]) else { return ([], all) }
+        let js = "(a => window.SBR && SBR.takeDraft ? SBR.takeDraft(a[0]) : '')(\(String(decoding: d, as: UTF8.self)))"
+        var texts: [String] = []
+        for w in all {
+            let r: String = await withCheckedContinuation { c in
+                w.evaluateJavaScript(js) { v, _ in c.resume(returning: v as? String ?? "") }
+            }
+            let t = r.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty, !texts.contains(t) { texts.append(t) }
+        }
+        return (texts, all)
+    }
+
     func attach(_ web: WKWebView) {
         pages.add(web)
         push(web)
@@ -599,6 +618,14 @@ final class SBReviewList {
                 Task { @MainActor in
                     let r = await self.sendFeedback(j["id"] as? String ?? "", text: j["text"] as? String ?? "", video: j["video"] as? String)
                     respond(200, ["ok": r.ok, "message": r.message])
+                }
+            case "recsend":
+                // For checks: what a stopped recording does, with a file made elsewhere ({"id", "video"}):
+                // the item's draft on the list pages goes with it, and the boxes empty.
+                Task { @MainActor in
+                    let v = (j["video"] as? String).map { URL(fileURLWithPath: $0) }
+                    let r = await SBReviewRecorder.shared.deliver(j["id"] as? String ?? "", video: v, sendText: "", web: nil)
+                    respond(200, ["ok": r.ok, "message": r.message, "text": r.text])
                 }
             case "answer":
                 // As a click on a card's option does: {"id", "label", "text"}.

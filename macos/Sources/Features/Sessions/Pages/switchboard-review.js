@@ -40,6 +40,12 @@
 // (Switchboard's own speech recognition, SBReviewDictation; it sends SBR.dictate). A second click,
 // or Enter, stops it.
 //
+// The record button: a screen recording with your voice. What is in the box when it stops (typed or
+// dictated words, attached pictures) goes with the video, however it stops: the button, the
+// 20-minute cap, or the window going away (Calvin, 2026-12-31: "if I type or speak into the input and
+// then switch to making a video, that both of those things get submitted"). Switchboard takes it
+// with SBR.takeDraft.
+//
 // Options (A, B, C…) are buttons (asked 2026-12-30: "When a card like this has enumerated options
 // like A, B, C, make each option clickable."). They come from the item's options, or else from its
 // check text: lines like "- A (my pick): yes, …" or "- B: no, …". A click sends "Answer to review
@@ -308,9 +314,11 @@
         bridge('pasteFiles', { id: it.id });
       });
       n.querySelector('.dict').addEventListener('click', () => { ta.focus(); bridge('dictate', { id: it.id }) });
+      // Stop: the box's text and files go with the video (Switchboard takes them again with
+      // SBR.takeDraft once dictation has its last words in).
       n.querySelector('.rec').addEventListener('click', () => {
         const on = D.rec && D.rec.id === it.id;
-        bridge('rec', { id: it.id, text: on ? ta.value.trim() : '' });
+        bridge('rec', { id: it.id, text: on ? draftText(it.id) : '' });
       });
       nodes.set(it.id, n);
     }
@@ -479,17 +487,27 @@
     addAtts(id, found);
   }
 
-  function send(id) {
-    const n = nodes.get(id), ta = n && n.querySelector('textarea');
-    if (!ta) return;
-    const files = atts.get(id) || [];
-    const text = [ta.value.trim(), files.join('\n')].filter(Boolean).join('\n\n');
-    if (!text) return;
-    if (D.dict && D.dict.id === id) { bridge('dictate', { id, stop: true }); delete dict[id] }
-    ta.disabled = true;
+  // What a reply sends: the box's text, then the attached files' paths.
+  function draftText(id) {
+    const ta = nodes.get(id)?.querySelector('textarea');
+    if (!ta) return '';
+    return [ta.value.trim(), (atts.get(id) || []).join('\n')].filter(Boolean).join('\n\n');
+  }
+
+  // The box goes: dictation into it stops, it waits ("Sending…") until SBR.sent says how it went.
+  function sending(id) {
+    if (D && D.dict && D.dict.id === id) { bridge('dictate', { id, stop: true }); delete dict[id] }
+    const ta = nodes.get(id)?.querySelector('textarea');
+    if (ta) ta.disabled = true;
     freeze();
     pending[id] = { text: 'Sending…' };
     render();
+  }
+
+  function send(id) {
+    const text = draftText(id);
+    if (!text) return;
+    sending(id);
     bridge('feedback', { id, text });
   }
 
@@ -921,6 +939,13 @@
       delete pending[id];
       if (!ok) pending[id] = { text: 'Not sent: ' + (message || 'the session did not take it.'), bad: true };
       render();
+    },
+    // A recording of an item stops: what its box would send (text, then the files' paths; '' when
+    // empty or no such card), and the box waits for SBR.sent as on Enter. Dictation into it stops.
+    takeDraft(id) {
+      const text = draftText(id);
+      sending(id);
+      return text;
     },
     // Dictation into an item's box: start (keep what is there), partial (this stretch's words so
     // far), final (this stretch is done; the next one adds after it), stop.

@@ -205,15 +205,26 @@ enum SBCrash {
                 return SBCrash.previousPreprocessor?(obj) ?? obj
             }
         }
-        previousHandler = NSGetUncaughtExceptionHandler()
-        NSSetUncaughtExceptionHandler { e in
-            let text = "Uncaught exception at \(Date())\n\(e.name.rawValue): \(e.reason ?? "")\n\n"
-                + e.callStackSymbols.joined(separator: "\n") + "\n\nReturn addresses: "
-                + e.callStackReturnAddresses.map { String(format: "0x%llx", $0.uint64Value) }.joined(separator: " ") + "\n"
-            try? text.write(toFile: SBCrash.dir + "/exception.txt", atomically: false, encoding: .utf8)
-            SBCrash.crumb("uncaught exception: \(e.name.rawValue): \(e.reason ?? "")")
-            SBCrash.previousHandler?(e)
-        }
+        installUncaughtHandler()
+    }
+
+    private static let uncaught: @convention(c) (NSException) -> Void = { e in
+        let text = "Uncaught exception at \(Date())\n\(e.name.rawValue): \(e.reason ?? "")\n\n"
+            + e.callStackSymbols.joined(separator: "\n") + "\n\nReturn addresses: "
+            + e.callStackReturnAddresses.map { String(format: "0x%llx", $0.uint64Value) }.joined(separator: " ") + "\n"
+        try? text.write(toFile: SBCrash.dir + "/exception.txt", atomically: false, encoding: .utf8)
+        SBCrash.crumb("uncaught exception: \(e.name.rawValue): \(e.reason ?? "")")
+        SBCrash.previousHandler?(e)
+    }
+
+    /// AppKit puts its own uncaught-exception handler in place when it starts (after main set
+    /// ours): ours goes back in front of it at launch's end, and calls it after (QA copy: an
+    /// exception in a main-queue block wrote no exception.txt).
+    private static func installUncaughtHandler() {
+        let current = NSGetUncaughtExceptionHandler()
+        if let current, unsafeBitCast(current, to: UnsafeRawPointer.self) == unsafeBitCast(uncaught, to: UnsafeRawPointer.self) { return }
+        previousHandler = current
+        NSSetUncaughtExceptionHandler(uncaught)
     }
 
     // MARK: After launch
@@ -222,6 +233,7 @@ enum SBCrash {
     /// crashes, write reports for new crash files (and for an unclean end without one), and tell
     /// Switchboard's switch log where the report is.
     static func afterLaunch() {
+        installUncaughtHandler()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8) {
             let t0 = Date()
             keepSymbols()

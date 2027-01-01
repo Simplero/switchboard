@@ -891,7 +891,13 @@ struct SessionsSidebarContainer<Content: View>: View {
         let s: CGFloat = withSession ? max(320, min(CGFloat(sessionWidth), total - start - 7 - least)) : 0
         let side: CGFloat = withSession ? s + 7 : 0
         let base = max(least, total - start - side)
-        return (s, max(least, min(total - side, base + CGFloat(bigExtra))), base)
+        // Dragged wider than the room left of In this session: In this session gives way, down to
+        // 320 points, so the browser can get wider (Calvin, 2027-01-01: "I still can't make it very
+        // wide, but this becomes super wide and this doesn't expand beyond that").
+        let most = total - (withSession ? 327 : 0)
+        let browser = max(least, min(most, base + CGFloat(bigExtra)))
+        let shown: CGFloat = withSession ? max(320, min(s, total - 7 - browser)) : 0
+        return (shown, browser, base)
     }
 
     /// The sidebar shows: you have it on (⌘S), and the layout does not hide it (SBLayout: the

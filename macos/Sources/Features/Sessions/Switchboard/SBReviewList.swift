@@ -330,7 +330,14 @@ final class SBReviewList {
         var head = "Feedback on review item \(it.id) “\(it.title)”"
         if let u = it.url { head += " (\(u))" }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return head + ":\n" + (body.isEmpty ? "(a screen recording, no text)" : body)
+        return head + ":\n" + (body.isEmpty ? "(a screen recording, no text)" : body) + "\n" + nextStep(it)
+    }
+
+    /// The last line of a message about an item: how the session puts the card back on his list. Sessions
+    /// forgot it (Calvin, 2026-12-31: "I notice the tendency for these sessions to forget to create a new card
+    /// when there's a follow-up."); the message tells them at the moment it matters.
+    static func nextStep(_ it: SBReviewItem) -> String {
+        "(When it is ready for another look: `switchboard review update \(it.id) --reopen --check \"…\" --shot PNG`. Nothing more to do: `switchboard review done \(it.id)`.)"
     }
 
     /// The quick buttons on a planned item: what each sends to its session, and the word the card
@@ -378,7 +385,7 @@ final class SBReviewList {
         guard !label.isEmpty else { return (false, "Which option?") }
         let before = (it.feedback ?? []).last { $0.sent && ($0.text.hasPrefix("You picked ") || $0.text.hasPrefix("You changed to ")) }
         let change = it.status == "feedback" && before != nil
-        let msg = "Answer to review item \(it.id) “\(it.title)”: " + (change ? "changed to " : "") + label + (text.isEmpty ? "" : " — " + text)
+        let msg = "Answer to review item \(it.id) “\(it.title)”: " + (change ? "changed to " : "") + label + (text.isEmpty ? "" : " — " + text) + "\n" + Self.nextStep(it)
         return await sendFeedback(id, text: (change ? "You changed to " : "You picked ") + label, raw: msg)
     }
 

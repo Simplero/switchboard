@@ -478,7 +478,10 @@
 
   function render() {
     if (!D) return;
-    const focus = document.activeElement, sel = focus && focus.tagName === 'TEXTAREA' ? [focus.selectionStart, focus.selectionEnd] : null;
+    // Give the keyboard back only when this page has it. A box keeps DOM focus after you click into the terminal,
+    // and focusing it again on a data update took the keyboard from the terminal (Calvin, 2026-12-31: "When you're
+    // trying to tap in here, it brings me over there ... I get to choose where I want to type.").
+    const focus = document.hasFocus() ? document.activeElement : null, sel = focus && focus.tagName === 'TEXTAREA' ? [focus.selectionStart, focus.selectionEnd] : null;
     const items = D.items || [];
     const out = [];
     if (mode === 'front') {

@@ -692,14 +692,30 @@ extern "C" {
 /// Swift's handler for keys a page did not take (see OnKeyEvent).
 __attribute__((visibility("default"))) void sbcef_set_key_fn(sbcef_key_fn fn) { gKeyFn = fn; }
 
-/// Load the framework and start CEF. cache_root: a folder of its own (cookies, cache, logins).
-/// switches: "name=value\nname\n…" extra Chromium switches. Returns 1 when CEF runs.
+static bool gLoaded = false;
+
+/// Load the framework only (CEF does not start). While it loads, Chromium's allocator takes over the
+/// process's default malloc zone; a free() on another thread at that moment finds no zone that owns
+/// its memory and Chromium stops the app (brk in its find-the-zone fallback). That killed
+/// Switchboard 6 s after a restart on 2026-12-31, when the first Chrome tab loaded the framework
+/// with 200 threads running. So the app calls this first thing in main, while it has one thread.
+__attribute__((visibility("default"))) int sbcef_load(void) {
+  if (gLoaded) return 1;
+  NSString* fw = [[NSBundle mainBundle].privateFrameworksPath stringByAppendingPathComponent:@"Chromium Embedded Framework.framework"];
+  NSString* lib = [fw stringByAppendingPathComponent:@"Chromium Embedded Framework"];
+  if (!cef_load_library(lib.fileSystemRepresentation)) { NSLog(@"sbcef: could not load %@", lib); return 0; }
+  gLoaded = true;
+  return 1;
+}
+
+/// Load the framework (when sbcef_load has not) and start CEF. cache_root: a folder of its own
+/// (cookies, cache, logins). switches: "name=value\nname\n…" extra Chromium switches. Returns 1
+/// when CEF runs.
 __attribute__((visibility("default"))) int sbcef_start(const char* cache_root, const char* switches, const sbcef_callbacks* cb) {
   if (gStarted) return 1;
   if (cb) gCB = *cb;
   NSString* fw = [[NSBundle mainBundle].privateFrameworksPath stringByAppendingPathComponent:@"Chromium Embedded Framework.framework"];
-  NSString* lib = [fw stringByAppendingPathComponent:@"Chromium Embedded Framework"];
-  if (!cef_load_library(lib.fileSystemRepresentation)) { NSLog(@"sbcef: could not load %@", lib); return 0; }
+  if (!sbcef_load()) return 0;
   adoptCefAppProtocol();
 
   gApp = new SBApp();

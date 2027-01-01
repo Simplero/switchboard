@@ -446,6 +446,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         generation += 1
         pendingURL = nil
         self.url = url
+        SBCrash.crumb("page load (\(engine.rawValue)): \(url.scheme ?? "")://\(url.host ?? "")\(url.path.prefix(80))")
         engineLoad(url)
     }
 
@@ -912,6 +913,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     static func log(_ line: String) {
         if SBPaths.quiet { logged.append(line) }
+        SBCrash.crumb("browser: " + line)
         let text = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
         SBFiles.queue.async {
             let path = SBPaths.data + "/browser.log"

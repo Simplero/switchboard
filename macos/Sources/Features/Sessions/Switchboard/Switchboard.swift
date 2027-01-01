@@ -188,11 +188,18 @@ final class Switchboard {
             x.state = stateOf(x)
             reg.sessions[k] = x
         }
+        // The last run ended without quitting (a crash, a kill): its sessions come back as after
+        // a restart, from the list it kept. Before, they were marked vanished and stayed closed
+        // (Calvin, 2026-12-31: "switchboard crashed! … Fix it and restore all sessions.").
+        let afterCrash = prepareCrashRestore()
         // After a restart for an update: the saved list is the signal (the flag alone could be
         // used up by a launch that died before it restored anything).
         let flagged = UserDefaults.standard.bool(forKey: "sessions.restoreAfterRestart")
         let saved = (SBFiles.readJSON(SBPaths.restart) as? [String: Any]).map { now - (($0["at"] as? NSNumber)?.doubleValue ?? 0) <= 600 } ?? false
-        let restoring = flagged || saved
+        // A run that reopened sessions after a crash and died soon after: no reopening by itself
+        // this time, not even from a restart list its death left (SBCrash.shouldRestore).
+        let crashLoop = SBCrash.lastRun != nil && !SBCrash.shouldRestore
+        let restoring = (flagged || saved) && !crashLoop
         if restoring { markStaleClosed(reason: "restart") }
         // The first look at other terminals waits 20 s: after an update the old app's terminals
         // are still being handed over, and their sessions must not count as running elsewhere.
@@ -235,10 +242,16 @@ final class Switchboard {
             if restoring || !handedOver.isEmpty {
                 let (ok, msg) = await restoreAfterRestart(skipping: handedOver)
                 UserDefaults.standard.set(false, forKey: "sessions.restoreAfterRestart")
+                SBCrash.crumb("restore: \(msg)")
+                if afterCrash { SessionSwitchLog.line("Switchboard ended without quitting last time; \(msg)") }
                 if !ok { SessionsStore.shared.showFailure(msg) }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 SessionsStore.closeUntouched(initial)
             }
+            // From now on the list of open sessions is kept for a crash (not during the reopening:
+            // a crash then keeps the whole list for the next launch).
+            restoreDone = true
+            rememberOpenNow()
             // Sessions that kept running in tmux while Switchboard did not run: a terminal again.
             if await reattachTmux() > 0, !(restoring || !handedOver.isEmpty) {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -767,8 +780,10 @@ final class Switchboard {
         let fixed = key.flatMap { topicStates[$0] } ?? [:]
         // The names of the sessions (the model may say one of them took a topic over).
         let names = Array(Set(reg.sessions.values.compactMap { $0.name }.filter { !$0.isEmpty && $0 != "untitled" }))
+        SBCrash.crumb("brief: reads \(sid.prefix(8)) (\(transcriptSizes[sid] ?? 0) bytes)")
         Task.detached(priority: .utility) {
             let b = SBLinks.brief(sid, prev: prev, fixed: fixed, names: names)
+            SBCrash.crumb("brief: \(sid.prefix(8)) \(b == nil ? "failed" : "done")")
             await MainActor.run {
                 let sb = Switchboard.shared
                 sb.pendingBriefs.remove(sid)
@@ -1293,6 +1308,7 @@ final class Switchboard {
     /// Sign in again), artifact links.
     private func slowWork() {
         if summariesDirty { summariesDirty = false; saveSummaries() }
+        rememberOpenNow()
         let sessions = reg.sessions.values.compactMap { e in e.session_id.map { ($0, e.login_dir) } }
         let fetchUsage = now - usageAt >= (now < signInWatchUntil ? 60 : 180)
         if fetchUsage { usageAt = now }
@@ -4914,8 +4930,52 @@ final class Switchboard {
 
     // MARK: Restart for an update
 
-    /// Switchboard is about to restart: remember its sessions, with their other tabs.
-    func rememberOpen() -> (Bool, String) {
+    /// The reopening after a launch is over: the open sessions are kept in SBPaths.openNow.
+    private var restoreDone = false
+    private var openNowWritten: [[String: Any]]?
+
+    /// Keep the list of open sessions (with their tabs) on disk when it changed, for a crash.
+    private func rememberOpenNow() {
+        guard restoreDone, writable else { return }
+        let items = openItems()
+        if let w = openNowWritten, NSArray(array: w).isEqual(to: items) { return }
+        openNowWritten = items
+        let at = now
+        SBFiles.queue.async {
+            if let d = try? JSONSerialization.data(withJSONObject: ["items": items, "at": at]) { SBFiles.writeAtomic(d, SBPaths.openNow) }
+        }
+    }
+
+    /// The last run ended without quitting: put its open sessions in the restart list, so this
+    /// launch reopens them as after a restart. A restart whose reopening that run did not finish
+    /// keeps its own list. Nothing when the last run itself was one that reopened sessions and
+    /// died within 3 minutes (SBCrash.shouldRestore): then they show as vanished, with the button
+    /// that reopens them, so a crash the reopening causes does not repeat at every launch.
+    private func prepareCrashRestore() -> Bool {
+        guard writable, let last = SBCrash.lastRun else { return false }
+        guard SBCrash.shouldRestore else {
+            SessionSwitchLog.line("Switchboard ended without quitting again soon after it reopened sessions: they are not reopened by themselves this time.")
+            return false
+        }
+        var items: [[String: Any]] = []
+        if let j = SBFiles.readJSON(SBPaths.restart) as? [String: Any], ((j["at"] as? NSNumber)?.doubleValue ?? 0) >= last.startedAt - 600 {
+            items = j["items"] as? [[String: Any]] ?? []
+        }
+        if items.isEmpty, let j = SBFiles.readJSON(SBPaths.openNow) as? [String: Any] { items = j["items"] as? [[String: Any]] ?? [] }
+        if items.isEmpty {
+            for (k, e) in reg.sessions where e.isOpen && e.backend == "ghostty" {
+                items.append(["k": k, "shell": e.agent == "shell", "cwd": e.cwd ?? SBPaths.home, "split": e.split == true, "tabs": [String]()])
+            }
+        }
+        guard !items.isEmpty, let data = try? JSONSerialization.data(withJSONObject: ["items": items, "at": now]),
+              SBFiles.writeAtomic(data, SBPaths.restart) else { return false }
+        SBCrash.noteRestoring()
+        SBCrash.crumb("restore: reopens \(items.count) sessions of the run that ended without quitting")
+        return true
+    }
+
+    /// The open sessions with their other tabs (a shell, a server), for the restart list.
+    private func openItems() -> [[String: Any]] {
         let terms = SessionsAPI.terminalList()
         let byID = Dictionary(terms.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var items: [[String: Any]] = []
@@ -4933,6 +4993,13 @@ final class Switchboard {
             items.append(["k": k, "shell": e.agent == "shell", "cwd": (t?.cwd).flatMap { $0.isEmpty ? nil : $0 } ?? e.cwd ?? SBPaths.home,
                           "split": e.split == true, "tabs": tabs])
         }
+        return items.sorted { ($0["k"] as? String ?? "") < ($1["k"] as? String ?? "") }
+    }
+
+    /// Switchboard is about to restart: remember its sessions, with their other tabs.
+    func rememberOpen() -> (Bool, String) {
+        let items = openItems()
+        SBCrash.crumb("restart: remembers \(items.count) open sessions")
         // On disk now, not later: the app quits next. If it cannot be saved, it does not quit.
         guard let data = try? JSONSerialization.data(withJSONObject: ["items": items, "at": now]),
               SBFiles.writeAtomic(data, SBPaths.restart) else {

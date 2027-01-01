@@ -47,6 +47,14 @@ IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Developm
 codesign --force --deep -s "${IDENTITY:--}" --entitlements "$(dirname "$0")/macos/GhosttyReleaseLocal.entitlements" "$DST.new"
 rm -rf "$DST"
 mv "$DST.new" "$DST"
+# This build's dSYM, for crash reports with function names, files and lines (the app writes them
+# at the next launch after a crash: crashes/ in its data folder; SBCrash.swift).
+DSYM="$(dirname "$0")/macos/build/ReleaseLocal/Ghostty.app.dSYM"
+UUID=$(dwarfdump --uuid "$DST/Contents/MacOS/ghostty" 2>/dev/null | awk '/arm64/ {print $2; exit}')
+if [ -n "$UUID" ] && [ -d "$DSYM" ] && [ "$(dwarfdump --uuid "$DSYM" 2>/dev/null | awk '/arm64/ {print $2; exit}')" = "$UUID" ]; then
+  SYM="$HOME/.config/session-inbox/crashes/symbols/$UUID"
+  mkdir -p "$SYM" && rm -rf "$SYM/ghostty.dSYM" && ditto "$DSYM" "$SYM/ghostty.dSYM" && echo "b$BUILD $COMMIT" > "$SYM/build"
+fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DST" || true
 # Start the new terminal holder once now (no arguments: it ends at once), so macOS checks the new
 # binary here and not during the restart, when Switchboard waits for it.

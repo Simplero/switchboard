@@ -2,6 +2,15 @@ import AppKit
 import Cocoa
 import GhosttyKit
 
+// Switchboard: the Chrome engine's framework loads now, while the app has one thread. Chromium's
+// allocator takes over malloc while it loads, and a free() on another thread at that moment
+// crashed the app (SessionsCEF.preload). ghostty_init below starts the first other threads.
+let cefLoadSeconds = SessionsCEF.preload()
+// Switchboard: how the last run ended, this run's breadcrumbs, exception handlers and standard
+// error into a file, so a crash always leaves a report (SBCrash).
+SBCrash.start()
+if let s = cefLoadSeconds { SBCrash.crumb("Chrome engine framework loaded in \(Int(s * 1000)) ms") }
+
 // Switchboard: programs in its terminals open links through $BROWSER (Claude Code does, for
 // links you click in it), so a Doc opens next to its session and a dev page in Chrome. Set
 // before ghostty_init: the core keeps the environment it starts with for every terminal.

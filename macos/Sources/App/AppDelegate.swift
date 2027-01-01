@@ -234,6 +234,9 @@ class AppDelegate: NSObject,
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Switchboard: a report for the last run when it ended without quitting (in the background).
+        SBCrash.afterLaunch()
+        SBCrash.testCrashIfAsked()
         // Switchboard: the session tracker and the sidebar (it stops the old Python helper
         // first), then the local API for checks and scripts.
         SessionsStore.shared.start()
@@ -482,6 +485,9 @@ class AppDelegate: NSObject,
         // so remove them all now. In the future we may want to be
         // more selective and only remove surface-targeted notifications.
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        // A quit that was decided: the next launch does not treat this run as a crash, also when
+        // the Chrome engine's shutdown below fails (its crash still gets a report) (SBCrash).
+        SBCrash.quitCleanly()
         // The Chrome engine shuts down (its pages closed in applicationShouldTerminate).
         SessionsCEF.shutdown()
     }

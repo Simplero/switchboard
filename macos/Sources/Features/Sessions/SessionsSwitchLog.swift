@@ -69,6 +69,7 @@ enum SessionSwitchLog {
         let now = Date()
         guard text != lastLine.text || now.timeIntervalSince(lastLine.at) > 2 else { return }
         lastLine = (text, now)
+        SBCrash.crumb("log: " + text)
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let row = "\(f.string(from: now))  \(text)\n"

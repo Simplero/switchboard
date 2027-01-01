@@ -341,6 +341,7 @@ final class SessionsQuit: ObservableObject {
 
     /// What the quit did, with times: `quit.log` in the data folder.
     private func log(_ text: String) {
+        SBCrash.crumb("quit: " + text)
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(text)\n"
         let path = SBPaths.data + "/quit.log"
         if let h = FileHandle(forWritingAtPath: path) {

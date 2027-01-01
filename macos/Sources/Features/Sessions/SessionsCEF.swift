@@ -90,6 +90,22 @@ enum SessionsCEF {
         return unsafeBitCast(p, to: type)
     }
 
+    /// Load the Chrome engine's framework (CEF does not start), first thing in main, while the app
+    /// has one thread: Chromium's allocator takes over malloc while the framework loads, and a
+    /// free() on another thread then crashed the app (sbcef_load). Returns how long it took (s),
+    /// or nil when this copy has no engine or the app runs a CLI action.
+    nonisolated static func preload() -> Double? {
+        guard !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("+") }) else { return nil }
+        let fw = Bundle.main.privateFrameworksPath ?? ""
+        guard FileManager.default.fileExists(atPath: fw + "/libsbcef.dylib"),
+              FileManager.default.fileExists(atPath: fw + "/Chromium Embedded Framework.framework"),
+              let h = dlopen(fw + "/libsbcef.dylib", RTLD_NOW | RTLD_LOCAL),
+              let p = dlsym(h, "sbcef_load") else { return nil }
+        let t0 = Date()
+        _ = unsafeBitCast(p, to: (@convention(c) () -> Int32).self)()
+        return Date().timeIntervalSince(t0)
+    }
+
     /// Load the dylib and start CEF, once. false: it could not (problem says why).
     static func start() -> Bool {
         if started { return true }
@@ -196,6 +212,8 @@ enum SessionsCEF {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 5) {
             let line = "\(ISO8601DateFormatter().string(from: Date())) The quit took more than 5 s: Switchboard ended itself\n"
             if let h = FileHandle(forWritingAtPath: log) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+            // A quit that was decided: not a crash for the next launch.
+            SBCrash.quitCleanly()
             _exit(0)
         }
     }

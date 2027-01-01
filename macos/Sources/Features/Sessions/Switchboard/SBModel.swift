@@ -26,6 +26,9 @@ enum SBPaths {
     static let artifacts = data + "/artifacts.jsonl"
     static let artifactOffsets = data + "/artifact-offsets.json"
     static let restart = data + "/app-restart.json"
+    /// The open sessions with their tabs, kept up to date while the app runs: after a crash they
+    /// come back from this list, as after a restart (SBCrash).
+    static let openNow = data + "/open-sessions.json"
 
     static func tilde(_ p: String) -> String { p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p }
     static func expand(_ p: String) -> String { p.hasPrefix("~") ? home + p.dropFirst(1) : p }

@@ -425,15 +425,8 @@ final class SBAgentUsage {
         var req = URLRequest(url: u)
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.timeoutInterval = 10
-        let sem = DispatchSemaphore(value: 0)
-        var status = 0
-        var body: [String: Any]?
-        URLSession.shared.dataTask(with: req) { d, resp, _ in
-            status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 200, let d { body = try? JSONSerialization.jsonObject(with: d) as? [String: Any] }
-            sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + 12)
-        return (status, body)
+        let got = SBFetch.sync(req, wait: 12)
+        let body = got.status == 200 ? got.data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } : nil
+        return (got.status, body)
     }
 }

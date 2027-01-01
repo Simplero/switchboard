@@ -315,7 +315,8 @@ final class Switchboard {
         let decoder = JSONDecoder()
         var out: [String: SBSummary] = [:]
         for (k, v) in top {
-            if let vd = try? JSONSerialization.data(withJSONObject: v), let s = try? decoder.decode(SBSummary.self, from: vd) { out[k] = s }
+            if v is [String: Any], JSONSerialization.isValidJSONObject(v), let vd = try? JSONSerialization.data(withJSONObject: v),
+               let s = try? decoder.decode(SBSummary.self, from: vd) { out[k] = s }
         }
         return out
     }
@@ -1476,7 +1477,8 @@ final class Switchboard {
     /// brief first (a JSON SBBrief); with `turns`, a topic's turns.
     func topicCheck(_ k: String, brief: Any?, turns id: String?) -> [String: Any] {
         guard let e = reg.sessions[k], let sid = e.session_id else { return ["error": "no session"] }
-        if let brief, let d = try? JSONSerialization.data(withJSONObject: brief), let b = try? JSONDecoder().decode(SBBrief.self, from: d) {
+        if let brief, JSONSerialization.isValidJSONObject(brief), let d = try? JSONSerialization.data(withJSONObject: brief),
+           let b = try? JSONDecoder().decode(SBBrief.self, from: d) {
             briefs[sid] = b
             publish()
         }

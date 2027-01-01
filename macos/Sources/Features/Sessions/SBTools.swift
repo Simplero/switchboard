@@ -298,7 +298,7 @@ final class SBBoard {
             let line = "\(ISO8601DateFormatter().string(from: Date())) priority columns: \(prioBefore) → \(prioAfter)\n"
             SBFiles.queue.async {
                 let path = SBPaths.data + "/board.log"
-                if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+                if let h = FileHandle(forWritingAtPath: path) { h.appendSafely(Data(line.utf8)); try? h.close() }
                 else { FileManager.default.createFile(atPath: path, contents: Data(line.utf8)) }
             }
         }

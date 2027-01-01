@@ -796,15 +796,16 @@ enum SBBackground {
         do { try p.run() } catch { return nil }
         if let input {
             DispatchQueue.global(qos: .utility).async {
-                inPipe.fileHandleForWriting.write(Data(input.utf8))
+                // Throwing write: the old one raised on EPIPE (the program ended or was stopped
+                // before it read all of it), and that ended the app.
+                try? inPipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
                 try? inPipe.fileHandleForWriting.close()
             }
         }
-        let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+        let timer = SBKillTimer(p, after: timeout)
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        timer.cancel()
+        timer.done()
         return (p.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
@@ -907,19 +908,13 @@ enum SBBackground {
         req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         req.setValue("claude-cli/2.1.280 (external, cli)", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 8
-        let sem = DispatchSemaphore(value: 0)
-        var body: Data?
-        var status = 0
-        URLSession.shared.dataTask(with: req) { d, resp, _ in
-            status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 200 { body = d }
-            sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + 10)
+        let got = SBFetch.sync(req, wait: 10)
+        let status = got.status
+        let body = status == 200 ? got.data : nil
         if (status == 401 || status == 403) && fresh { read.refused = true }
         guard let body, let d = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return read }
         func part(_ x: Any?) -> Any {
-            guard let x = x as? [String: Any], let u = x["utilization"] as? Double else { return NSNull() }
+            guard let x = x as? [String: Any], let u = x["utilization"] as? Double, u.isFinite, abs(u) < 1e9 else { return NSNull() }
             return ["p": Int(u.rounded()), "r": x["resets_at"] ?? NSNull()]
         }
         // Resets left: [label, ends at, usable now, kind], one per reset.
@@ -985,8 +980,7 @@ enum SBBackground {
         if !new.isEmpty {
             let lines = new.compactMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) + "\n" }.joined()
             if let fh = FileHandle(forWritingAtPath: SBPaths.artifacts) {
-                fh.seekToEndOfFile()
-                fh.write(Data(lines.utf8))
+                fh.appendSafely(Data(lines.utf8))
                 try? fh.close()
             } else {
                 FileManager.default.createFile(atPath: SBPaths.artifacts, contents: Data(lines.utf8))

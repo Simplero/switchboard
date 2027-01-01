@@ -100,10 +100,10 @@ fi
         for line in out.split(separator: "\n") {
             let w = line.split(separator: " ").map(String.init)
             if w.first == "sbload", w.count >= 5, let c = Int(w[1]) {
-                let l = w[2...4].compactMap(Double.init)
+                let l = w[2...4].compactMap(Double.init).filter(\.isFinite)
                 if l.count == 3 { cpus = c; load = l }
             } else if w.first == "sbmem", w.count >= 5 {
-                let m = w[1...4].compactMap(Double.init)
+                let m = w[1...4].compactMap(Double.init).filter(\.isFinite)
                 if m.count == 4 { mem = m.map { $0 * 1024 } }
             }
         }

@@ -40,8 +40,11 @@ enum SBMachines {
     static var path: String { SBPaths.data + "/machines.json" }
 
     private static var cache: (mtime: Double, list: [Machine]) = (-1, [])
+    /// `all` is read from the main thread and from background work at once.
+    private static let cacheLock = NSLock()
     static var all: [Machine] {
         let m = ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        cacheLock.lock(); defer { cacheLock.unlock() }
         if m != cache.mtime {
             struct File: Codable { let machines: [Machine] }
             let list = FileManager.default.contents(atPath: path).flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.machines ?? []
@@ -91,11 +94,10 @@ enum SBMachines {
                         try? inp.fileHandleForWriting.close()
                     }
                 }
-                let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+                let killer = SBKillTimer(p, after: timeout)
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                killer.cancel()
+                killer.done()
                 cont.resume(returning: (p.terminationStatus, String(decoding: data, as: UTF8.self)))
             }
         }
@@ -286,11 +288,10 @@ enum SBMachines {
                 p.standardError = FileHandle.nullDevice
                 p.standardInput = FileHandle.nullDevice
                 do { try p.run() } catch { cont.resume(returning: nil); return }
-                let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+                let killer = SBKillTimer(p, after: timeout)
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
-                killer.cancel()
+                killer.done()
                 cont.resume(returning: p.terminationStatus == 0 ? data : nil)
             }
         }

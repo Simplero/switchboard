@@ -898,9 +898,8 @@ final class SBRemote {
             return reply(c, msg, ok: false, "That file is too big (more than 500 MB).")
         }
         guard let h = FileHandle(forWritingAtPath: u.path) else { c.uploads[up] = nil; return reply(c, msg, ok: false, "The Mac could not save the file.") }
-        h.seekToEndOfFile()
-        h.write(data)
-        h.closeFile()
+        h.appendSafely(data)
+        try? h.close()
         u.next += 1
         if msg["last"] as? Bool == true {
             c.uploads[up] = nil

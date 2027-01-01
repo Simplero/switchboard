@@ -383,7 +383,7 @@ final class SBHistory: @unchecked Sendable {
     }
 
     private static func parseClaude(_ path: String) -> Parsed? {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return nil }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
         var p = Parsed()
         var custom: String?, ai: String?
         eachLine(data) { line in
@@ -409,7 +409,7 @@ final class SBHistory: @unchecked Sendable {
     }
 
     private static func readMaybeCompressed(_ path: String) -> Data? {
-        guard path.hasSuffix(".zst") else { return try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) }
+        guard path.hasSuffix(".zst") else { return try? Data(contentsOf: URL(fileURLWithPath: path)) }
         guard let zstd = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd"].first(where: { FileManager.default.isExecutableFile(atPath: $0) })
         else { return nil }
         let proc = Process()
@@ -466,7 +466,7 @@ final class SBHistory: @unchecked Sendable {
             p.cwd = (s["info"] as? [String: Any])?["cwd"] as? String
             p.branch = s["head_branch"] as? String
         }
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: dir + "/chat_history.jsonl"), options: .mappedIfSafe) {
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: dir + "/chat_history.jsonl")) {
             eachLine(data) { line in
                 let user = has(line, nUser)
                 guard user || has(line, nAssistant), let j = json(line), let type = j["type"] as? String,
@@ -567,18 +567,12 @@ final class SBHistory: @unchecked Sendable {
             guard let url = c.url else { return nil }
             var req = URLRequest(url: url, timeoutInterval: 3)
             req.setValue(key, forHTTPHeaderField: "X-API-Key")
-            let done = DispatchSemaphore(value: 0)
+            let got = SBFetch.sync(req, wait: 4)
             var out: [String: Any]?
-            var failed = false
-            URLSession.shared.dataTask(with: req) { data, resp, err in
-                if err != nil { failed = true }
-                if let data, (resp as? HTTPURLResponse)?.statusCode == 200 {
-                    out = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                }
-                done.signal()
-            }.resume()
-            if done.wait(timeout: .now() + 4) == .timedOut { failed = true }
-            if failed { down = true }      // not running: stop asking for this pass
+            if let data = got.data, got.status == 200 {
+                out = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            }
+            if got.failed { down = true }      // not running: stop asking for this pass
             return out
         }
 

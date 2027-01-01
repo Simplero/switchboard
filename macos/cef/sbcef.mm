@@ -69,11 +69,19 @@ static void sb_setHandlingSendEvent(id, SEL, BOOL v) { gHandlingSendEvent = v; }
 static void sb_sendEvent(id self, SEL cmd, NSEvent* e) {
   BOOL was = gHandlingSendEvent;
   gHandlingSendEvent = YES;
-  ((void (*)(id, SEL, NSEvent*))gOrigSendEvent)(self, cmd, e);
-  gHandlingSendEvent = was;
+  // AppKit's run loop catches an exception an event raises and goes on: the flag must not stay set.
+  @try {
+    ((void (*)(id, SEL, NSEvent*))gOrigSendEvent)(self, cmd, e);
+  } @finally {
+    gHandlingSendEvent = was;
+  }
 }
 
 static void adoptCefAppProtocol() {
+  // Twice would make the original sendEvent: this function, which calls itself until the stack ends.
+  static bool done = false;
+  if (done) return;
+  done = true;
   Class c = [NSApplication class];
   class_addMethod(c, @selector(isHandlingSendEvent), (IMP)sb_isHandlingSendEvent, "c@:");
   class_addMethod(c, @selector(setHandlingSendEvent:), (IMP)sb_setHandlingSendEvent, "v@:c");
@@ -89,6 +97,9 @@ static void adoptCefAppProtocol() {
 static bool gStarted = false;
 static bool gInWork = false;
 static bool gShuttingDown = false;
+/// The app quits: the browsers close (sbcef_close_all) and no new one starts. One made then was
+/// still open at CefShutdown.
+static bool gClosingAll = false;
 static NSTimer* gTimer = nil;
 static sbcef_callbacks gCB = {};
 /// A key the page did not take (its NSEvent): Swift says 1 when it was Switchboard's (⌃G, ⌘J…).
@@ -170,6 +181,9 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
                  public CefFocusHandler, public CefKeyboardHandler {
  public:
   __weak SBCefHostView* host = nil;
+  /// The host view, held from CreateBrowser until CEF made its own view in it: CEF keeps only a
+  /// raw pointer to its parent, and a tab closed in that moment freed the view it then used.
+  SBCefHostView* creating = nil;
   void* ctx = nullptr;
   CefRefPtr<CefBrowser> browser;
   CefRefPtr<CefRegistration> devtoolsReg;
@@ -273,6 +287,12 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
     if (browser) return;
     browser = b;
     gBrowsers.push_back(b);
+    // Its page was closed (or the app quits) before the browser came: it closes at once.
+    // (The host view stays held until OnBeforeClose.)
+    if (!ctx || gClosingAll) {
+      b->GetHost()->CloseBrowser(true);
+      return;
+    }
     devtoolsReg = b->GetHost()->AddDevToolsMessageObserver(this);
     // CEF's view came at the size asked for, which may be old by now: it fills its place.
     id hostObj = host;
@@ -281,6 +301,7 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
       v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
       v.frame = hv.bounds;
     }
+    creating = nil;
     emit(EV_CREATED, "");
   }
   // false here would make CEF send performClose: to the browser's top-level window: closing a tab
@@ -298,6 +319,10 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
     if (browser && browser->IsSame(b)) {
       devtoolsReg = nullptr;
       browser = nullptr;
+      creating = nil;
+      // A dialog the page still waits for: its answer has no browser to go to now.
+      jsDialogs.clear();
+      fileDialogs.clear();
       emit(EV_CLOSED, "");
     }
   }
@@ -444,8 +469,9 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
 @implementation SBCefHostView
 - (BOOL)isFlipped { return YES; }
 - (void)createBrowserIfNeeded {
-  if (self.created || !gStarted) return;
+  if (self.created || !gStarted || gShuttingDown || gClosingAll) return;
   self.created = YES;
+  self.client->creating = self;
   NSRect b = self.bounds;
   CefWindowInfo info;
   info.SetAsChild((__bridge void*)self, CefRect(0, 0, (int)MAX(1, b.size.width), (int)MAX(1, b.size.height)));
@@ -614,10 +640,12 @@ bool SBClient::OnBeforePopup(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame>, int, 
                              WindowOpenDisposition disposition, bool gesture, const CefPopupFeatures&, CefWindowInfo& wi,
                              CefRefPtr<CefClient>& client, CefBrowserSettings&, CefRefPtr<CefDictionaryValue>&, bool*) {
   // A new tab next to this one, with the page's opener kept (an OAuth popup talks back to it).
+  if (gClosingAll || gShuttingDown) return true;
   void* v = gCB.popup && ctx ? gCB.popup(ctx, url.ToString().c_str(), (int)disposition, gesture ? 1 : 0) : nullptr;
   if (!v) return true;  // Swift sent it elsewhere (your own browser) or there is no browser
   SBCefHostView* h = (__bridge SBCefHostView*)v;
   h.created = YES;
+  h.client->creating = h;
   NSRect r = h.bounds;
   wi.SetAsChild(v, CefRect(0, 0, (int)MAX(1, r.size.width), (int)MAX(1, r.size.height)));
   client = h.client;
@@ -653,7 +681,8 @@ bool SBClient::RunContextMenu(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame>, CefR
       continue;
     }
     if (model->GetTypeAt(i) == MENUITEMTYPE_SUBMENU || !model->IsVisibleAt(i)) continue;
-    NSString* label = [@(model->GetLabelAt(i).ToString().c_str()) stringByReplacingOccurrencesOfString:@"&" withString:@""];
+    NSString* raw = [NSString stringWithUTF8String:model->GetLabelAt(i).ToString().c_str()] ?: @"";
+    NSString* label = [raw stringByReplacingOccurrencesOfString:@"&" withString:@""];
     add(label, model->GetCommandIdAt(i), model->IsEnabledAt(i));
     lastSep = NO;
   }
@@ -666,7 +695,8 @@ bool SBClient::RunContextMenu(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame>, CefR
   emit(EV_MENU_OPEN, "");
   later(^{
     // Outside CefDoMessageLoopWork: CEF keeps working while the menu tracks.
-    if (h.window) [menu popUpMenuPositioningItem:nil atLocation:at inView:h];
+    if (h.window && gStarted && !gShuttingDown) [menu popUpMenuPositioningItem:nil atLocation:at inView:h];
+    if (!gStarted || gShuttingDown) return;
     NSInteger tag = target.chosen;
     if (tag > 0) { callback->Continue((int)tag, EVENTFLAG_NONE); return; }
     callback->Cancel();
@@ -789,8 +819,9 @@ __attribute__((visibility("default"))) void sbcef_view_load(void* view, const ch
   auto c = clientOf(view);
   if (!c) return;
   SBCefHostView* v = (__bridge SBCefHostView*)view;
-  if (c->browser) c->browser->GetMainFrame()->LoadURL(url);
-  else if (!v.created) v.firstURL = @(url);
+  if (c->browser) {
+    if (CefRefPtr<CefFrame> f = c->browser->GetMainFrame()) f->LoadURL(url);
+  } else if (!v.created) v.firstURL = @(url);
 }
 
 /// 0 back, 1 forward, 2 reload, 3 stop, 4 DevTools window, 5 close DevTools, 6 reload past the cache,
@@ -903,7 +934,8 @@ __attribute__((visibility("default"))) char* sbcef_open_browsers(void) {
   std::string out;
   for (auto& b : gBrowsers) {
     NSView* v = (__bridge NSView*)b->GetHost()->GetWindowHandle();
-    out += b->GetMainFrame()->GetURL().ToString();
+    CefRefPtr<CefFrame> f = b->GetMainFrame();
+    out += f ? f->GetURL().ToString() : std::string("(closing)");
     out += v ? (v.window ? " (in a window)" : (v.superview ? " (no window)" : " (no parent)")) : " (no view)";
     out += b->IsLoading() ? " loading; " : "; ";
   }
@@ -912,6 +944,7 @@ __attribute__((visibility("default"))) char* sbcef_open_browsers(void) {
 
 /// Before the app quits: close every browser (OnBeforeClose follows for each). Returns how many.
 __attribute__((visibility("default"))) int sbcef_close_all(void) {
+  gClosingAll = true;
   int n = (int)gBrowsers.size();
   for (auto& b : std::vector<CefRefPtr<CefBrowser>>(gBrowsers)) {
     if (b->GetHost()->HasDevTools()) b->GetHost()->CloseDevTools();
@@ -928,16 +961,18 @@ __attribute__((visibility("default"))) void sbcef_shutdown(void) {
   gShuttingDown = true;
   [gTimer invalidate];
   gTimer = nil;
-  CefShutdown();
+  // CefShutdown needs every browser closed first; with one still open it can stop the app in
+  // Chromium. Then CEF is left as it is: the process ends right after (the quit deadline).
+  if (left == 0) CefShutdown();
   gStarted = false;
-  NSString* line = [NSString stringWithFormat:@"%@ shutdown: DoClose calls %d; %zu browsers open at CefShutdown, which took %.0f ms\n",
-                    [NSDate date], gDoCloseCalls, left, -[t0 timeIntervalSinceNow] * 1000];
+  NSString* line = [NSString stringWithFormat:@"%@ shutdown: DoClose calls %d; %zu browsers open at CefShutdown%@, which took %.0f ms\n",
+                    [NSDate date], gDoCloseCalls, left, left ? @" (skipped)" : @"", -[t0 timeIntervalSinceNow] * 1000];
   NSString* path = [NSString stringWithFormat:@"%s/shutdown.log", dataRoot.c_str()];
   NSFileHandle* h = [NSFileHandle fileHandleForWritingAtPath:path];
   if (!h) { [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil]; h = [NSFileHandle fileHandleForWritingAtPath:path]; }
-  [h seekToEndOfFile];
-  [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-  [h closeFile];
+  [h seekToEndReturningOffset:nil error:nil];
+  [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding] error:nil];
+  [h closeAndReturnError:nil];
 }
 
 }  // extern "C"

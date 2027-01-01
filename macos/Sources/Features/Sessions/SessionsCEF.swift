@@ -211,7 +211,7 @@ enum SessionsCEF {
         let log = SBPaths.data + "/browser.log"
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 5) {
             let line = "\(ISO8601DateFormatter().string(from: Date())) The quit took more than 5 s: Switchboard ended itself\n"
-            if let h = FileHandle(forWritingAtPath: log) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+            if let h = FileHandle(forWritingAtPath: log) { h.appendSafely(Data(line.utf8)); try? h.close() }
             // A quit that was decided: not a crash for the next launch.
             SBCrash.quitCleanly()
             _exit(0)

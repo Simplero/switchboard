@@ -917,7 +917,7 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         let text = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
         SBFiles.queue.async {
             let path = SBPaths.data + "/browser.log"
-            if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
+            if let h = FileHandle(forWritingAtPath: path) { h.appendSafely(Data(text.utf8)); try? h.close() }
             else { FileManager.default.createFile(atPath: path, contents: Data(text.utf8)) }
         }
     }

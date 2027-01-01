@@ -151,7 +151,8 @@ final class SBReviewRecorder: NSObject {
             fail("The screen could not be recorded: \(error.localizedDescription)")
             return
         }
-        guard let scw = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
+        guard let wid = CGWindowID(exactly: window.windowNumber), wid > 0,
+              let scw = content.windows.first(where: { $0.windowID == wid }) else {
             fail("The browser's window is not on screen.")
             return
         }

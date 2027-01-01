@@ -1100,11 +1100,19 @@ final class SessionsWebView: WKWebView {
     /// ⌘V, ⌘C, ⌘X, ⌘A go straight to the page when it has the keyboard. Through the
     /// menu, ⌘V did not reach the new-session form. A paste with files or a picture on the
     /// clipboard attaches them to the open form (by their paths; a picture is saved as a file).
+    /// The last ⌘ arrow key sent to the new-session form (see performKeyEquivalent).
+    private static var arrowSent: (timestamp: TimeInterval, keyCode: UInt16)?
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // ⌘ with an arrow (and ⇧ to select) in the open new-session form: it moves in the text,
         // not to another session or tab.
         if Self.newFormOpen, event.type == .keyDown, hasKeyboard,
            event.modifierFlags.contains(.command), (123...126).contains(event.keyCode) {
+            // Once per key press: a key the page does not take comes back from WebKit through the
+            // window as a key equivalent, and a keyDown from here again was a loop that ended the
+            // app (AppKit's _enumeratingSubviewsCount assertion; the page pane's twin, 2026-11-29).
+            if let last = Self.arrowSent, last.timestamp == event.timestamp, last.keyCode == event.keyCode { return true }
+            Self.arrowSent = (event.timestamp, event.keyCode)
             keyDown(with: event)
             return true
         }

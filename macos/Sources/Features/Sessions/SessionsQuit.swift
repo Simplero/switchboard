@@ -345,7 +345,7 @@ final class SessionsQuit: ObservableObject {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(text)\n"
         let path = SBPaths.data + "/quit.log"
         if let h = FileHandle(forWritingAtPath: path) {
-            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+            h.appendSafely(Data(line.utf8)); try? h.close()
         } else {
             FileManager.default.createFile(atPath: path, contents: Data(line.utf8))
         }

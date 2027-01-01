@@ -126,11 +126,10 @@ enum SBLocalTmux {
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return "" }
-        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: killer)
+        let killer = SBKillTimer(p, after: 3)
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        killer.cancel()
+        killer.done()
         return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : ""
     }
 }

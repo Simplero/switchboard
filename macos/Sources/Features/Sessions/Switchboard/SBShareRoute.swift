@@ -257,9 +257,8 @@ enum SBShareRoute {
         guard let d = try? JSONSerialization.data(withJSONObject: f, options: [.sortedKeys]) else { return }
         let line = d + Data("\n".utf8)
         if let h = FileHandle(forWritingAtPath: logPath) {
-            h.seekToEndOfFile()
-            h.write(line)
-            h.closeFile()
+            h.appendSafely(line)
+            try? h.close()
         } else {
             FileManager.default.createFile(atPath: logPath, contents: line)
         }

@@ -143,16 +143,20 @@ final class SessionHistory {
     var canGoBack: Bool { backTarget != nil }
     var canGoForward: Bool { forwardTarget != nil }
     /// Where back and forward go: the nearest session that still runs.
-    var backTarget: String? { back.last { $0 != current && isOpen($0) } }
-    var forwardTarget: String? { forward.first(where: isOpen) }
+    /// Demo mode (SBDemo): none, so no real session name shows on the buttons or in their menus.
+    var backTarget: String? { SBDemo.active ? nil : back.last { $0 != current && isOpen($0) } }
+    var forwardTarget: String? { SBDemo.active ? nil : forward.first(where: isOpen) }
+
+    /// Demo mode turned on or off: the buttons show it.
+    func demoChanged() { announced = ""; announce() }
 
     func goBack(_ via: String = "back") {
-        guard let i = back.lastIndex(where: { $0 != current && isOpen($0) }) else { return }
+        guard !SBDemo.active, let i = back.lastIndex(where: { $0 != current && isOpen($0) }) else { return }
         jump(toBack: i, via: via)
     }
 
     func goForward(_ via: String = "forward") {
-        guard let i = forward.firstIndex(where: isOpen) else { return }
+        guard !SBDemo.active, let i = forward.firstIndex(where: isOpen) else { return }
         jump(toForward: i, via: via)
     }
 
@@ -276,6 +280,7 @@ final class SessionHistory {
     /// buttons' menus list them: (title, closed, index in back or forward). Sessions that are gone
     /// from the sidebar are left out.
     func entries(back isBack: Bool, max: Int = 20) -> [(title: String, closed: Bool, index: Int)] {
+        if SBDemo.active { return [] }
         let rows = SessionsStore.shared.payload?.s ?? []
         let list = isBack ? Array(back.enumerated().reversed()) : Array(forward.enumerated())
         var out: [(String, Bool, Int)] = []
@@ -303,7 +308,7 @@ final class SessionHistory {
             }
             menu.addItem(.separator())
         }
-        if let c = current, let t = title(c) {
+        if !SBDemo.active, let c = current, let t = title(c) {
             let item = build(t, true) {}
             item.isEnabled = false
             menu.addItem(item)

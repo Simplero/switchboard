@@ -862,8 +862,14 @@ class AppDelegate: NSObject,
         _ = TerminalController.newTab(ghostty, from: window, withBaseConfig: config)
     }
 
-    private func setDockBadge() {
+    func setDockBadge() {
         // (Always on the main thread: both callers dispatch to it.)
+        // Switchboard demo mode (SBDemo): no count of the real terminals' bells.
+        if SBDemo.active {
+            NSApp.dockTile.badgeLabel = nil
+            NSApp.dockTile.display()
+            return
+        }
         let pinned = MainActor.assumeIsolated { Switchboard.shared.pinnedWorkspaces() }
         let bellCount = NSApp.windows
             .compactMap { $0.windowController as? BaseTerminalController }
@@ -1123,6 +1129,11 @@ class AppDelegate: NSObject,
     }
 
     @IBAction func toggleQuickTerminal(_ sender: Any) {
+        // Switchboard demo mode (SBDemo): the quick terminal (a real one) does not show.
+        if SBDemo.active {
+            if quickControllerInitialized, quickController.visible { quickController.animateOut() }
+            return
+        }
         quickController.toggle()
     }
 

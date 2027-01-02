@@ -177,6 +177,8 @@ final class SessionsStore: ObservableObject {
     /// its window yet: the keys wait for it (at most 1.5 s), in order. Before, the window took
     /// them and they were lost. True: the key waits (the monitor drops it for now).
     private func strayKey(_ e: NSEvent) -> Bool {
+        // Demo mode (SBDemo): no terminal takes the keyboard, so no key waits for one.
+        guard !SBDemo.shared.on else { return false }
         // Keys that came after held ones wait behind them, so the order stays.
         if !heldKeys.isEmpty, !e.modifierFlags.contains(.command) {
             heldKeys.append(e)
@@ -371,6 +373,9 @@ final class SessionsStore: ObservableObject {
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            // Demo mode: only the keys that change what shows (SBDemo.allows). The rest could
+            // close, start or type into a real session: they go nowhere.
+            if SBDemo.shared.on, !SBDemo.allows(event) { return nil }
             // The new-session form is open and has the keyboard: every key is for the form
             // (⌘↑ ⌘↓ ⌘← ⌘→ move in the text), none switches sessions.
             let page = SessionsWeb.shared.webView
@@ -557,6 +562,7 @@ final class SessionsStore: ObservableObject {
 
     /// A new session with a plain shell, in the folder of the terminal you are in.
     func newShellSession() {
+        guard !SBDemo.shared.on else { return }
         let pwd = (NSApp.keyWindow?.windowController as? BaseTerminalController)?.focusedSurface?.pwd
         send(["op": "new_shell", "cwd": pwd ?? "~"])
     }
@@ -779,7 +785,13 @@ struct SessionsSidebarContainer<Content: View>: View {
     }
 
     var body: some View {
-        if enabled { withSidebar } else { content }
+        if enabled { withSidebar } else {
+            // The quick terminal: demo mode hides it; if it shows anyway, a cover is over it.
+            ZStack {
+                content
+                if demo.on { SBDemoCover() }
+            }
+        }
     }
 
     private var withSidebar: some View {
@@ -1019,6 +1031,9 @@ struct SessionsSidebarContainer<Content: View>: View {
                     if let k = demo.on ? demo.openKey : peers.openKey ?? convKey {
                         SessionsWebSidebar(page: SessionsWeb.conv, convKey: k)
                             .background(Color(nsColor: .windowBackgroundColor))
+                    } else if demo.on {
+                        // Demo mode with no demo session: a plain cover, never the real terminal.
+                        SBDemoCover()
                     }
                 }
             }

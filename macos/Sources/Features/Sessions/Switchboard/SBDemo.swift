@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import WebKit
 
 /// Demo mode: for a video or a public link. Everything a camera can see comes from one file,
@@ -23,7 +24,13 @@ final class SBDemo: ObservableObject {
     /// The bundled file and pictures (Pages/switchboard-demo*.…).
     static let bundledName = "switchboard-demo"
 
-    @Published private(set) var on = false
+    @Published private(set) var on = false { didSet { Self.active = on } }
+    /// The same as `on`, for code that is not on the main actor (a terminal's keys and focus, the
+    /// Dock badge, notifications).
+    nonisolated(unsafe) static var active = false
+    /// One more each time demo mode turns on or off: work started before then (a card's delayed
+    /// check-off) sees the number changed and does nothing.
+    private(set) var gen = 0
     /// The demo session in front (its conversation shows in place of the terminal).
     @Published private(set) var openKey: String?
 
@@ -57,24 +64,79 @@ final class SBDemo: ObservableObject {
 
     /// Turn it on (read the file again) or off. The answer: whether it worked, and why not.
     func set(_ value: Bool, file: String? = nil) -> (ok: Bool, message: String) {
+        var problem: String?
         if value {
-            if let problem = load(file) { return (false, problem) }
+            // A file that cannot be read still turns demo mode on, with no sessions: an empty
+            // cover shows, never the real terminal.
+            problem = load(file)
+            if problem != nil { clear() }
             if !(openKey.map { k in rows.contains { $0["k"] as? String == k } } ?? false) {
                 let front = (top["front"] as? String).map { "demo:" + $0 }
                 openKey = rows.first { $0["k"] as? String == front }?["k"] as? String ?? rows.first?["k"] as? String
             }
+            let was = on
             on = true
+            gen += 1
+            if !was { hideRealWindows() }
         } else {
             guard on else { return (true, "Demo mode is off.") }
             on = false
+            gen += 1
         }
         refreshAll()
+        if let problem { return (false, "Demo mode is on with no sessions: \(problem)") }
         return (true, on ? "Demo mode is on: \(rows.count) sessions, \(items.count) cards, from \(path)." : "Demo mode is off.")
+    }
+
+    /// No demo data (the file could not be read).
+    private func clear() {
+        top = [:]
+        rows = []; items = []; convs = [:]; mapPos = [:]
+        board = ["cols": [[String: Any]](), "cards": [String: Any](), "collapsed": [String]()]
+        boardRev += 1; mapRev += 1; reviewRev += 1
+        openKey = nil
+    }
+
+    /// Popped-out browser windows that demo mode hid, to show again when it turns off.
+    private var hiddenWindows: [NSWindow] = []
+
+    /// Demo mode turns on: what shows real sessions outside the main window goes away.
+    private func hideRealWindows() {
+        // The browsers popped out into windows of their own (they show real pages).
+        hiddenWindows = SessionsDocPanes.shared.browsers.values.compactMap { b in b.popped ? b.popWindow : nil }.filter(\.isVisible)
+        for w in hiddenWindows { w.orderOut(nil) }
+        // The quick terminal (a real terminal with no cover).
+        if let ad = NSApp.delegate as? AppDelegate, ad.quickControllerInitialized, ad.quickController.visible {
+            ad.quickController.animateOut()
+        }
     }
 
     /// Every page and window shows the demo data now, or the real data again.
     private func refreshAll() {
         jsonCache = nil
+        // An enlarged screenshot of the other mode closes.
+        SBReviewZoom.current?.close()
+        // No real terminal has the keyboard while demo mode is on; after, the session in front gets it back.
+        for w in NSApp.windows {
+            if on, w.firstResponder is Ghostty.SurfaceView { w.makeFirstResponder(nil) }
+        }
+        if !on {
+            for w in hiddenWindows { w.orderFront(nil) }
+            hiddenWindows = []
+            // After the demo conversation leaves the window (the next layout).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard !self.on, let w = NSApp.keyWindow, let c = w.windowController as? BaseTerminalController, let v = c.focusedSurface,
+                      w.firstResponder == nil || w.firstResponder === w else { return }
+                w.makeFirstResponder(v)
+            }
+        }
+        // The Board and the Map load again, so they keep nothing of the other mode.
+        SessionsDocPanes.demoToggled()
+        // The sidebar: no search results of the other mode, and the drafts of the real New session
+        // form and reply box put away (and back after).
+        stashDrafts()
+        SessionHistory.shared.demoChanged()
+        (NSApp.delegate as? AppDelegate)?.setDockBadge()
         Switchboard.shared.demoChanged()
         SessionsWeb.shared.setFocus(SessionsStore.shared.focusedSurfaceID)
         SessionsWeb.banner.refreshContext()
@@ -84,6 +146,20 @@ final class SBDemo: ObservableObject {
         }
         SessionsDocPanes.shared.pushTools()
         for c in TerminalController.all { c.demoTitleChanged() }
+    }
+
+    /// Demo on: the sidebar's search and the drafts of the New session form and the reply box are
+    /// put away in the pages; demo off: the drafts come back (the search stays empty).
+    private func stashDrafts() {
+        let folder = ((top["folders"] as? [String])?.first ?? "~/code").replacingOccurrences(of: "'", with: "")
+        let side = on
+            ? "if (typeof clearSearch === 'function'){ if (!window.__sbDemoDraft) window.__sbDemoDraft = {m: nfMsg.value, n: nfName.value, f: nf.files.slice(), s: nf.sent, cwd: newCwd}; if (nf.open) closeNew(false); nfMsg.value = ''; nfName.value = ''; nf.files = []; nf.sent = null; newCwd = '\(folder)'; clearSearch(); render(); }"
+            : "if (typeof clearSearch === 'function'){ const d = window.__sbDemoDraft; window.__sbDemoDraft = null; if (nf.open) closeNew(false); if (d){ nfMsg.value = d.m; nfName.value = d.n; nf.files = d.f; nf.sent = d.s; newCwd = d.cwd; } clearSearch(); render(); }"
+        SessionsWeb.shared.webView.evaluateJavaScript(side)
+        let conv = on
+            ? "if (typeof input !== 'undefined'){ if (window.__sbDemoDraft == null) window.__sbDemoDraft = input.value; input.value = ''; input.dispatchEvent(new Event('input')); }"
+            : "if (typeof input !== 'undefined' && window.__sbDemoDraft != null){ input.value = window.__sbDemoDraft; window.__sbDemoDraft = null; input.dispatchEvent(new Event('input')); }"
+        SessionsWeb.conv.webView.evaluateJavaScript(conv)
     }
 
     // MARK: Reading the file
@@ -227,6 +303,8 @@ final class SBDemo: ObservableObject {
         for l in logins {
             let name = l["name"] as? String ?? "Work"
             let d = "~/.claude-" + name.lowercased().replacingOccurrences(of: " ", with: "-")
+            // Two logins with the same folder (Work and work): the first one counts.
+            guard use[d] == nil else { continue }
             loginList.append(["d": d, "lg": name])
             var u: [String: Any] = ["at": Int(base)]
             if let p = (l["week"] as? NSNumber)?.intValue {
@@ -262,7 +340,7 @@ final class SBDemo: ObservableObject {
             "v": 1, "at": Int(now), "hub": NSNull(),
             "classes": ["Management", "Brain", "Work", "Machine"], "labels": ["later", "ui", "security", "review"],
             "boardCols": ((board["cols"] as? [[String: Any]]) ?? []).compactMap { c in (c["id"] as? String).map { ["i": $0, "n": c["name"] as? String ?? "Column"] } },
-            "spares": Dictionary(uniqueKeysWithValues: loginList.map { ($0["d"] as! String, ["lg": $0["lg"]!, "ready": true, "warming": false] as [String: Any]) }),
+            "spares": Dictionary(loginList.map { ($0["d"] as? String ?? "", ["lg": $0["lg"] ?? "", "ready": true, "warming": false] as [String: Any]) }, uniquingKeysWith: { a, _ in a }),
             "logins": loginList, "folders": (top["folders"] as? [String]) ?? ["~/code/simplero"], "tmux": false,
             "machines": machines.compactMap { m -> [String: Any]? in
                 guard let n = m["name"] as? String, n != "mac" else { return nil }
@@ -336,6 +414,8 @@ final class SBDemo: ObservableObject {
 
     /// The pages show the change.
     private func changed(tools: Bool = true, review: Bool = false) {
+        // Never over the real sessions.
+        guard on else { return }
         jsonCache = nil
         let json = pagesJSON()
         SessionsWeb.shared.setData(json)
@@ -434,9 +514,13 @@ final class SBDemo: ObservableObject {
                 it["feedback"] = fb
             }
             // As a real send: "Sending…", then sent; then the card is checked off.
+            // Demo mode turned off (or on again) meanwhile: nothing more happens.
+            let g = gen
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard self.on, g == self.gen else { return }
                 SBReviewPane.sent(web, id, true, "Sent")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                    guard self.on, g == self.gen else { return }
                     if op == "quick" { self.update(id) { $0["kind"] = "working" } }
                     else { self.setStatus(id, "done", by: "you") }
                 }
@@ -455,7 +539,7 @@ final class SBDemo: ObservableObject {
     }
 
     private func update(_ id: String, _ f: (inout [String: Any]) -> Void) {
-        guard let i = items.firstIndex(where: { $0["id"] as? String == id }) else { return }
+        guard on, let i = items.firstIndex(where: { $0["id"] as? String == id }) else { return }
         f(&items[i])
         items[i]["updated"] = Int(now)
         reviewRev += 1
@@ -476,6 +560,27 @@ final class SBDemo: ObservableObject {
         return FileManager.default.fileExists(atPath: p) ? p : nil
     }
 
+    // MARK: Keys
+
+    /// Demo mode: may this key act? The keys that only change what shows do: the sidebar (⌘S), the
+    /// Board (⌘⇧B), the Map (⌘⇧I), the review list (⌘⇧L), In this session (⌘I), search (⌘O ⌘P),
+    /// the columns (⌘1 ⌘2), ⌘ arrows, and the editing keys of a text field. Every other ⌘ or ⌃ key
+    /// is dropped: it could close, start or type into a real session (⌘⇧W, ⌥⌘N, ⌘T, ⌘W, ⌘⇧O…).
+    static func allows(_ e: NSEvent) -> Bool {
+        let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = e.charactersIgnoringModifiers?.lowercased() ?? ""
+        // Plain typing (with ⇧ or ⌥ too): to the page that has the keyboard. No terminal can have it.
+        if !mods.contains(.command) && !mods.contains(.control) { return true }
+        // ⌃ and a letter: a text field's caret keys (⌃A ⌃E…). Not ⌃1…⌃9 (the pins) or ⌃⇥ (the tabs).
+        if mods == .control || mods == [.control, .shift] { return key.count == 1 && key.first!.isLetter }
+        if mods == .command {
+            if (123...126).contains(e.keyCode) { return true }
+            return ["s", "i", "o", "p", "1", "2", "a", "c", "v", "x", "z", "q", "h", "m", "`"].contains(key)
+        }
+        if mods == [.command, .shift] { return ["b", "i", "l", "z"].contains(key) }
+        return false
+    }
+
     // MARK: For checks (GET /sb/demo)
 
     func check() -> [String: Any] {
@@ -485,5 +590,16 @@ final class SBDemo: ObservableObject {
             o["cardStates"] = items.map { ["id": $0["id"] ?? "", "kind": $0["kind"] ?? "", "status": $0["status"] ?? ""] }
         }
         return o
+    }
+}
+
+
+/// Demo mode with no demo session to show: a plain cover over the terminal, so the real one never shows.
+struct SBDemoCover: View {
+    var body: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            Text("No demo session").foregroundStyle(.secondary)
+        }
     }
 }

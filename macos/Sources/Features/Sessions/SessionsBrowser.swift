@@ -330,7 +330,7 @@ final class SessionBrowser: ObservableObject {
     func newTab(engine: DocPage.Engine? = nil) {
         let page = DocPage(engine: engine)
         add(page)
-        if popped { popWindow?.makeKeyAndOrderFront(nil) }
+        if popped { frontPopWindow() }
         focusAddress()
     }
 
@@ -443,14 +443,23 @@ final class SessionBrowser: ObservableObject {
 
     /// "Open in browser" (⌘⇧O): the page in front opens in your own browser; its tab stays.
     func openFrontInSystemBrowser() {
+        // Demo mode (SBDemo): the hidden real page does not open (⌘⇧O).
+        guard !SBDemo.active else { return }
         guard let u = front?.liveURL ?? front?.url, u.absoluteString != "about:blank" else { return }
         SessionsLinkOpener.openInSystemBrowser(u)
     }
 
     // MARK: Bigger, pop out
 
+    /// Its window of its own to the front. Demo mode (SBDemo): it stays hidden (it shows real pages).
+    func frontPopWindow() {
+        guard !SBDemo.active else { return }
+        popWindow?.makeKeyAndOrderFront(nil)
+    }
+
     func popOut() {
-        if popped { popWindow?.makeKeyAndOrderFront(nil); return }
+        guard !SBDemo.active else { return }
+        if popped { frontPopWindow(); return }
         guard isOpen else { return }
         big = false
         let main = SessionsAPI.windows(ofWorkspace: ws).first ?? SessionsAPI.mainWindow()
@@ -633,7 +642,7 @@ final class SessionBrowser: ObservableObject {
         }
         noteShown = true
         noteFolded = false
-        if popped { popWindow?.makeKeyAndOrderFront(nil) }
+        if popped { frontPopWindow() }
         focusNote()
     }
 
@@ -1053,7 +1062,7 @@ extension SessionsDocPanes {
             if b.hidden || over {
                 if over { tool = nil }
                 b.setHidden(false)
-                if b.popped { b.popWindow?.makeKeyAndOrderFront(nil) }
+                if b.popped { b.frontPopWindow() }
             } else {
                 b.setHidden(true)
             }
@@ -1084,7 +1093,7 @@ extension SessionsDocPanes {
         if tool != nil && tool != SBToolPage.Kind.session.rawValue { tool = nil }
         b.setHidden(false)
         if b.isOpen {
-            if b.popped { b.popWindow?.makeKeyAndOrderFront(nil) }
+            if b.popped { b.frontPopWindow() }
             b.focusAddress()
         } else {
             b.newTab()

@@ -113,9 +113,20 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         webView.callPage("SB", "setData", json: [json, String(decoding: e, as: UTF8.self)])
     }
 
+    /// Demo mode turned on or off: the Board and the Map load again, so no state of the other mode
+    /// stays in them. Until the new page is ready, a save from the old page is refused: it could
+    /// put demo data over board.json or map.json.
+    func demoToggled() {
+        guard kind == .board || kind == .map else { return }
+        loaded = false
+        webView.reload()
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         let store = SessionsStore.shared
+        // A page from before demo mode turned on or off (it loads again): it saves nothing.
+        if (type == "board" || type == "map") && !loaded { return }
         // Demo mode (SBDemo): the Board and the Map change only in memory; nothing acts on a real session.
         if SBDemo.shared.on {
             switch type {
@@ -292,6 +303,8 @@ final class SBBoard {
 
     /// Only what a board has: columns (id, name, color), cards by session key, folded columns.
     func save(_ state: [String: Any]) {
+        // Demo mode: the real file never gets demo data.
+        guard !SBDemo.shared.on else { return }
         rev += 1
         guard let cols = state["cols"] as? [[String: Any]], !cols.isEmpty else { return }
         let clean: [[String: Any]] = cols.prefix(12).compactMap { c in
@@ -494,6 +507,8 @@ final class SBMap {
 
     /// Only what a map has: whole tiles by session key, at most 3,000 (the oldest go first).
     func save(_ state: [String: Any]) {
+        // Demo mode: the real file never gets demo data.
+        guard !SBDemo.shared.on else { return }
         rev += 1
         var pos: [String: [String: Int]] = [:]
         for (k, v) in (state["pos"] as? [String: Any]) ?? [:] {
@@ -576,6 +591,11 @@ extension SessionsDocPanes {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             page.webView.window?.makeFirstResponder(page.webView)
         }
+    }
+
+    /// Demo mode turned on or off: every Board and Map page made so far loads again.
+    static func demoToggled() {
+        for p in made.values { p.demoToggled() }
     }
 
     /// The sessions changed: the open tool pages get them.

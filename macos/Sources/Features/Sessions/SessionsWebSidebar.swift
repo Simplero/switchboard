@@ -399,7 +399,12 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         // Demo mode: a click goes to a demo session; what would change or start a real one does nothing.
         if SBDemo.shared.on {
             switch type {
-            case "ready", "convFocus", "wide", "colsWidth", "blur", "nav", "pageMenu": break
+            case "ready", "convFocus", "wide", "colsWidth", "nav", "pageMenu": break
+            case "blur":
+                // Esc in the search box: the keyboard goes to the demo conversation, never to a real terminal.
+                let c = SessionsWeb.conv.webView
+                if let w = c.window, w === webView.window { w.makeFirstResponder(c) } else { webView.window?.makeFirstResponder(nil) }
+                return
             case "open", "peerOpen":
                 if let k = body["k"] as? String { SBDemo.shared.open(k) }
                 return
@@ -1255,7 +1260,10 @@ final class SessionsWebView: WKWebView {
 /// Files for a new session's first message.
 enum SessionsAttachments {
     /// Pictures you paste are saved here; Claude reads them by their path.
-    static var folder: String { SBPaths.data + "/attachments" }
+    /// Demo mode (SBDemo): a folder in the temporary folder, not the real one.
+    static var folder: String {
+        SBDemo.active ? (NSTemporaryDirectory() as NSString).appendingPathComponent("switchboard-demo-attachments") : SBPaths.data + "/attachments"
+    }
 
     /// The clipboard holds files or a picture (not only text).
     static func hasFiles(_ pb: NSPasteboard) -> Bool {

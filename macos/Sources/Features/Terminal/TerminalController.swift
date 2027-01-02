@@ -1487,6 +1487,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     @IBAction func closeTab(_ sender: Any?) {
         guard let window = window else { return }
+        // Demo mode (SBDemo): no real session or tab closes.
+        guard !SBDemo.active else { return }
         guard window.tabGroup?.windows.count ?? 0 > 1 else {
             closeWindow(sender)
             return
@@ -1603,6 +1605,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     @IBAction override func closeWindow(_ sender: Any?) {
         guard let window = window else { return }
+        // Demo mode (SBDemo): no real session closes (⌘⇧W, the menu).
+        guard !SBDemo.active else { return }
 
         // Switchboard: the window holds every session. "Close Window" (⌘⇧W, ⌥-click on the
         // close button) closes this session and its tabs, like cmux's Close Workspace.

@@ -235,7 +235,8 @@ extension Ghostty {
         private var eventMonitor: Any?
 
         // We need to support being a first responder so that we can get input events
-        override var acceptsFirstResponder: Bool { return true }
+        // Switchboard demo mode (SBDemo): no real terminal takes the keyboard, so no key reaches it.
+        override var acceptsFirstResponder: Bool { return !SBDemo.active }
 
         init(_ app: ghostty_app_t, baseConfig: SurfaceConfiguration? = nil, uuid: UUID? = nil) {
             self.markedText = NSMutableAttributedString()
@@ -867,6 +868,7 @@ extension Ghostty {
         // MARK: - NSView
 
         override func becomeFirstResponder() -> Bool {
+            if SBDemo.active { return false }
             let result = super.becomeFirstResponder()
             if result { focusDidChange(true) }
             return result
@@ -1154,6 +1156,8 @@ extension Ghostty {
         }
 
         override func keyDown(with event: NSEvent) {
+            // Demo mode (SBDemo): a key that got here anyway goes nowhere.
+            if SBDemo.active { return }
             guard let surface = self.surface else {
                 self.interpretKeyEvents([event])
                 return
@@ -1364,6 +1368,7 @@ extension Ghostty {
             // We only care about key down events. It might not even be possible
             // to receive any other event type here.
             guard event.type == .keyDown else { return false }
+            if SBDemo.active { return false }
 
             // Only process events if we're focused. Some key events like C-/ macOS
             // appears to send to the first view in the hierarchy rather than the
@@ -1834,6 +1839,8 @@ extension Ghostty {
 
         /// Show a user notification and associate it with this surface
         func showUserNotification(title: String, body: String, requireFocus: Bool = true) {
+            // Demo mode (SBDemo): a real terminal's title and text never show.
+            guard !SBDemo.active else { return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.subtitle = self.title

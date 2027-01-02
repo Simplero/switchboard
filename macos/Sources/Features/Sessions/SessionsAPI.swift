@@ -820,7 +820,7 @@ final class SessionsAPI {
             // {"open": "<demo session id>"}: that demo session in front.
             if let on = req.json["on"] as? Bool {
                 let r = SBDemo.shared.set(on, file: req.json["file"] as? String)
-                guard r.ok else { return (400, ["ok": false, "error": r.message]) }
+                guard r.ok else { return (400, ["ok": false, "error": r.message, "on": SBDemo.shared.on]) }
             }
             if let k = req.json["open"] as? String { SBDemo.shared.open(k.hasPrefix("demo:") ? k : "demo:" + k) }
             var out = SBDemo.shared.check()

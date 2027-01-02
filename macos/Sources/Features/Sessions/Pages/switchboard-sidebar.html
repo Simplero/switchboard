@@ -49,6 +49,8 @@ button{font:inherit;color:inherit;cursor:default}
    the Deploy words with "…". The login cards wrap to the next line first. */
 #newdep{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:100%}
 #newdep > .newbtn.big{flex:none}
+/* "+ New"; only "+" when the row has no room for the word (Calvin, 2027-01-01: "just "+" if we need the space"). */
+@container (max-width: 330px){ #newdep > .newbtn.big .nw{display:none} #newdep > .newbtn.big .plus{margin:0} }
 #deprow{display:flex;align-items:center;gap:6px;min-width:0}
 .depbtn{max-width:100%;min-width:0;flex:0 1 auto;padding:6px 10px;font-size:13px;border-radius:8px}
 .depbtn .w{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -111,13 +113,14 @@ button{font:inherit;color:inherit;cursor:default}
    an empty dashed track. Its tooltip says each in words. Nothing to click; right-click hides it.
    It comes after the buttons' group, not in it: when the row has no room for it, it goes to a line
    of its own instead of cutting Deploy's words; its letters always show. */
-.mlbtn{cursor:default;min-height:31px;column-gap:10px}
+/* The machines stack, one bar per line (Calvin, 2027-01-01: "stack these to use space better"). */
+.mlbtn{cursor:default;min-height:31px;grid-template-columns:auto;padding:3px 8px}
 .mlbtn:hover{background:var(--sunk)}
 .mlbtn:hover .ut{background:var(--line2)}
 .mlbtn .ul{width:23px}
 .limbtn.mlbtn .ub.over .uf{background:var(--alert)}
 .mlbtn .ub.over .ut::after{content:"!";position:absolute;right:-6px;top:-3px;font-size:10px;line-height:10px;font-weight:800;color:var(--alert)}
-@container (max-width: 383px){ .limbtn.mlbtn{column-gap:10px} .limbtn.mlbtn .ul{display:block} .limbtn.mlbtn .ut{width:22px} }
+@container (max-width: 383px){ .limbtn.mlbtn .ul{display:block} .limbtn.mlbtn .ut{width:22px} }
 /* The cards: Claude logins on one row, the other agents on the next, at most five to a row.
    It opens under the button, over the list, and may be wider than the sidebar (wideOn). */
 #limpop{position:absolute;left:10px;z-index:21;background:var(--surface);border:1px solid var(--line2);border-radius:12px;
@@ -2106,7 +2109,7 @@ function renderNow(){
   // Not while the mouse button is down: a row rebuilt under the mouse loses the click.
   if (drag || pressing || pinDrag?.on){ renderLater = true; return; }
   const dep = data.dep || [];
-  setHTML($('#newbtns'), `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
+  setHTML($('#newbtns'), `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" aria-label="New session" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span><span class="nw">New</span></button>`
     + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + wipBtnHTML() + limBtnHTML() + `</span>` + mlBtnHTML());
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();

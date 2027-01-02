@@ -216,7 +216,9 @@ final class SessionsAPI {
                         let pg = req.json["page"] as? String
                         let page = pg == "banner" ? SessionsWeb.banner : pg == "conv" ? SessionsWeb.conv : SessionsWeb.shared
                         // "review": the review list's page in the pane (made if it was not yet).
-                        let web: WKWebView = pg == "review" ? SBReviewPane.shared.dockPage.webView : page.webView
+                        // "session": In this session (⌘I), when it was opened.
+                        let web: WKWebView = pg == "review" ? SBReviewPane.shared.dockPage.webView
+                            : pg == "session" ? (SessionsDocPanes.madeToolPage(.session)?.webView ?? page.webView) : page.webView
                         if let pid = req.json["pane"] as? String, let view = SessionsAPI.surface(id: pid),
                            let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
                            let doc = SessionsDocPanes.shared.pages[controller.sessionsWorkspace] {

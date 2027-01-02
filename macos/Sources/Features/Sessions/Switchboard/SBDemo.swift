@@ -374,7 +374,8 @@ final class SBDemo: ObservableObject {
     func convSend(_ k: String, _ text: String) -> [String: Any] {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, convs[k] != nil else { return ["ok": true, "message": ""] }
-        convs[k]?.append(["id": "\(k)#you\(convs[k]!.count)", "r": "you", "x": t, "at": Int(now)])
+        let n = convs[k]?.count ?? 0
+        convs[k]?.append(["id": "\(k)#you\(n)", "r": "you", "x": t, "at": Int(now)])
         return ["ok": true, "message": "Sent"]
     }
 

@@ -585,6 +585,9 @@ final class SBDemo: ObservableObject {
 
     func check() -> [String: Any] {
         var o: [String: Any] = ["on": on, "path": path, "open": openKey ?? NSNull(), "sessions": rows.count, "cards": items.count]
+        // Whether a real terminal has the keyboard in any window (never while demo mode is on).
+        o["terminalHasKeyboard"] = NSApp.windows.contains { $0.firstResponder is Ghostty.SurfaceView }
+        o["gen"] = gen
         if on {
             o["names"] = rows.compactMap { $0["n"] as? String }
             o["cardStates"] = items.map { ["id": $0["id"] ?? "", "kind": $0["kind"] ?? "", "status": $0["status"] ?? ""] }

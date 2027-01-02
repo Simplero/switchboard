@@ -196,16 +196,18 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         }
         var ctx: [String: Any] = ["surfaces": surfaces, "tabs": tabs, "board": SBBoard.shared.summary,
                                   "conv": Array(SBConvView.shared.on).sorted()]
+        // Demo mode: the panel is about the demo session in front; no real tab, terminal or update shows.
+        if SBDemo.shared.on { ctx = SBDemo.shared.bannerContext() }
         // Another machine's session in front (SBPeers): the panel is about it, not the terminal under it.
-        if let p = SBPeers.shared.panelContext() { ctx["peer"] = p }
+        if !SBDemo.shared.on, let p = SBPeers.shared.panelContext() { ctx["peer"] = p }
         // The session's browser while it is hidden (⌘B): the panel offers it again, with its tab count.
-        if let ws = (shown?.windowController as? TerminalController)?.sessionsWorkspace,
+        if !SBDemo.shared.on, let ws = (shown?.windowController as? TerminalController)?.sessionsWorkspace,
            let b = SessionsDocPanes.shared.browsers[ws], b.isOpen, b.hidden {
             ctx["browser"] = ["tabs": b.tabs.count]
         }
         let v = SessionsVersion.shared
         // "busy": a quit or restart runs (SessionsQuit): the panel's Update button is off.
-        if v.updateAvailable { ctx["update"] = ["running": v.runningBuild, "installed": v.installedBuild, "busy": SessionsQuit.shared.busy] }
+        if v.updateAvailable && !SBDemo.shared.on { ctx["update"] = ["running": v.runningBuild, "installed": v.installedBuild, "busy": SessionsQuit.shared.busy] }
         guard let data = try? JSONSerialization.data(withJSONObject: ctx, options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8) else { return }
         if json == lastContext { return }
@@ -257,6 +259,8 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     }
 
     func setFocus(_ id: String?) {
+        // Demo mode: the demo session in front is the one the sidebar marks.
+        let id = SBDemo.shared.on ? SBDemo.shared.frontSurface : id
         let arg = id.map { "'\($0)'" } ?? "null"
         webView.evaluateJavaScript("window.Sessions && Sessions.setFocus(\(arg))")
     }
@@ -298,6 +302,18 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         guard let body = message.body as? [String: Any] else { replyHandler(nil, nil); return }
+        if SBDemo.shared.on {
+            // Demo mode: the demo conversation and search; nothing goes to a terminal.
+            let demo = SBDemo.shared
+            switch body["type"] as? String ?? "" {
+            case "conv": replyHandler(demo.convItems(body["k"] as? String ?? "", fresh: body["fresh"] as? Bool == true), nil)
+            case "convSend": replyHandler(demo.convSend(body["k"] as? String ?? "", body["text"] as? String ?? ""), nil)
+            case "search": replyHandler(demo.search((body["q"] as? String ?? "").trimmingCharacters(in: .whitespaces)), nil)
+            case "pasteFiles": replyHandler(["paths": [String]()], nil)
+            default: replyHandler(["ok": true, "message": ""], nil)
+            }
+            return
+        }
         if body["type"] as? String == "pasteFiles" {
             // A paste in the new-session form with files or a picture in it: their paths.
             replyHandler(["paths": SessionsAttachments.fromPasteboard(.general)], nil)
@@ -380,6 +396,16 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         let store = SessionsStore.shared
+        // Demo mode: a click goes to a demo session; what would change or start a real one does nothing.
+        if SBDemo.shared.on {
+            switch type {
+            case "ready", "convFocus", "wide", "colsWidth", "blur", "nav", "pageMenu": break
+            case "open", "peerOpen":
+                if let k = body["k"] as? String { SBDemo.shared.open(k) }
+                return
+            default: return
+            }
+        }
         switch type {
         case "ready":
             pageReady()

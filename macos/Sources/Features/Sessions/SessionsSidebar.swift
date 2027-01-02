@@ -678,6 +678,8 @@ final class SessionsStore: ObservableObject {
 
     /// Open a session by its key (a search result may not be in the sidebar's data).
     func open(key k: String, via: String? = nil) {
+        // Demo mode (SBDemo): only demo sessions open; the real terminal stays as it is.
+        if SBDemo.shared.on { SBDemo.shared.open(k); return }
         if let via { SessionSwitchLog.because(via) }
         let e = Switchboard.shared.entry(k)
         open(key: k, name: e?.name ?? "This session", surface: e?.isOpen == true ? e?.surface_id : nil)
@@ -763,6 +765,7 @@ struct SessionsSidebarContainer<Content: View>: View {
     @ObservedObject private var conv = SBConvView.shared
     @ObservedObject private var peers = SBPeers.shared
     @ObservedObject private var review = SBReviewPane.shared
+    @ObservedObject private var demo = SBDemo.shared
     @State private var reviewDragStart: Double?
     let surfaceIDs: [String]
     /// Off for the quick terminal: the sidebar and panel belong to the session window.
@@ -957,7 +960,8 @@ struct SessionsSidebarContainer<Content: View>: View {
 
     /// The browser of this window's session, while it has tabs and is not in a window of its own.
     private var shownBrowser: SessionBrowser? {
-        guard let ws = sessionID, let b = panes.browsers[ws], b.isOpen, !b.popped, !b.hidden else { return nil }
+        // Demo mode: no real browser page shows.
+        guard !demo.on, let ws = sessionID, let b = panes.browsers[ws], b.isOpen, !b.popped, !b.hidden else { return nil }
         return b
     }
 
@@ -1011,7 +1015,8 @@ struct SessionsSidebarContainer<Content: View>: View {
                 ZStack {
                     content
                     // Or a session of another machine (SBPeers), which has no terminal here.
-                    if let k = peers.openKey ?? convKey {
+                    // Demo mode (SBDemo): the demo session's conversation always covers the terminal.
+                    if let k = demo.on ? demo.openKey : peers.openKey ?? convKey {
                         SessionsWebSidebar(page: SessionsWeb.conv, convKey: k)
                             .background(Color(nsColor: .windowBackgroundColor))
                     }
@@ -1019,7 +1024,7 @@ struct SessionsSidebarContainer<Content: View>: View {
             }
             // Changes or File: on the right, over the browser while open. In this session (⌘I) too
             // when the session has no browser showing; with one, it is a column of its own (below).
-            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .diff || kind == .file || (kind == .session && !sessionBeside) {
+            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), (kind == .diff || kind == .file) && !demo.on || (kind == .session && !sessionBeside) {
                 let alone = kind == .session
                 ResizeHandle { dx in
                     if alone {

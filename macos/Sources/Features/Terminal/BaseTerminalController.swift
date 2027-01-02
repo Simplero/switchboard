@@ -916,6 +916,13 @@ class BaseTerminalController: NSWindowController,
     private func applyTitleToWindow() {
         guard let window else { return }
 
+        // Switchboard's demo mode (SBDemo): no terminal title or path shows.
+        if SBDemo.shared.on {
+            window.title = "Switchboard"
+            window.representedURL = nil
+            return
+        }
+
         if let titleOverride {
             window.title = computeTitle(
                 title: titleOverride,
@@ -926,8 +933,15 @@ class BaseTerminalController: NSWindowController,
         window.title = lastComputedTitle
     }
 
+    /// Switchboard's demo mode went on or off: the window's title again.
+    func demoTitleChanged() {
+        applyTitleToWindow()
+        if !SBDemo.shared.on { pwdDidChange(to: focusedSurface?.pwd.map { URL(fileURLWithPath: $0) }) }
+    }
+
     func pwdDidChange(to: URL?) {
         guard let window else { return }
+        if SBDemo.shared.on { window.representedURL = nil; return }
 
         if derivedConfig.macosTitlebarProxyIcon == .visible {
             // Use the 'to' URL directly

@@ -20,7 +20,8 @@ final class SBReviewZoom: NSView {
     static func show(files: [String], at: Int, from web: WKWebView) {
         current?.close()
         let dir = URL(fileURLWithPath: SBPaths.data).appendingPathComponent("review", isDirectory: true)
-        let urls = files.filter { !$0.isEmpty && !$0.contains("/") && !$0.hasPrefix(".") }.map { dir.appendingPathComponent($0) }
+        let urls = files.filter { !$0.isEmpty && !$0.contains("/") && !$0.hasPrefix(".") }
+            .map { SBDemo.shared.shotPath($0).map(URL.init(fileURLWithPath:)) ?? dir.appendingPathComponent($0) }
         guard !urls.isEmpty else { return }
         let w = (web.window is NSPanel ? nil : web.window) ?? SessionsAPI.mainWindow() ?? web.window
         guard let w, let host = w.contentView?.superview ?? w.contentView else { return }

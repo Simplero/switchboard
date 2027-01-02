@@ -519,6 +519,8 @@ final class SBReviewList {
 
     /// Everything a page shows.
     func pageJSON() -> [String: Any] {
+        // Demo mode (SBDemo): the demo cards only.
+        if SBDemo.shared.on { return SBDemo.shared.reviewPage() }
         var sessions: [String: Any] = [:]
         for it in items { let k = currentKey(it.k); if sessions[k] == nil { sessions[k] = sessionInfo(k) } }
         var out: [String: Any] = ["rev": rev, "now": Int(Date().timeIntervalSince1970),
@@ -565,7 +567,7 @@ final class SBReviewList {
     }
 
     func pushAll() {
-        SBReviewPane.shared.waiting = waiting
+        SBReviewPane.shared.waiting = SBDemo.shared.on ? SBDemo.shared.waiting : waiting
         let all = pages.allObjects
         guard !all.isEmpty, let d = try? JSONSerialization.data(withJSONObject: pageJSON()) else { return }
         let js = "window.SBR && SBR.set(\(String(decoding: d, as: UTF8.self)))"

@@ -804,6 +804,28 @@ final class SessionsAPI {
                 Switchboard.shared.setTopicState(k, id, set.count > 1 ? set[1] as? String : nil)
             }
             return (200, Switchboard.shared.topicCheck(k, brief: req.json["brief"], turns: req.json["turns"] as? String))
+        case ("GET", "/sb/demo"):
+            // Demo mode (SBDemo): on or off, the file, the demo sessions and cards. ?full=1: also what
+            // each page gets (for page checks outside the app).
+            var out = SBDemo.shared.check()
+            if req.query["full"] == "1", SBDemo.shared.on {
+                out["payload"] = (try? JSONSerialization.jsonObject(with: Data(SBDemo.shared.pagesJSON().utf8))) ?? NSNull()
+                out["review"] = SBDemo.shared.reviewPage()
+                out["tools"] = SBDemo.shared.toolExtra(.map)
+                out["banner"] = SBDemo.shared.bannerContext()
+            }
+            return (200, out)
+        case ("POST", "/sb/demo"):
+            // {"on": true|false, "file": "/path/demo.json"}: demo mode on (the file read again) or off.
+            // {"open": "<demo session id>"}: that demo session in front.
+            if let on = req.json["on"] as? Bool {
+                let r = SBDemo.shared.set(on, file: req.json["file"] as? String)
+                guard r.ok else { return (400, ["ok": false, "error": r.message]) }
+            }
+            if let k = req.json["open"] as? String { SBDemo.shared.open(k.hasPrefix("demo:") ? k : "demo:" + k) }
+            var out = SBDemo.shared.check()
+            out["ok"] = true
+            return (200, out)
         case ("GET", "/sb/payload"):
             // For checks: what the sidebar gets now.
             return (200, Switchboard.shared.payloadObject())

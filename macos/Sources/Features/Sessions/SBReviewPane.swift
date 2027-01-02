@@ -120,6 +120,8 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
 
     /// {type: "review", op, …} from a list page (the pane, its window, or In this session).
     static func handle(_ body: [String: Any], web: WKWebView) {
+        // Demo mode (SBDemo): the demo cards; no message goes to a session.
+        if SBDemo.shared.on { SBDemo.shared.review(body, web: web); return }
         let list = SBReviewList.shared
         switch body["op"] as? String ?? "" {
         case "hello":
@@ -373,6 +375,15 @@ final class SBReviewShots: NSObject, WKURLSchemeHandler {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
         let name = url.lastPathComponent
+        // Demo mode: a demo card's picture, from the demo file's folder (no thumbnail is saved).
+        if let demo = SBDemo.shared.shotPath(name), let data = FileManager.default.contents(atPath: demo) {
+            let ext = (name as NSString).pathExtension.lowercased()
+            let mime = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"][ext] ?? "application/octet-stream"
+            task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+            task.didReceive(data)
+            task.didFinish()
+            return
+        }
         let path = SBPaths.data + "/review/" + name
         guard !name.hasPrefix("."), !name.contains("/"), FileManager.default.fileExists(atPath: path) else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return

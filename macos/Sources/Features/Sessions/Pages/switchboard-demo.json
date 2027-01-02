@@ -1,0 +1,274 @@
+{
+  "_about": "Switchboard demo mode (SBDemo.swift). Everything on screen comes from this file. Times are minutes ago. Pictures (\"shot\") are files in the same folder. Edit it, then POST /sb/demo {\"on\": true, \"file\": \"/path/to/this.json\"} to show it again.",
+  "front": "coach-playlists",
+  "columns": [
+    {"id": "now", "name": "Now", "color": "blue"},
+    {"id": "waiting", "name": "Waiting", "color": "yellow"},
+    {"id": "later", "name": "Later", "color": "violet"},
+    {"id": "shipped", "name": "Shipped", "color": "lime"}
+  ],
+  "logins": [
+    {"name": "Work", "week": 38, "fiveHour": 22, "resetHours": 52},
+    {"name": "Team", "week": 64, "fiveHour": 41, "resetHours": 20}
+  ],
+  "agents": [
+    {"id": "codex", "name": "Codex", "week": 27},
+    {"id": "grok", "name": "Grok", "week": 12},
+    {"id": "agy", "name": "Antigravity", "week": 45}
+  ],
+  "machines": [
+    {"name": "mac", "cores": 16, "load": 3.4, "memory": 64},
+    {"name": "om01", "cores": 32, "load": 11.2, "memory": 128}
+  ],
+  "folders": ["~/code/studio", "~/code/studio/.slots/3", "~/code/coach-ios"],
+  "sessions": [
+    {
+      "id": "coach-playlists", "name": "coach-playlists", "agent": "claude", "login": "Work", "machine": "mac",
+      "state": "review", "minutesAgo": 2, "column": "now", "priority": true, "model": "Opus 5.5", "uncommitted": 4,
+      "folder": "~/code/studio/.slots/3", "branch": "coach-playlists",
+      "status": "Playlist order saved; wait for your look",
+      "goal": "Members can drag Lessons into their own order in a Playlist",
+      "now": "Built the drag to reorder. Look at the Morning Focus Playlist.",
+      "where": "Drag to reorder works on the web and in the Coach app. The order is saved per Playlist.",
+      "conversation": [
+        {"you": "Let coaches reorder the Lessons in a Playlist by drag and drop. The member app must show the same order.", "minutesAgo": 48},
+        {"ai": "I will add a position to each Playlist item and a drag handle on the Playlist page. The Coach app reads the same order from the API.", "minutesAgo": 47},
+        {"tool": "Read", "detail": "app/models/playlist_item.rb"},
+        {"tool": "Read", "detail": "app/views/coach/playlists/show.html.erb"},
+        {"tool": "Edit", "detail": "app/models/playlist_item.rb"},
+        {"tool": "Edit", "detail": "app/javascript/controllers/playlist_sort_controller.js"},
+        {"tool": "Bash", "detail": "bin/rails test test/models/playlist_item_test.rb"},
+        {"ai": "The order saves when you drop a Lesson. I checked it on the Morning Focus Playlist: **Set one clear intention** now comes second, on the web and in the Coach app.\n\n- Drag handle on each row\n- Order saved per Playlist\n- The API returns the Lessons in that order", "minutesAgo": 6},
+        {"you": "Nice. Does it work with the keyboard too?", "minutesAgo": 4},
+        {"tool": "Edit", "detail": "app/javascript/controllers/playlist_sort_controller.js"},
+        {"ai": "Yes. Focus a row and press Alt+↑ or Alt+↓ to move it. The screen reader says the new place. The card is on your review list.", "minutesAgo": 2}
+      ]
+    },
+    {
+      "id": "invoice-totals", "name": "invoice-totals", "agent": "codex", "machine": "om01",
+      "state": "working", "minutesAgo": 1, "column": "now", "uncommitted": 2,
+      "folder": "~/code/studio/.slots/7", "branch": "invoice-totals",
+      "status": "Rounding fix for invoice totals, about 10 min left",
+      "goal": "Invoice totals match the payment when a coupon and VAT apply",
+      "now": "Running the invoice tests with a 15% coupon and 20% VAT",
+      "conversation": [
+        {"you": "An invoice with a coupon and VAT is one cent off the payment. Find out why and fix it.", "minutesAgo": 30},
+        {"ai": "The coupon is rounded before the VAT, and the payment rounds after. I will round once, at the end, the same way in both places."},
+        {"tool": "Grep", "detail": "round( app/models/invoice*.rb"},
+        {"tool": "Edit", "detail": "app/models/invoice.rb"},
+        {"tool": "Bash", "detail": "bin/rails test test/models/invoice_test.rb", "running": true}
+      ]
+    },
+    {
+      "id": "at-risk-members", "name": "at-risk-members", "agent": "claude", "login": "Team", "machine": "om01",
+      "state": "question", "minutesAgo": 5, "column": "waiting", "model": "Opus 5.5",
+      "folder": "~/code/studio/.slots/2", "branch": "at-risk-members",
+      "status": "Which signal counts as at risk? Your answer waits on the card",
+      "goal": "A Members at risk list coaches can act on",
+      "now": "Which signal should count as at risk: no login in 14 days, a failed payment, or both?",
+      "conversation": [
+        {"you": "Coaches want to see which Members may cancel soon. Make a list they can act on.", "minutesAgo": 40},
+        {"ai": "I made a first list from the last 90 days. Two signals predict a cancel best: no login in 14 days, and a failed payment."},
+        {"tool": "Bash", "detail": "bin/rails runner script/at_risk_signals.rb"},
+        {"ai": "Which signal should count? I put the question on your review list with the options. I recommend **both**: it finds 6 of 1,284 Members, and each one has a clear next step.", "minutesAgo": 5}
+      ]
+    },
+    {
+      "id": "bot-memory", "name": "bot-memory", "agent": "claude", "login": "Work", "machine": "mac",
+      "state": "working", "minutesAgo": 0, "column": "now", "model": "Opus 5.5", "uncommitted": 6,
+      "folder": "~/code/studio/.slots/5", "branch": "bot-memory",
+      "status": "Bot remembers the last 3 chats; testing replies",
+      "goal": "The Bot remembers what a Member told it in earlier chats",
+      "now": "Asking the Bot about a goal from last week's chat",
+      "conversation": [
+        {"you": "The Bot forgets everything between chats. Let it remember the Member's goals.", "minutesAgo": 25},
+        {"ai": "I will keep a short summary of each chat and give the last three to the Bot when a new chat starts."},
+        {"tool": "Edit", "detail": "app/models/chat_bot/memory.rb"},
+        {"tool": "Edit", "detail": "app/jobs/chat_bot/summarize_job.rb"},
+        {"tool": "Bash", "detail": "bin/rails test test/models/chat_bot/memory_test.rb"},
+        {"tool": "WebFetch", "detail": "https://studio.test/bot/chat", "running": true}
+      ]
+    },
+    {
+      "id": "checkout-tax", "name": "checkout-tax", "agent": "claude", "login": "Team", "machine": "om01",
+      "state": "review", "minutesAgo": 9, "column": "waiting", "model": "Sonnet 5.6", "new": true,
+      "folder": "~/code/studio/.slots/4", "branch": "checkout-tax",
+      "status": "Tax line on checkout built; wait for your look",
+      "goal": "Checkout shows the sales tax before the Member pays",
+      "now": "Built. The checkout for Mindful Leadership shows California tax.",
+      "conversation": [
+        {"you": "Show the sales tax on the checkout page before they pay, not only on the receipt.", "minutesAgo": 35},
+        {"tool": "Read", "detail": "app/views/checkout/_summary.html.erb"},
+        {"tool": "Edit", "detail": "app/views/checkout/_summary.html.erb"},
+        {"tool": "Edit", "detail": "app/javascript/controllers/checkout_tax_controller.js"},
+        {"ai": "The tax line shows as soon as the ZIP code is in. I checked 94110: 7.25%, $21.53 on $297. The screenshot is on your review list.", "minutesAgo": 9}
+      ]
+    },
+    {
+      "id": "ios-coach", "name": "ios-coach", "agent": "claude", "login": "Work", "machine": "mac",
+      "state": "done", "minutesAgo": 14, "column": "shipped", "model": "Opus 5.5",
+      "folder": "~/code/coach-ios", "branch": "main",
+      "status": "TestFlight build 214 uploaded; nothing for you",
+      "goal": "Coach app: offline Lessons",
+      "now": "Build 214 is on TestFlight.",
+      "conversation": [
+        {"you": "Ship the offline Lessons to TestFlight.", "minutesAgo": 60},
+        {"tool": "Bash", "detail": "xcodebuild archive -scheme Coach"},
+        {"tool": "Bash", "detail": "xcrun altool --upload-app"},
+        {"ai": "Build 214 is on TestFlight. Downloaded Lessons play with no connection.", "minutesAgo": 14}
+      ]
+    },
+    {
+      "id": "course-certificates", "name": "course-certificates", "agent": "grok", "machine": "om01",
+      "state": "working", "minutesAgo": 3, "column": "now",
+      "folder": "~/code/studio/.slots/6", "branch": "course-certificates",
+      "status": "Reviewing the certificate PDF layout",
+      "goal": "A certificate when a Member finishes a Course",
+      "now": "Checking the PDF at A4 and Letter size",
+      "conversation": [
+        {"you": "Review the certificate PDF. Check the layout at A4 and Letter.", "minutesAgo": 12},
+        {"tool": "Read", "detail": "app/pdfs/course_certificate_pdf.rb"},
+        {"tool": "Bash", "detail": "bin/rails runner script/render_certificate.rb", "running": true}
+      ]
+    },
+    {
+      "id": "email-digest", "name": "email-digest", "agent": "agy", "machine": "om01",
+      "state": "info", "minutesAgo": 21, "column": "later",
+      "folder": "~/code/studio/.slots/8", "branch": "email-digest",
+      "status": "Weekly digest email drafted; waits for the copy review",
+      "goal": "A weekly email with each Member's progress",
+      "now": "Draft ready in the email builder.",
+      "conversation": [
+        {"you": "Draft a weekly progress email for Members.", "minutesAgo": 50},
+        {"ai": "The draft is in the email builder: Lessons done this week, the next Lesson, and one line from their coach.", "minutesAgo": 21}
+      ]
+    },
+    {
+      "id": "list-import", "name": "list-import", "agent": "claude", "login": "Team", "machine": "mac",
+      "state": "permission", "minutesAgo": 4, "column": "now", "model": "Sonnet 5.6",
+      "folder": "~/code/studio/.slots/1", "branch": "list-import",
+      "status": "Waits for your OK to import 2,000 test Contacts",
+      "goal": "Import a CSV of Contacts into a List, with a preview",
+      "now": "Run the import on 2,000 test Contacts?",
+      "conversation": [
+        {"you": "Make the CSV import show a preview before it adds Contacts to a List.", "minutesAgo": 28},
+        {"tool": "Edit", "detail": "app/services/contact_import.rb"},
+        {"tool": "Edit", "detail": "app/views/lists/imports/new.html.erb"},
+        {"ai": "The preview works. Next I want to run the import on 2,000 test Contacts to check the speed.", "minutesAgo": 4}
+      ]
+    },
+    {
+      "id": "survey-branching", "name": "survey-branching", "agent": "codex", "machine": "om01",
+      "state": "working", "minutesAgo": 2, "column": "now", "uncommitted": 3,
+      "folder": "~/code/studio/.slots/9", "branch": "survey-branching",
+      "status": "Skip logic for Surveys, step 2 of 3",
+      "goal": "A Survey question can skip to another question",
+      "now": "Adding the Skip to rule to each answer",
+      "conversation": [
+        {"you": "Let a Survey answer skip to a later question.", "minutesAgo": 22},
+        {"tool": "Edit", "detail": "app/models/survey_question.rb"},
+        {"tool": "Edit", "detail": "app/views/surveys/_question_form.html.erb", "running": true}
+      ]
+    },
+    {
+      "id": "sales-dashboard", "name": "sales-dashboard", "agent": "claude", "login": "Work", "machine": "mac",
+      "state": "info", "minutesAgo": 33, "column": "later", "model": "Opus 5.5",
+      "folder": "~/code/studio/.slots/10", "branch": "sales-dashboard",
+      "status": "Revenue card compares the last 30 days with the 30 before",
+      "goal": "A clearer revenue card on the dashboard",
+      "now": "The card shows +12.4% against the 30 days before.",
+      "conversation": [
+        {"you": "The revenue card should compare the last 30 days with the 30 days before.", "minutesAgo": 70},
+        {"ai": "Done: +12.4% against the 30 days before, with a small graph of each day.", "minutesAgo": 33}
+      ]
+    },
+    {
+      "id": "zapier-webhooks", "name": "zapier-webhooks", "agent": "claude", "login": "Team", "machine": "om01",
+      "state": "done", "minutesAgo": 52, "column": "shipped", "model": "Sonnet 5.6",
+      "folder": "~/code/studio/.slots/11", "branch": "zapier-webhooks",
+      "status": "Shipped: webhooks retry 3 times; nothing for you",
+      "goal": "Webhooks that fail are sent again",
+      "now": "Merged. Failed webhooks retry after 1, 5 and 30 minutes.",
+      "conversation": [
+        {"you": "Retry a webhook when the other side is down.", "minutesAgo": 120},
+        {"ai": "Merged. A failed webhook is sent again after 1, 5 and 30 minutes, and the log shows each try.", "minutesAgo": 52}
+      ]
+    },
+    {
+      "id": "community-search", "name": "community-search", "agent": "claude", "login": "Work", "machine": "mac",
+      "state": "working", "minutesAgo": 1, "column": "now", "model": "Opus 5.5", "uncommitted": 5,
+      "folder": "~/code/studio/.slots/12", "branch": "community-search",
+      "status": "Search in the Community finds words in comments too",
+      "goal": "Members find old Community posts by any word",
+      "now": "Indexing 48,000 comments on the test account",
+      "conversation": [
+        {"you": "Community search only looks at titles. Make it find words in the posts and comments.", "minutesAgo": 18},
+        {"tool": "Edit", "detail": "app/models/community/post.rb"},
+        {"tool": "Bash", "detail": "bin/rails search:reindex[community]", "running": true}
+      ]
+    },
+    {
+      "id": "onboarding-checklist", "name": "onboarding-checklist", "agent": "grok", "machine": "mac",
+      "state": "info", "minutesAgo": 75, "column": "later",
+      "folder": "~/code/studio", "branch": "onboarding-checklist",
+      "status": "Second opinion done: 2 small fixes, no blockers",
+      "goal": "A checklist for new coaches on their first day",
+      "now": "Review done: 2 small fixes.",
+      "conversation": [
+        {"you": "Review the onboarding checklist change.", "minutesAgo": 90},
+        {"ai": "No blockers. Two small fixes: the last step has no link, and the progress bar counts a skipped step as done.", "minutesAgo": 75}
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "id": "demo-q1", "session": "at-risk-members", "kind": "decision", "minutesAgo": 5,
+      "title": "Q-1. Which signal counts as at risk?",
+      "check": "- A (my pick): Both: no login in 14 days, or a failed payment. 6 of 1,284 Members.\n- B: No login in 14 days only. 4 Members.\n- C: A failed payment only. 2 Members.",
+      "url": "https://studio.test/admin/members/at_risk"
+    },
+    {
+      "id": "demo-r1", "session": "coach-playlists", "kind": "review", "minutesAgo": 2, "ship": true,
+      "title": "Drag to reorder Lessons in a Playlist",
+      "check": "- Drag a Lesson: the order saves\n- The Coach app shows the same order\n- Alt+↑ and Alt+↓ move a row",
+      "url": "https://studio.test/coach/playlists/morning-focus",
+      "shot": "switchboard-demo-playlists.png"
+    },
+    {
+      "id": "demo-r2", "session": "checkout-tax", "kind": "review", "minutesAgo": 9, "ship": true,
+      "title": "Sales tax on the checkout page",
+      "check": "The tax line shows as soon as the ZIP code is in. Try 94110: 7.25%, $21.53 on $297.",
+      "url": "https://studio.test/checkout/mindful-leadership",
+      "shot": "switchboard-demo-checkout.png"
+    },
+    {
+      "id": "demo-r3", "session": "invoice-totals", "kind": "working", "minutesAgo": 1,
+      "title": "Invoice totals match the payment",
+      "check": "- Round once, at the end\n- Test: 15% coupon and 20% VAT",
+      "shot": "switchboard-demo-invoice.png"
+    },
+    {
+      "id": "demo-r4", "session": "at-risk-members", "kind": "review", "minutesAgo": 6,
+      "title": "Members at risk list",
+      "check": "- 6 Members, each with its signal\n- Send a check-in from the list",
+      "url": "https://studio.test/admin/members/at_risk",
+      "shot": "switchboard-demo-members.png"
+    },
+    {
+      "id": "demo-p1", "session": "bot-memory", "kind": "planned", "minutesAgo": 12,
+      "title": "Let Members see and clear what the Bot remembers",
+      "check": "- A Memory page in the member area\n- Clear one item or all of it"
+    },
+    {
+      "id": "demo-s1", "session": "coach-playlists", "kind": "share", "minutesAgo": 1,
+      "title": "Share: Drag to reorder Playlists",
+      "check": "- 20-second video in 16:9, 9:16 and 1:1\n- 3 stills\n- Post text",
+      "shot": "switchboard-demo-playlists.png"
+    },
+    {
+      "id": "demo-q2", "session": "list-import", "kind": "decision", "minutesAgo": 4,
+      "title": "Q-2. Run the import on 2,000 test Contacts?",
+      "check": "- A (my pick): Yes, on the test account only.\n- B: No, 200 Contacts are enough."
+    }
+  ]
+}

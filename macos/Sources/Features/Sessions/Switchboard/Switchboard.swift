@@ -207,6 +207,8 @@ final class Switchboard {
         briefs = SBLinks.loadBriefs()
         topicStates = SBLinks.loadTopicStates()
         loaded = true
+        // Demo mode at launch (the setting or SWITCHBOARD_DEMO): the pages get the demo data.
+        SBDemo.shared.startup()
         seedPins()
         save()
         timer = Timer.scheduledTimer(withTimeInterval: Self.scanEvery, repeats: true) { _ in
@@ -1761,11 +1763,28 @@ final class Switchboard {
         if let decoded = try? JSONDecoder().decode(SidebarPayload.self, from: data) {
             SessionsStore.shared.payload = decoded
         }
+        // Demo mode (SBDemo): the pages show the demo data; the real data waits here.
+        if SBDemo.shared.on { return }
         let json = lastJSON!
         SessionsWeb.shared.setData(json)
         SessionsWeb.banner.setData(json)
         SessionsWeb.conv.setData(json)
         SessionsDocPanes.shared.pushTools()
+    }
+
+    /// Demo mode went on or off: the pages get the demo data, or the real data again.
+    func demoChanged() {
+        if SBDemo.shared.on {
+            let json = SBDemo.shared.pagesJSON()
+            SessionsWeb.shared.setData(json)
+            SessionsWeb.banner.setData(json)
+            SessionsWeb.conv.setData(json)
+        } else {
+            lastPushed = nil
+            lastPeers = nil
+            lastJSON = nil
+            publish()
+        }
     }
 
     /// The JSON that publish compares (sorted keys). The rows of sessions that do not run keep
@@ -1835,6 +1854,7 @@ final class Switchboard {
     /// The current data as JSON, for a page that just loaded: the last publish's.
     func currentJSON() -> String? {
         guard loaded else { return nil }
+        if SBDemo.shared.on { return SBDemo.shared.pagesJSON() }
         if lastJSON == nil { publish() }
         return lastJSON
     }

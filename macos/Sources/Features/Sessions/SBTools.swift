@@ -97,6 +97,12 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The sessions, the board and the session in front, for the page.
     func push() {
         guard loaded, let json = Switchboard.shared.currentJSON() else { return }
+        // Demo mode (SBDemo): the demo Board and Map.
+        if SBDemo.shared.on {
+            guard let e = try? JSONSerialization.data(withJSONObject: SBDemo.shared.toolExtra(kind)) else { return }
+            webView.callPage("SB", "setData", json: [json, String(decoding: e, as: UTF8.self)])
+            return
+        }
         var extra: [String: Any] = ["board": SBBoard.shared.json, "boardRev": SBBoard.shared.rev, "front": SessionsStore.shared.focusedSurfaceID ?? ""]
         extra["now"] = Int(Date().timeIntervalSince1970)
         if kind == .map {
@@ -110,6 +116,19 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         let store = SessionsStore.shared
+        // Demo mode (SBDemo): the Board and the Map change only in memory; nothing acts on a real session.
+        if SBDemo.shared.on {
+            switch type {
+            case "ready", "close", "open", "review": break
+            case "board":
+                if let state = body["board"] as? [String: Any] { SBDemo.shared.saveBoard(state); SessionsDocPanes.shared.pushTools(except: self) }
+                return
+            case "map":
+                if let state = body["map"] as? [String: Any] { SBDemo.shared.saveMap(state) }
+                return
+            default: return
+            }
+        }
         switch type {
         case "ready":
             loaded = true

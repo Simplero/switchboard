@@ -64,15 +64,19 @@ Commands (each takes --json for machine-readable output):
   status "ONE LINE" | --clear      this session's own one-line status: where its work stands for the
                                    user, on its card in the sidebar (no text: print it)
   review add --title T [--url U] [--check TEXT] [--note TEXT] [--shot PNG]
-             [--kind review|decision|planned|working] [--ship] [--build]
+             [--kind review|decision|planned|working|share] [--ship] [--build] [--kit DIR]
                                    put an item on the review list for this session (prints its id;
                                    the same url again updates that item and opens it again).
                                    --note: more for the sticky note on the page, never the check again
                                    --ship: there is a code change to ship, so the card has Ship it
                                    --build: a PRD to build, so the card has Build it (a title with
                                    "PRD" or "project outline" gets it by itself; Ship it wins)
+                                   --kind share: something people can see; the card offers Make the
+                                   assets and Skip (the check text is the one-line pitch)
+                                   --kit DIR: a folder with kit.json (videos, stills, posts, link);
+                                   the card shows the kit: play, copy, show files, open link
   review update ID [--title …] [--url …] [--check …] [--note …] [--shot …] [--kind …] [--ship|--no-ship]
-             [--build|--no-build] [--reopen]
+             [--build|--no-build] [--kit DIR] [--reopen]
   review done ID | reopen ID | rm ID
   review list [--all]              this session's items, with the checks and feedback from Switchboard
   review clear [--done]            take this session's items (or only the checked-off ones) away
@@ -575,7 +579,9 @@ def cmd_status(api, a, caller):
 
 # MARK: Review list
 
-KIND_WORDS = {"review": "review", "decision": "needs an answer", "planned": "planned", "working": "in progress"}
+KIND_WORDS = {"review": "review", "decision": "needs an answer", "planned": "planned", "working": "in progress",
+              "share": "share"}
+KINDS = ["review", "decision", "planned", "working", "share"]
 # Switchboard takes at most 4 MB in one request: a bigger picture is made smaller first.
 SHOT_MAX = 2900 * 1024
 
@@ -627,14 +633,123 @@ def read_shot(a):
     return None
 
 
+def read_kit(d):
+    """A share kit folder: its kit.json, checked. Returns (the folder's absolute path, the kit with
+    absolute file paths). Paths in kit.json are absolute, or relative to the folder."""
+    d = os.path.abspath(os.path.expanduser(d))
+    if not os.path.isdir(d):
+        raise Fail("The kit folder %s does not exist." % d, 2)
+    path = os.path.join(d, "kit.json")
+    try:
+        with open(path) as f:
+            kit = json.load(f)
+    except FileNotFoundError:
+        raise Fail("The kit folder %s has no kit.json." % d, 2)
+    except (OSError, ValueError) as e:
+        raise Fail("%s is not valid JSON: %s" % (path, e), 2)
+    if not isinstance(kit, dict):
+        raise Fail("%s must be a JSON object with videos, stills, posts and link." % path, 2)
+    out = {}
+    for group in ("videos", "stills"):
+        rows = kit.get(group) or []
+        if not isinstance(rows, list):
+            raise Fail("%s: %s must be a list." % (path, group), 2)
+        out[group] = []
+        for i, r in enumerate(rows):
+            if not isinstance(r, dict) or not isinstance(r.get("path"), str) or not r["path"].strip():
+                raise Fail("%s: %s[%d] needs a path." % (path, group, i), 2)
+            p = os.path.join(d, os.path.expanduser(r["path"]))
+            if not os.path.isfile(p):
+                raise Fail("%s: %s[%d] %s does not exist." % (path, group, i, p), 2)
+            out[group].append({"path": p, "label": str(r.get("label") or "")})
+    posts = kit.get("posts") or []
+    if not isinstance(posts, list):
+        raise Fail("%s: posts must be a list." % path, 2)
+    out["posts"] = []
+    for i, r in enumerate(posts):
+        if not isinstance(r, dict) or not isinstance(r.get("text"), str) or not r["text"].strip():
+            raise Fail("%s: posts[%d] needs a text." % (path, i), 2)
+        out["posts"].append({"label": str(r.get("label") or "Post"), "text": r["text"]})
+    link = kit.get("link")
+    if link not in (None, ""):
+        if not isinstance(link, str) or not re.match(r"^https?://", link):
+            raise Fail("%s: link must be an http(s) URL." % path, 2)
+        out["link"] = link
+    if not (out["videos"] or out["stills"] or out["posts"]):
+        raise Fail("%s has no videos, stills or posts." % path, 2)
+    return d, out
+
+
+def kit_pack(d):
+    """A kit folder as base64 tar (kit.json and its files), to send to the Mac over ssh."""
+    import base64
+    import io
+    import tarfile
+    d, kit = read_kit(d)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        files = {}
+        for group in ("videos", "stills"):
+            for r in kit[group]:
+                name = "%d-%s" % (len(files), os.path.basename(r["path"]))
+                files[r["path"]] = name
+                t.add(r["path"], arcname=name)
+                r["path"] = name
+        data = json.dumps(kit).encode()
+        info = tarfile.TarInfo("kit.json")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    return os.path.basename(d), base64.b64encode(buf.getvalue()).decode()
+
+
+def kit_unpack(name, b64):
+    """A kit sent from another machine: unpacked in Switchboard's data folder on this Mac. Its path."""
+    import base64
+    import io
+    import tarfile
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", name or "kit")[:60].strip(".-") or "kit"
+    d = os.path.join(DATA, "review-kits", "%s-%d" % (safe, int(time.time() * 1000)))
+    os.makedirs(d, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz") as t:
+        for m in t.getmembers():
+            if not m.isfile() or "/" in m.name or m.name.startswith("."):
+                raise Fail("The kit sent over has a file with a bad name: %s" % m.name, 2)
+        if hasattr(tarfile, "data_filter"):
+            t.extractall(d, filter="data")
+        else:
+            t.extractall(d)
+    return d
+
+
+def read_pack(a):
+    """--pack -: a JSON on stdin from another machine ({"shot": base64, "kit": [name, base64 tar]})."""
+    if getattr(a, "pack", None) != "-":
+        return None
+    try:
+        return json.loads(sys.stdin.read())
+    except ValueError:
+        raise Fail("The data sent over is not JSON.", 2)
+
+
 def review_fields(a, body):
     for name in ("title", "url", "check", "note", "kind", "ship", "build"):
         v = getattr(a, name, None)
         if v is not None:
             body[name] = v
-    shot = read_shot(a)
-    if shot is not None:
-        body["shot"] = shot
+    pack = read_pack(a)
+    if pack is not None:
+        if pack.get("shot"):
+            body["shot"] = pack["shot"]
+        if pack.get("kit"):
+            body["kit"] = kit_unpack(*pack["kit"])
+    else:
+        shot = read_shot(a)
+        if shot is not None:
+            body["shot"] = shot
+    kit = getattr(a, "kit", None)
+    if kit is not None and "kit" not in body:
+        # "" takes the kit away; a folder is checked here (kit.json parses, its files exist).
+        body["kit"] = read_kit(kit)[0] if kit else ""
     return body
 
 
@@ -662,6 +777,8 @@ def review_line(it, name=None):
         lines.append("    ship: yes (the card has Ship it)")
     if it.get("build"):
         lines.append("    build: yes (the card has Build it)")
+    if it.get("kit"):
+        lines.append("    kit: %s" % it["kit"])
     for f in it.get("feedback") or []:
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(f.get("at") or 0))
         how = "sent" if f.get("sent") else "NOT sent (%s)" % f.get("problem", "")
@@ -886,9 +1003,16 @@ def parser():
                                       + ("" if new else "; \"\" takes it away"))
         r.add_argument("--shot", metavar="PATH", help="a screenshot (PNG or JPEG) of the thing")
         r.add_argument("--shot-b64", help=argparse.SUPPRESS)
-        r.add_argument("--kind", choices=["review", "decision", "planned", "working"],
+        r.add_argument("--kind", choices=KINDS,
                        help="review: waits on a review (default); decision: needs an answer; planned: not started "
-                            "(the list offers Start now and Write a PRD); working: in progress")
+                            "(the list offers Start now and Write a PRD); working: in progress; share: something "
+                            "people can see (the list offers Make the assets and Skip; --check is the one-line pitch)")
+        r.add_argument("--kit", metavar="DIR",
+                       help="a share kit: a folder with kit.json ({\"videos\": [{\"path\", \"label\"}], \"stills\": [...], "
+                            "\"posts\": [{\"label\", \"text\"}], \"link\": URL}; paths absolute or relative to DIR). "
+                            "The card shows it: play the videos, copy the posts, show the files, open the link"
+                            + ("" if new else "; \"\" takes it away"))
+        r.add_argument("--pack", help=argparse.SUPPRESS)
         r.add_argument("--ship", action=argparse.BooleanOptionalAction, default=None,
                        help="there is something to ship (a code change): the card gets a Ship it button. "
                             "Leave it off for an answer, a question or anything with no code change"
@@ -922,6 +1046,20 @@ def forward_review(argv, a):
     """review on a machine without Switchboard (om01): the Mac runs it. A screenshot's bytes go
     over ssh on stdin (the path is this machine's, not the Mac's)."""
     changes = a.rcmd not in ("list", None)
+    if getattr(a, "kit", None):
+        # The kit's files go over too (the Mac cannot read this machine's folder), with the
+        # screenshot when there is one: one JSON on stdin.
+        pack = {"kit": list(kit_pack(a.kit)), "shot": shot_b64(a.shot) if getattr(a, "shot", None) else None}
+        out, skip = [], False
+        for x in argv:
+            if skip:
+                skip = False
+                continue
+            if x in ("--shot", "--kit"):
+                skip = True
+            elif not (x.startswith("--shot=") or x.startswith("--kit=")):
+                out.append(x)
+        forward(out + ["--pack", "-"], True, json.dumps(pack).encode())
     if getattr(a, "shot", None):
         data = shot_b64(a.shot)
         out, skip = [], False

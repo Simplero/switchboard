@@ -50,6 +50,14 @@
 // like A, B, C, make each option clickable."). They come from the item's options, or else from its
 // check text: lines like "- A (my pick): yes, …" or "- B: no, …". A click sends "Answer to review
 // item ID “TITLE”: A — text" to the session; the card says "You picked A".
+//
+// Share cards (kind share): the session shipped something people can see. The card has a Share tag,
+// the title, the one-line pitch (the check text) and two buttons: Make the assets (the session gets
+// "Make the assets for review item …" and the card goes to "With the session") and Skip (the card
+// is checked off; nothing is sent). When the session puts the kit on the card (`--kit DIR`), the
+// card shows it: each video as a picture with a play mark (a click plays it over the window), each
+// post with its first line and a Copy button, Show files (the folder in Finder) and Open link.
+// Calvin, 2027-01-01: "It's mostly the assets that I need."
 (() => {
   const mode = document.body.dataset.mode || 'all';
   const bridge = (op, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({ type: 'review', op, ...d }) } catch (e) {} };
@@ -83,6 +91,11 @@
     full: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="10" rx="1"/><path d="M3 17h18M3 21h12"/></svg>',
     ship: '<svg viewBox="0 0 24 24"><path d="M9 3h6v5l3 4H6l3-4z"/><path d="M4 15h16v3H4zM6 21h12"/></svg>',
     build: '<svg viewBox="0 0 24 24"><path d="M7 21V3M3 5h18M7 9l5-4M17 5v4M15 9h4v4h-4zM4 21h7"/></svg>',
+    share: '<svg viewBox="0 0 24 24"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/></svg>',
+    assets: '<svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3"/></svg>',
+    skip: '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>',
+    folder: '<svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
     srv_ready: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></svg>',
     srv_starting: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>',
     srv_checking: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></svg>',
@@ -96,10 +109,10 @@
     broken: ['Server down', 'Switchboard tried to start it. Click to start it again'],
   };
   // The word on a card (short) and in the counts on top.
-  const KIND = { decision: 'Answer', review: 'Review', planned: 'Planned', working: 'In progress' };
-  const KIND_COUNT = { decision: 'needs your answer', review: 'to review', planned: 'planned', working: 'in progress' };
-  const KIND_TIP = { decision: 'Needs your answer', review: 'Waits on your review', planned: 'Planned: not started', working: 'In progress' };
-  const ORDER = { decision: 0, review: 1, planned: 2, working: 3 };
+  const KIND = { decision: 'Answer', review: 'Review', share: 'Share', planned: 'Planned', working: 'In progress' };
+  const KIND_COUNT = { decision: 'needs your answer', review: 'to review', share: 'to share', planned: 'planned', working: 'in progress' };
+  const KIND_TIP = { decision: 'Needs your answer', review: 'Waits on your review', share: 'Something people can see: make the assets to share it, or skip it', planned: 'Planned: not started', working: 'In progress' };
+  const ORDER = { decision: 0, review: 1, share: 2, planned: 3, working: 4 };
   const VIEWS = [['text', 'Text', 'Titles and what to check, no screenshots'], ['pics', 'Pictures', 'Screenshots and titles'], ['full', 'Full', 'Text and screenshots']];
 
   let D = null;
@@ -161,6 +174,12 @@
     }).join('');
     return `<div class="opts${compact ? ' opts--compact' : ''}" role="group" aria-label="Answers">${rows}</div>`;
   }
+  // Make the assets and Skip on a share card without a kit (`compact`: the Pictures view).
+  const shareButtons = (it, compact) => {
+    const busy = pending[it.id] ? ' disabled' : '';
+    return `<button class="qb qb--assets" data-quick="assets" title="Tell the session to make a short video, stills and post text"${busy}>${ICON.assets}Make the assets</button>`
+      + `<button class="qb qb--skip" data-skip title="Skip: check it off; nothing is sent"${busy}>${ICON.skip}Skip</button>`;
+  };
   const shipText = it => `Ship it! merge pr for review item ${it.id} “${it.title}”` + (it.url ? ` (${it.url})` : '');
   const buildText = it => `Build it! Start building review item ${it.id} “${it.title}”` + (it.url ? ` (${it.url})` : '') + ' as its PRD describes.';
   const expanded = new Set();  // open cards: the whole title and what to check
@@ -189,17 +208,52 @@
   // Waits on you: an open review or decision you did not put off with Later. Planned and
   // in-progress work go under In the works; Later items under Later. Calvin, 2026-12-31: "Only
   // things that are actually needing me."
-  const isWaiting = it => it.status === 'open' && (it.kind === 'review' || it.kind === 'decision') && !it.later;
+  const isWaiting = it => it.status === 'open' && (it.kind === 'review' || it.kind === 'decision' || it.kind === 'share') && !it.later;
   const isWorks = it => it.status === 'open' && (it.kind === 'planned' || it.kind === 'working') && !it.later;
   const isLater = it => it.status === 'open' && !!it.later;
   const shotFile = it => it.shot ? decodeURIComponent(String(it.shot).split('/').pop()) : '';
   // Cards show a small copy (a page holds every picture at its full size); the big view, the full one.
   const thumb = it => String(it.shot).startsWith('sbreview:') ? it.shot + (expanded.has(it.id) ? '?w=1000' : '?w=600') : it.shot;
 
+  // A share item's kit, when there is one to show (Switchboard read its kit.json).
+  function kitOf(it) {
+    const k = it.kit;
+    if (!k || typeof k !== 'object' || k.missing) return null;
+    const v = k.videos || [], s = k.stills || [], p = k.posts || [];
+    return v.length || s.length || p.length ? { videos: v, stills: s, posts: p, link: k.link || '', dir: k.dir || '' } : null;
+  }
+  const copied = new Map();    // "id:i" → when Copy was clicked (the button says "Copied" a moment)
+  const firstLine = t => String(t || '').split('\n').map(x => x.trim()).find(Boolean) || '';
+  // The kit on a card: the videos (a picture with a play mark; its frame, or else the first still),
+  // the stills, the posts (label, first line, Copy), Show files and Open link. `size`: text, full,
+  // open or tile.
+  function kitHTML(it, size) {
+    const k = kitOf(it);
+    if (!k) return '';
+    const w = { text: 240, full: 360, open: 480, tile: 480 }[size] || 360;
+    const still0 = k.stills[0] ? attURL(k.stills[0].path, w) : '';
+    const vids = k.videos.map((v, i) => `<button class="kv" data-play="${i}" title="${esc('Play the ' + (v.label ? v.label + ' ' : '') + 'video')}" aria-label="${esc('Play the ' + (v.label ? v.label + ' ' : '') + 'video')}">`
+      + `<img src="${esc(attURL(v.path, w))}"${still0 ? ` data-fallback="${esc(still0)}"` : ''} alt="" loading="lazy"><span class="kv__play">${ICON.play}</span>${v.label ? `<span class="kv__l">${esc(v.label)}</span>` : ''}</button>`).join('');
+    const stills = size === 'tile' ? '' : k.stills.map((s, i) => `<button class="kv kv--still" data-still="${i}" title="${esc('See the ' + (s.label ? s.label + ' ' : '') + 'still')}" aria-label="${esc('See the ' + (s.label ? s.label + ' ' : '') + 'still')}">`
+      + `<img src="${esc(attURL(s.path, w))}" alt="" loading="lazy">${s.label ? `<span class="kv__l">${esc(s.label)}</span>` : ''}</button>`).join('');
+    const now = Date.now();
+    const copyB = (p, i, short) => {
+      const on = now - (copied.get(it.id + ':' + i) || 0) < 1600;
+      return `<button class="qb qb--copy${on ? ' on' : ''}" data-copy="${i}" title="${esc('Copy the whole ' + p.label + ' text')}" aria-label="${esc((on ? 'Copied: ' : 'Copy the ') + p.label)}">${on ? ICON.done : ICON.copy}${on ? 'Copied' : short ? esc(p.label) : 'Copy'}</button>`;
+    };
+    const acts = `<button class="qb" data-reveal title="Show the kit's files in Finder">${ICON.folder}${size === 'tile' ? 'Files' : 'Show files'}</button>`
+      + (k.link ? `<button class="qb" data-kitlink title="${esc('Open ' + k.link)}">${ICON.go}${size === 'tile' ? 'Link' : 'Open link'}</button>` : '');
+    if (size === 'tile')
+      return `<div class="kit kit--tile">${k.posts.map((p, i) => copyB(p, i, true)).join('')}${acts}</div>`;
+    const posts = k.posts.map((p, i) => `<li class="kp"><span class="kp__l">${esc(p.label)}</span><span class="kp__t" title="${esc(p.text)}">${esc(firstLine(p.text))}</span>${copyB(p, i, false)}</li>`).join('');
+    return `<div class="kit kit--${size}">${vids || stills ? `<div class="kit__media">${vids}${stills}</div>` : ''}${posts ? `<ul class="kit__posts">${posts}</ul>` : ''}<div class="kit__acts">${acts}</div></div>`;
+  }
+
   function stateLine(it) {
     const p = pending[it.id];
     if (p) return p;
     const fb = (it.feedback || [])[it.feedback.length - 1];
+    if (it.status === 'done' && it.kind === 'share' && it.doneBy === 'you' && !kitOf(it)) return { text: 'You skipped it.' };
     if (it.status === 'done') return { text: it.doneBy === 'you' ? 'You checked it off.' : 'The session checked it off.' };
     if (fb && !fb.sent) return { text: 'Not sent: ' + (fb.problem || 'the session did not take it.'), bad: true };
     if (it.status === 'feedback' && fb) return { text: 'Sent ' + clock(fb.at) + (fb.text ? ': “' + fb.text + '”' : fb.video ? ': a screen recording' : '') };
@@ -235,21 +289,28 @@
 
   function bodyHTML(it, withSession) {
     if (view === 'pics') {
-      const pic = it.shot
+      const k = kitOf(it), v0 = k && k.videos[0], s0 = k && k.stills[0];
+      // A share kit: its first video (a play mark on it), else its first still.
+      const pic = v0 ? `<button class="kv kv--tile" data-play="0" title="${esc('Play the ' + (v0.label ? v0.label + ' ' : '') + 'video')}" aria-label="Play the video"><img src="${esc(attURL(v0.path, 480))}"${s0 ? ` data-fallback="${esc(attURL(s0.path, 480))}"` : ''} alt="" loading="lazy"><span class="kv__play">${ICON.play}</span></button>`
+        : s0 ? `<button class="kv kv--tile kv--still" data-still="0" aria-label="See the still"><img src="${esc(attURL(s0.path, 480))}" alt="" loading="lazy"></button>`
+        : it.shot
         ? `<img class="it__shot" src="${esc(thumb(it))}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`
         : `<div class="it__noshot" aria-hidden="true">${ICON[it.kind] || ''}</div>`;
       const more = expanded.has(it.id)
         ? `${optionsOf(it).rest ? `<p class="it__check open">${esc(optionsOf(it).rest)}</p>` : ''}`
         : '';
+      const share = it.kind === 'share' && it.status !== 'done' ? (k ? kitHTML(it, 'tile') : `<div class="kit kit--tile">${shareButtons(it, true)}</div>`) : '';
       return `<div class="tile__pic">${pic}<span class="tile__badge">${badge(it)}</span></div>
-        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}</div>${optsHTML(it, true)}${more}`;
+        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}</div>${optsHTML(it, true)}${share}${more}`;
     }
     const st = stateLine(it);
     const meta = [`<span class="ago" title="${esc(new Date(it.updated * 1000).toLocaleString())}">${ago(it.updated)}</span>`];
     if (withSession) meta.push(`<span>${esc(info(it.k).n)}</span>`);
     if (st) meta.push(`<span class="st${st.bad ? ' bad' : ''}">${esc(st.text)}</span>`);
     const acts = [];
+    const shareAsk = it.kind === 'share' && !kitOf(it);
     if (it.status !== 'done') {
+      if (shareAsk && it.status === 'open') acts.push(shareButtons(it, false));
       if (it.kind === 'planned') {
         acts.push(`<button class="qb" data-quick="start" title="Tell the session to start on it now">${ICON.play}Start now</button>`);
         acts.push(`<button class="qb" data-quick="prd" title="Ask the session for a project outline (PRD) to kick it off">${ICON.doc}Write a PRD</button>`);
@@ -259,7 +320,7 @@
         acts.push(`<button class="qb qb--ship" data-ship title="Ship it: tell the session to merge the PR"${shipping.has(it.id) ? ' disabled' : ''}>${ICON.ship}Ship it</button>`);
       else if (canBuild(it) && !built(it))
         acts.push(`<button class="qb qb--build" data-build title="Build it: tell the session to build what the PRD describes"${building.has(it.id) ? ' disabled' : ''}>${ICON.build}Build it</button>`);
-      if (isWaiting(it)) acts.push(`<button class="qb" data-later="1" title="Later: off your list until you put it back or the session asks again">${ICON.later}Later</button>`);
+      if (isWaiting(it) && !shareAsk) acts.push(`<button class="qb" data-later="1" title="Later: off your list until you put it back or the session asks again">${ICON.later}Later</button>`);
       else if (it.later) acts.push(`<button class="qb" data-later="0" title="Back on your list">${ICON.back}Put back</button>`);
       acts.push(`<button class="qb qb--reply${replying.has(it.id) ? ' on' : ''}" data-op="reply" aria-expanded="${replying.has(it.id)}">${ICON.reply}${draft && !replying.has(it.id) ? 'Reply (draft)' : 'Reply'}</button>`);
     }
@@ -271,7 +332,8 @@
     const oo = optionsOf(it), checkText = oo.opts.length ? oo.rest : it.check;
     const chk = checkText ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${linkify(checkText)}</p>` : '';
     const opts = oo.opts.length ? optsHTML(it, false) : '';
-    h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}${opts}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
+    const kit = kitHTML(it, expanded.has(it.id) ? 'open' : view === 'full' ? 'full' : 'text');
+    h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}${opts}${kit}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
     return h;
   }
 
@@ -334,8 +396,9 @@
     n.title = expanded.has(it.id) ? 'Click to show less' : 'Click to show all';
     drawAtts(n, it.id);
     const draft = hasDraft(it.id);
+    const cp = [...copied].filter(([key, at]) => key.startsWith(it.id + ':') && Date.now() - at < 1600).map(([key]) => key);
     const sig = JSON.stringify([it, withSession, view, Math.floor((D.now || 0) / 60), D.sessions && D.sessions[it.k], pending[it.id],
-                                replying.has(it.id), expanded.has(it.id), !!draft]);
+                                replying.has(it.id), expanded.has(it.id), !!draft, cp]);
     if (n._sig !== sig) { n.querySelector('.it__body').innerHTML = bodyHTML(it, withSession); n.querySelector('.it__pic').innerHTML = picHTML(it); n._sig = sig }
     const recOn = !!(D.rec && D.rec.id === it.id);
     if (recOn) replying.add(it.id);   // a recording keeps its box open
@@ -803,6 +866,45 @@
     }
     const sh = t.closest('[data-ship]');
     if (sh && it) { ship(it); return }
+    // Skip on a share card: checked off, nothing sent.
+    if (t.closest('[data-skip]') && it) {
+      if (it.status !== 'open') return;
+      freeze();
+      it.status = 'done';
+      it.doneBy = 'you';
+      render();
+      bridge('check', { id, on: true });
+      return;
+    }
+    // The kit: play a video, see a still, copy a post, show the files, open the link.
+    const kp = t.closest('[data-play]');
+    if (kp && it) { bridge('play', { id, i: +kp.dataset.play }); return }
+    const ks = t.closest('[data-still]');
+    if (ks && it) {
+      const s = (kitOf(it)?.stills || [])[+ks.dataset.still];
+      if (!s) return;
+      const lb = document.createElement('div');
+      lb.className = 'lb';
+      lb.innerHTML = `<img src="${esc(attURL(s.path, 2400))}" alt="">`;
+      lb.addEventListener('click', () => lb.remove());
+      document.body.appendChild(lb);
+      return;
+    }
+    const kc = t.closest('[data-copy]');
+    if (kc && it) {
+      const i = +kc.dataset.copy;
+      copied.set(id + ':' + i, Date.now());
+      render();
+      setTimeout(render, 1700);
+      bridge('copy', { id, i });
+      return;
+    }
+    if (t.closest('[data-reveal]') && it) { bridge('reveal', { id }); return }
+    if (t.closest('[data-kitlink]') && it) {
+      const k = kitOf(it);
+      if (k && k.link) bridge('link', { k: it.k, url: k.link });
+      return;
+    }
     const bd = t.closest('[data-build]');
     if (bd && it) { build(it); return }
     const sv = t.closest('[data-srv]');
@@ -825,6 +927,17 @@
     const img = t.closest('.it__shot');
     if (img) { zoom(img); return }
     const q = t.closest('[data-quick]');
+    if (q && it && q.dataset.quick === 'assets') {
+      // Make the assets: off your list at once (with the session), as an answer goes.
+      if (pending[id] || it.status !== 'open') return;
+      freeze();
+      pending[id] = { text: 'Sending…' };
+      it.status = 'feedback';
+      it.feedback = [...(it.feedback || []), { at: Math.floor(Date.now() / 1000), text: 'Make the assets', sent: true }];
+      render();
+      bridge('quick', { id, what: 'assets' });
+      return;
+    }
     if (q && it) {
       pending[id] = { text: 'Sending…' };
       render();
@@ -896,6 +1009,11 @@
       setMics(o);
     }
   });
+  // A video whose frame cannot be made: its picture is the kit's first still.
+  root.addEventListener('error', e => {
+    const img = e.target;
+    if (img && img.tagName === 'IMG' && img.dataset.fallback) { const f = img.dataset.fallback; delete img.dataset.fallback; img.src = f }
+  }, true);
   root.addEventListener('change', e => {
     if (e.target.classList.contains('mic__add')) {
       if (e.target.value) setMics([...D.mics.order, e.target.value]);
@@ -981,6 +1099,12 @@
                               built: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('.buildmark')).map(a => a.dataset.id),
                               build: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('[data-build]')).map(a => a.dataset.id),
                               blueprint: !!document.querySelector('.bpfly'),
+                              share: Object.fromEntries([...root.querySelectorAll('article.it.it--share')].map(a => [a.dataset.id, {
+                                tag: a.querySelector('.tag')?.textContent.trim() || '',
+                                buttons: [...a.querySelectorAll('.it__acts button, .kit button')].map(b => b.textContent.trim()),
+                                videos: a.querySelectorAll('[data-play]').length, stills: a.querySelectorAll('[data-still]').length,
+                                posts: [...a.querySelectorAll('.kp')].map(li => li.querySelector('.kp__l').textContent + ': ' + li.querySelector('.kp__t').textContent),
+                                copy: a.querySelectorAll('[data-copy]').length, reveal: !!a.querySelector('[data-reveal]'), link: !!a.querySelector('[data-kitlink]') }])),
                               srv: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, a.querySelector('.srv')?.dataset.srv || ''])),
                               urlsShown: root.textContent.includes('://') });
     },

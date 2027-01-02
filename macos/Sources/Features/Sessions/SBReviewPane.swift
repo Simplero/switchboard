@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import WebKit
 import ImageIO
+import AVFoundation
 
 /// The review list on screen (SBReviewList keeps it): every session's items in a pane on the left,
 /// next to the sidebar (⌘⇧L), or in a window of its own that floats over Switchboard's windows
@@ -194,6 +195,22 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
                 let r = await list.sendQuick(id, what)
                 sent(web, id, r.ok, r.message)
             }
+        case "play":
+            // A video of a share kit: it plays over the window (SBKitPlayer; ← → the kit's others).
+            guard let id = body["id"] as? String, let v = list.kitVideos(of: id) else { return }
+            SBKitPlayer.show(paths: v.paths, labels: v.labels, at: (body["i"] as? NSNumber)?.intValue ?? 0, from: web)
+        case "copy":
+            // Copy on a kit's post: its whole text on the clipboard (Switchboard reads it from kit.json).
+            guard let id = body["id"] as? String, let i = (body["i"] as? NSNumber)?.intValue,
+                  let text = list.kitPost(of: id, i) else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            lastCopied = "\(id):\(i)"
+        case "reveal":
+            // Show files: the kit's folder in Finder.
+            guard let id = body["id"] as? String, let d = list.kitFolder(of: id) else { return }
+            lastRevealed = id
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: d)
         case "pasteFiles":
             // ⌘V with files or a picture in a card's box: their paths (a picture is saved as a
             // file), shown as small pictures in the box and sent with the reply.
@@ -221,6 +238,10 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
             break
         }
     }
+
+    /// For checks: the last kit post copied ("ID:index") and the last kit folder shown (its item).
+    static var lastCopied: String?
+    static var lastRevealed: String?
 
     /// Tell the page whether its feedback went.
     static func sent(_ web: WKWebView, _ id: String, _ ok: Bool, _ message: String) {
@@ -386,13 +407,30 @@ final class SBReviewShots: NSObject, WKURLSchemeHandler {
         let path = ((q.first { $0.name == "p" }?.value ?? "") as NSString).expandingTildeInPath
         let width = q.first { $0.name == "w" }?.value.flatMap(Int.init).map { min(max($0, 64), 4096) } ?? 1600
         let ext = (path as NSString).pathExtension.lowercased()
-        guard path.hasPrefix("/"), ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp"].contains(ext) else {
+        let video = ["mp4", "mov", "m4v"].contains(ext)
+        guard path.hasPrefix("/"), video || ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp"].contains(ext) else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
         let id = ObjectIdentifier(task)
         work.async {
             var data: Data?
-            if let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+            if video {
+                // A share kit's video: a frame from half a second in, as its picture on the card.
+                let gen = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: width, height: width)
+                let img: CGImage? = {
+                    for s in [0.5, 0.0] { if let i = try? gen.copyCGImage(at: CMTime(seconds: s, preferredTimescale: 600), actualTime: nil) { return i } }
+                    return nil
+                }()
+                if let img {
+                    let out = NSMutableData()
+                    if let dst = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil) {
+                        CGImageDestinationAddImage(dst, img, nil)
+                        if CGImageDestinationFinalize(dst) { data = out as Data }
+                    }
+                }
+            } else if let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
                let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                                                        kCGImageSourceCreateThumbnailWithTransform: true,
                                                                        kCGImageSourceThumbnailMaxPixelSize: width] as CFDictionary) {

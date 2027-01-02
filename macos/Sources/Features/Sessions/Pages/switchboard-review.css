@@ -33,6 +33,7 @@ html,body{margin:0;min-height:100%;background:var(--bg)}
 .sum__k.on{border-color:var(--ink);border-width:2px;padding:0 6px;background:var(--sunk);font-weight:700}
 .sum__k--decision svg{color:var(--needs)}
 .sum__k--review svg{color:var(--accent)}
+.sum__k--share svg{color:var(--c-violet)}
 .views{display:inline-flex;flex:none;border:1px solid var(--line2);border-radius:7px;overflow:hidden}
 .views__b{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;border:0;background:var(--surface);color:var(--muted);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
 .views__b+.views__b{border-left:1px solid var(--line2)}
@@ -52,6 +53,7 @@ html,body{margin:0;min-height:100%;background:var(--bg)}
 .it--review{border-left:3px solid var(--accent)}
 .it--planned{border-left:3px dashed var(--line2)}
 .it--working{border-left:3px dotted var(--muted)}
+.it--share{border-left:4px double var(--c-violet)}
 .it.is-sent{border-left-color:var(--line2);border-left-style:solid}
 .it.is-done{border-left:3px solid var(--line);opacity:.78}
 .it__body{display:flex;flex-direction:column;gap:3px;min-width:0}
@@ -82,6 +84,7 @@ a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 .tag--decision{color:var(--needs);background:var(--needs-soft)}
 .tag--planned{color:var(--muted);background:var(--sunk)}
 .tag--working{color:var(--ink2);background:var(--sunk)}
+.tag--share{color:var(--c-violet);background:color-mix(in srgb,var(--c-violet) 13%,var(--surface));border:1px dashed color-mix(in srgb,var(--c-violet) 55%,transparent)}
 .tag--done{color:var(--done);background:var(--done-soft)}
 .tag--fb{color:var(--ink2);border:1px solid var(--line2)}
 .it__foot{display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:8px;row-gap:3px;margin-left:24px;min-width:0}
@@ -115,7 +118,7 @@ a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 .it__noshot svg{width:28px;height:28px;stroke:currentColor;fill:none;stroke-width:1.6}
 .tile__badge{position:absolute;left:4px;top:4px}
 .tile__badge .tag{box-shadow:0 0 0 1px var(--surface)}
-.tile__badge .tag--fb,.tile__badge .tag--planned,.tile__badge .tag--working{background:var(--surface)}
+.tile__badge .tag--fb,.tile__badge .tag--planned,.tile__badge .tag--working,.tile__badge .tag--share{background:var(--surface)}
 .tile__row{display:flex;align-items:center;gap:6px;min-width:0}
 .tile__row .it__title{font-size:12px}
 .it.v-pics .it__check{flex:none;font-size:12px}
@@ -256,6 +259,41 @@ a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 .it.is-sent .it__title{color:var(--muted)}
 /* Checked off or answered: the card folds to its title and one line of what happened; a click opens
    it again (asked 2026-12-31: "collapse card once they're checked off/responded to"). */
-.it.is-done:not(.is-open) :is(.it__check,.opts,.it__acts,.it__pic>.it__shot,.tile__pic),
-.it.is-sent:not(.is-open) :is(.it__check,.opts,.it__acts,.it__pic>.it__shot,.tile__pic){display:none}
+.it.is-done:not(.is-open) :is(.it__check,.opts,.it__acts,.it__pic>.it__shot,.tile__pic,.kit,.qb--assets,.qb--skip),
+.it.is-sent:not(.is-open) :is(.it__check,.opts,.it__acts,.it__pic>.it__shot,.tile__pic,.kit,.qb--assets,.qb--skip){display:none}
 .it.is-done:not(.is-open) .it__meta,.it.is-sent:not(.is-open) .it__meta{flex:1 1 auto;max-width:none}
+
+/* Share cards: a Share tag (a share sign, the word and a dashed edge: not only color), a double left
+   edge, and Make the assets (the main button) and Skip. The kit: each video as a picture with a play
+   mark and its shape (16:9, 9:16, 1:1) in words, the stills, each post with its first line and Copy,
+   then Show files and Open link. */
+.qb--assets{color:var(--surface);background:var(--c-violet);border-color:var(--c-violet)}
+.qb--assets:hover{color:var(--surface);border-color:var(--ink);filter:brightness(1.08)}
+.qb--assets:disabled,.qb--skip:disabled{opacity:.5;cursor:default}
+.it.v-pics .kit{flex-basis:auto}
+.kit{flex-basis:100%;display:flex;flex-direction:column;gap:6px;min-width:0}
+.kit__media{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.kv{position:relative;flex:none;height:64px;padding:0;border:1px solid var(--line2);border-radius:6px;overflow:hidden;background:#000;cursor:pointer;display:block}
+.kv img{display:block;height:100%;width:auto;min-width:36px;max-width:200px;object-fit:contain}
+.kit--full .kv{height:96px}
+.kit--full .kv img{max-width:260px}
+.kit--open .kv{height:128px}
+.kit--open .kv img{max-width:340px}
+.kv:hover{border-color:var(--accent)}
+.kv:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.kv__play{position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;background:rgba(0,0,0,.62);box-shadow:0 0 0 1.5px rgba(255,255,255,.9);display:grid;place-items:center}
+.kv__play svg{width:13px;height:13px;margin-left:2px;fill:#fff;stroke:#fff;stroke-width:1.5;stroke-linejoin:round}
+.kit--open .kv__play{width:38px;height:38px;margin:-19px 0 0 -19px}
+.kit--open .kv__play svg{width:17px;height:17px}
+.kv__l{position:absolute;left:3px;bottom:3px;padding:0 4px;border-radius:3px;background:rgba(0,0,0,.7);color:#fff;font-size:10px;font-weight:800;line-height:15px}
+.kv--still{cursor:zoom-in}
+.kit__posts{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
+.kp{display:flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;line-height:22px}
+.kp__l{flex:none;font-weight:800;color:var(--ink)}
+.kp__t{flex:1 1 auto;min-width:0;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kit--open .kp__t{white-space:normal;line-height:1.4}
+.qb--copy.on{color:var(--done);border-color:var(--done);background:var(--done-soft)}
+.kit__acts{display:flex;gap:4px;flex-wrap:wrap}
+.kit--tile{flex-direction:row;flex-wrap:wrap;gap:4px}
+.kv--tile{width:100%;height:100%;border:0;border-radius:0}
+.kv--tile img{width:100%;height:100%;max-width:none;object-fit:cover}

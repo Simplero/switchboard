@@ -7,8 +7,9 @@ import WebKit
 ///
 /// Each item belongs to one session: a title, the page to look at (url), what to check there (the
 /// "Review:" line), a screenshot, and a kind: review (it waits on your review), decision (it needs
-/// your answer), planned (not started: the list offers Start now and Write a PRD) or working (in
-/// progress, nothing for you yet). You check items off and send
+/// your answer), planned (not started: the list offers Start now and Write a PRD), working (in
+/// progress, nothing for you yet) or share (something people can see: the list offers Make the
+/// assets and Skip, and shows the share kit when the session puts one on it with `--kit`). You check items off and send
 /// feedback on one from the list (SBReviewPane); the session gets it as a message that names the
 /// item, and reads your checks and feedback back with `switchboard review list`.
 ///
@@ -38,7 +39,8 @@ struct SBReviewItem: Codable {
     var note: String?
     /// The screenshot's file name in review/.
     var shot: String?
-    /// review | decision | planned | working (working: in progress)
+    /// review | decision | planned | working | share (working: in progress; share: something people
+    /// can see, to make assets for)
     var kind: String
     /// open | done | feedback (feedback sent; the session works on it)
     var status: String
@@ -61,6 +63,9 @@ struct SBReviewItem: Codable {
     /// there's a way that I can say later or something on stuff ... I don't want that to make noise
     /// in my list. Only things that are actually needing me."
     var later: Bool?
+    /// A share kit: the folder with its kit.json (videos, stills, posts, link), on this Mac.
+    /// Calvin, 2027-01-01: "It's mostly the assets that I need."
+    var kit: String?
 
     /// Does the card offer Ship it? Asked 2026-12-30: "If it's just an answer to a question and
     /// there's no code change related to it, don't have a Ship It button". The page has the same
@@ -90,7 +95,8 @@ struct SBReviewOption: Codable {
 @MainActor
 final class SBReviewList {
     static let shared = SBReviewList()
-    static let kinds = ["review", "decision", "planned", "working"]
+    static let kinds = ["review", "decision", "planned", "working", "share"]
+    static let kindsWhy = "kind is review, decision, planned, working or share."
     static var dir: String { SBPaths.data + "/review" }
     static var path: String { SBPaths.data + "/review.json" }
 
@@ -194,7 +200,9 @@ final class SBReviewList {
         let given = Self.clean(j["url"], 4000)
         let url = Self.lookable(given) ? given : nil
         let kind = Self.clean(j["kind"], 20) ?? "review"
-        guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.", false) }
+        guard Self.kinds.contains(kind) else { return (nil, Self.kindsWhy, false) }
+        let kit = Self.kitDir(j["kit"])
+        if let p = kit.problem { return (nil, p, false) }
         let now = Date().timeIntervalSince1970
         let same = items.firstIndex { $0.k == k && (url != nil ? $0.url == url : ($0.url == nil && $0.title == title)) }
         if let i = same {
@@ -205,6 +213,7 @@ final class SBReviewList {
             if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
             if let b = j["ship"] as? Bool { it.ship = b }
             if let b = j["build"] as? Bool { it.build = b }
+            if kit.given { it.kit = kit.dir }
             it.kind = kind
             it.status = "open"
             it.doneBy = nil
@@ -228,6 +237,7 @@ final class SBReviewList {
         if let o = Self.options(j["options"]), !o.isEmpty { it.options = o }
         if let b = j["ship"] as? Bool { it.ship = b }
         if let b = j["build"] as? Bool { it.build = b }
+        if kit.given { it.kit = kit.dir }
         if let b = j["shot"] as? String, !b.isEmpty {
             let s = saveShot(b, id: id)
             guard let name = s.name else { return (nil, s.problem, false) }
@@ -239,7 +249,7 @@ final class SBReviewList {
         return (it, nil, false)
     }
 
-    /// Change an item's title, url, check, note, kind, ship, build or screenshot. `reopen`: open again (another look).
+    /// Change an item's title, url, check, note, kind, ship, build, kit or screenshot. `reopen`: open again (another look).
     /// "" for url, check, note or shot takes it away.
     func update(_ j: [String: Any]) -> (item: SBReviewItem?, problem: String?) {
         guard let id = j["id"] as? String, let i = index(id) else { return (nil, "No review item with that id.") }
@@ -252,9 +262,12 @@ final class SBReviewList {
         if let b = j["ship"] as? Bool { it.ship = b }
         if let b = j["build"] as? Bool { it.build = b }
         if let kind = Self.clean(j["kind"], 20) {
-            guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.") }
+            guard Self.kinds.contains(kind) else { return (nil, Self.kindsWhy) }
             it.kind = kind
         }
+        let kit = Self.kitDir(j["kit"])
+        if let p = kit.problem { return (nil, p) }
+        if kit.given { it.kit = kit.dir }
         if let b = j["shot"] as? String {
             if b.isEmpty {
                 removeFiles(it)
@@ -341,11 +354,12 @@ final class SBReviewList {
     }
 
     /// The quick buttons on a planned item: what each sends to its session, and the word the card
-    /// keeps for it. "start": Start now; "prd": Write a PRD.
+    /// keeps for it. "start": Start now; "prd": Write a PRD; on a share item, "assets": Make the assets.
     static func quick(_ it: SBReviewItem, _ what: String) -> (message: String, label: String)? {
         switch what {
         case "start": return ("Start now on review item \(it.id) “\(it.title)”.", "Start now")
         case "prd": return ("Write a project outline (PRD) for review item \(it.id) “\(it.title)” to kick it off.", "Write a PRD")
+        case "assets": return ("Make the assets for review item \(it.id) “\(it.title)”: a short video, stills and post text, as the share-kit skill says.", "Make the assets")
         default: return nil
         }
     }
@@ -477,6 +491,8 @@ final class SBReviewList {
         if let s = it.ship { o["ship"] = s }
         if let b = it.build { o["build"] = b }
         if it.later == true { o["later"] = true }
+        // The page gets the kit itself (what to show); the command, its folder.
+        if let d = it.kit { o["kit"] = forPage ? (Self.kit(d) ?? ["dir": d, "missing": true]) : d }
         // The page gets the picture through sbreview:// (small copies for the cards); the command, its path.
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
         else if let s = it.shot { o["shot"] = Self.dir + "/" + s }
@@ -550,9 +566,60 @@ final class SBReviewList {
     /// Reviews and decisions you have not answered (planned and in-progress work does not wait on you).
     var waiting: Int { items.filter(Self.waitsOnYou).count }
 
-    /// Open, a review or a decision, and not put off with Later.
+    /// Open, a review, a decision or a share, and not put off with Later.
     static func waitsOnYou(_ it: SBReviewItem) -> Bool {
-        it.status == "open" && (it.kind == "review" || it.kind == "decision") && it.later != true
+        it.status == "open" && (it.kind == "review" || it.kind == "decision" || it.kind == "share") && it.later != true
+    }
+
+    // MARK: Share kits
+
+    /// {"kit": "/folder"}: a folder on this Mac with kit.json. "" takes the kit away; nil: not given.
+    private static func kitDir(_ v: Any?) -> (given: Bool, dir: String?, problem: String?) {
+        guard let s = v as? String else { return (false, nil, nil) }
+        let d = (s.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        if d.isEmpty { return (true, nil, nil) }
+        var isDir: ObjCBool = false
+        guard d.hasPrefix("/"), FileManager.default.fileExists(atPath: d, isDirectory: &isDir), isDir.boolValue else {
+            return (true, nil, "The kit folder \(d) is not on this Mac.")
+        }
+        guard kit(d) != nil else { return (true, nil, "The kit folder \(d) has no kit.json that Switchboard can read.") }
+        return (true, d, nil)
+    }
+
+    /// A kit as the page shows it: videos and stills (absolute paths of files that are there, and
+    /// their labels), posts (label and text), the link (http or https only) and the folder. nil:
+    /// no kit.json, or it does not parse.
+    static func kit(_ dir: String) -> [String: Any]? {
+        guard let d = FileManager.default.contents(atPath: dir + "/kit.json"),
+              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        func files(_ key: String) -> [[String: Any]] {
+            ((j[key] as? [Any]) ?? []).prefix(12).compactMap { x -> [String: Any]? in
+                guard let r = x as? [String: Any], let p = r["path"] as? String, !p.isEmpty else { return nil }
+                let full = p.hasPrefix("/") ? p : (p.hasPrefix("~") ? (p as NSString).expandingTildeInPath : dir + "/" + p)
+                guard FileManager.default.fileExists(atPath: full) else { return nil }
+                return ["path": full, "label": String((r["label"] as? String ?? "").prefix(40))]
+            }
+        }
+        let posts = ((j["posts"] as? [Any]) ?? []).prefix(12).compactMap { x -> [String: Any]? in
+            guard let r = x as? [String: Any], let t = r["text"] as? String,
+                  !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return ["label": String((r["label"] as? String ?? "Post").prefix(40)), "text": String(t.prefix(20000))]
+        }
+        var o: [String: Any] = ["dir": dir, "videos": files("videos"), "stills": files("stills"), "posts": posts]
+        if let l = j["link"] as? String, let u = URL(string: l), ["http", "https"].contains(u.scheme?.lowercased() ?? "") { o["link"] = l }
+        return o
+    }
+
+    /// One part of an item's kit: its folder, a video's path (with all the videos and their labels,
+    /// for ← →), or a post's text.
+    func kitFolder(of id: String) -> String? { items.first { $0.id == id }?.kit }
+    func kitVideos(of id: String) -> (paths: [String], labels: [String])? {
+        guard let d = kitFolder(of: id), let k = Self.kit(d), let v = k["videos"] as? [[String: Any]], !v.isEmpty else { return nil }
+        return (v.compactMap { $0["path"] as? String }, v.map { $0["label"] as? String ?? "" })
+    }
+    func kitPost(of id: String, _ i: Int) -> String? {
+        guard let d = kitFolder(of: id), let k = Self.kit(d), let p = k["posts"] as? [[String: Any]], p.indices.contains(i) else { return nil }
+        return p[i]["text"] as? String
     }
 
     /// How many items wait on you in each session (by its key now), for the badge on its row.
@@ -645,8 +712,14 @@ final class SBReviewList {
                     let r = await self.sendBuild(j["id"] as? String ?? "")
                     respond(200, ["ok": r.ok, "message": r.message])
                 }
+            case "quick":
+                // As a quick button does (Start now, Write a PRD, Make the assets): {"id", "what"}.
+                Task { @MainActor in
+                    let r = await self.sendQuick(j["id"] as? String ?? "", j["what"] as? String ?? "")
+                    respond(200, ["ok": r.ok, "message": r.message])
+                }
             default:
-                respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check, feedback, ship or build"])
+                respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check, feedback, ship, build or quick"])
             }
         case ("POST", "/sb/review/pane"):
             // For checks: the pane on the left and the list's window, as ⌘⇧L and Float do.
@@ -685,6 +758,9 @@ final class SBReviewList {
             s["dictation"] = SBReviewDictation.shared.pageState
             s["opened"] = Array(SessionsLinkOpener.lastOpened.suffix(5))
             s["zoom"] = (SBReviewZoom.current?.state as Any?) ?? NSNull()
+            s["player"] = (SBKitPlayer.current?.state as Any?) ?? NSNull()
+            s["copied"] = SBReviewPane.lastCopied ?? NSNull()
+            s["revealed"] = SBReviewPane.lastRevealed ?? NSNull()
             s["rec"] = SBReviewRecorder.shared.pageState
             s["mics"] = SBReviewRecorder.shared.micState
             s["probe"] = SBReviewProbe.shared.debugState

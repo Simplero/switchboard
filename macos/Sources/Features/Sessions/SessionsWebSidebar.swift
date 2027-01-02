@@ -85,6 +85,14 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         if path == "sidebar" {
             setFocus(SessionsStore.shared.focusedSurfaceID)
             setHistory(back: SessionHistory.shared.canGoBack, forward: SessionHistory.shared.canGoForward)
+            if SBDemo.shared.on {
+                // Loaded while demo mode is on: no setting is written, and the real draft waits in the page.
+                webView.evaluateJavaScript(SBDemo.sidebarSettingsOn + "if (typeof clearSearch === 'function'){ window.__sbDemoDraft = \(demoDraft ?? "window.__sbDemoDraft || null"); render(); }")
+                demoDraft = nil
+            } else if let d = demoDraft {
+                demoDraft = nil
+                webView.evaluateJavaScript(SBDemo.sidebarDraftJS(d))
+            }
         } else if path == "conv" {
             if let k = convKey { show(k) }
         } else { pushBannerContext() }
@@ -125,6 +133,29 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         guard path == "sidebar" else { return }
         // With when you last visited each session: the Visited sort and its times.
         webView.evaluateJavaScript("window.Sessions && Sessions.setHistory && Sessions.setHistory(\(back), \(forward), \(SessionHistory.shared.visitTimesJSON))")
+    }
+
+    /// Demo mode turned off: the New session form's real draft (JSON), put back once the sidebar
+    /// has loaded again.
+    private var demoDraft: String?
+
+    /// Demo mode turned off (SBDemo): the sidebar's localStorage as before demo mode, and the page
+    /// loads again, so every setting and order in it is the real one. The New session form's draft
+    /// comes back after the load.
+    func demoOff() {
+        guard path == "sidebar" else { return }
+        webView.evaluateJavaScript("typeof nf === 'object' && nf.open && closeNew(false); " + SBDemo.sidebarSettingsOff) { [weak self] r, _ in
+            guard let self else { return }
+            let d = r as? String ?? "null"
+            if SBDemo.shared.on {
+                // On again already (its JS ran after this): the real draft goes back where demo mode keeps it.
+                self.webView.evaluateJavaScript("window.__sbDemoDraft = \(d);")
+                return
+            }
+            self.demoDraft = d == "null" ? nil : d
+            self.lastContext = ""
+            self.load()
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

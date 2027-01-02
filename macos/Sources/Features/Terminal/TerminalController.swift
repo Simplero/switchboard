@@ -1476,11 +1476,14 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     // MARK: First Responder
 
     @IBAction func newWindow(_ sender: Any?) {
+        // Demo mode (SBDemo): no new real window or tab (File → New Tab, the menus).
+        guard !SBDemo.active else { return }
         guard let surface = focusedSurface?.surface else { return }
         ghostty.newWindow(surface: surface)
     }
 
     @IBAction func newTab(_ sender: Any?) {
+        guard !SBDemo.active else { return }
         guard let surface = focusedSurface?.surface else { return }
         ghostty.newTab(surface: surface)
     }

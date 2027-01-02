@@ -1038,8 +1038,47 @@
     if (e.key === 'Escape') { const lb = document.querySelector('.lb'); if (lb) { lb.remove(); e.preventDefault() } }
   });
 
+  // Demo mode (SBDemo): the real cards (their reply drafts, open boxes and files) and the list's
+  // settings are put away while the demo cards show, and come back when demo mode turns off.
+  // Nothing of them is deleted, and nothing set in demo mode is kept.
+  let demoStash = null;
+  const RV_KEYS = () => Object.keys(localStorage).filter(k => k.startsWith('rv.'));
+
   window.SBR = {
     set(d) { D = d; render() },
+    demo(on) {
+      document.querySelectorAll('.lb').forEach(e => e.remove());
+      if (on) {
+        if (demoStash) return;
+        demoStash = { nodes: new Map(nodes), replying: new Set(replying), expanded: new Set(expanded), atts: new Map(atts),
+                      pending: { ...pending }, dict: { ...dict }, pasteText: { ...pasteText }, shipping: new Set(shipping), building: new Set(building),
+                      assetsBefore: { ...assetsBefore },
+                      set: { showDone, showSent, showWorks, showLater, filter, kindFilter, view, micsOpen },
+                      ls: Object.fromEntries(RV_KEYS().map(k => [k, localStorage.getItem(k)])) };
+        nodes.clear(); replying.clear(); expanded.clear(); atts.clear(); shipping.clear(); building.clear();
+        for (const o of [pending, dict, pasteText, assetsBefore]) for (const k of Object.keys(o)) delete o[k];
+        filter = ''; kindFilter = ''; frozen = null;
+        return;
+      }
+      const s = demoStash;
+      if (!s) return;
+      demoStash = null;
+      nodes.clear(); s.nodes.forEach((v, k) => nodes.set(k, v));
+      replying.clear(); s.replying.forEach(v => replying.add(v));
+      expanded.clear(); s.expanded.forEach(v => expanded.add(v));
+      atts.clear(); s.atts.forEach((v, k) => atts.set(k, v));
+      shipping.clear(); s.shipping.forEach(v => shipping.add(v));
+      building.clear(); s.building.forEach(v => building.add(v));
+      for (const [o, from] of [[pending, s.pending], [dict, s.dict], [pasteText, s.pasteText], [assetsBefore, s.assetsBefore]]) {
+        for (const k of Object.keys(o)) delete o[k];
+        Object.assign(o, from);
+      }
+      ({ showDone, showSent, showWorks, showLater, filter, kindFilter, view, micsOpen } = s.set);
+      for (const k of RV_KEYS()) if (!(k in s.ls)) localStorage.removeItem(k);
+      for (const k in s.ls) localStorage.setItem(k, s.ls[k]);
+      frozen = null;
+      for (const n of nodes.values()) n._sig = null;
+    },
     // Pasted files or a picture (their paths, from Switchboard); none: the copied text goes in.
     addFiles(id, paths) {
       const text = pasteText[id]; delete pasteText[id];

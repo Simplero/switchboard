@@ -104,7 +104,24 @@ final class SBReviewRecorder: NSObject {
         changed()
     }
 
+    /// Demo mode turns on or off (SBDemo): a running recording stops and its file is thrown away.
+    /// Nothing is sent, and the card's reply box keeps its draft. A recording that is being sent
+    /// already (you stopped it before) goes on.
+    func discard() {
+        guard id != nil, !busy else { return }
+        busy = true
+        id = nil; since = nil; micName = nil
+        cap?.invalidate(); cap = nil
+        changed()
+        Task { @MainActor in
+            if let url = await self.finish() { try? FileManager.default.removeItem(at: url) }
+            self.busy = false
+            self.changed()
+        }
+    }
+
     private func start(_ itemID: String) {
+        guard !SBDemo.active else { return }
         guard #available(macOS 15.0, *) else { fail("Recording needs macOS 15 or later."); return }
         problem = nil
         busy = true
@@ -186,6 +203,14 @@ final class SBReviewRecorder: NSObject {
             try await s.startCapture()
         } catch {
             fail("The recording did not start: \(error.localizedDescription)")
+            return
+        }
+        // Demo mode turned on while it started: no recording, nothing kept.
+        if SBDemo.active {
+            try? await s.stopCapture()
+            try? FileManager.default.removeItem(at: url)
+            busy = false
+            changed()
             return
         }
         stream = s; output = out; file = url

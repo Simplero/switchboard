@@ -356,12 +356,18 @@ final class SBReviewList {
     /// The quick buttons on a planned item: what each sends to its session, and the word the card
     /// keeps for it. "start": Start now; "prd": Write a PRD; on a share item, "assets": Make the assets.
     static func quick(_ it: SBReviewItem, _ what: String) -> (message: String, label: String)? {
+        guard let label = quickLabel(what) else { return nil }
         switch what {
-        case "start": return ("Start now on review item \(it.id) “\(it.title)”.", "Start now")
-        case "prd": return ("Write a project outline (PRD) for review item \(it.id) “\(it.title)” to kick it off.", "Write a PRD")
-        case "assets": return ("Make the assets for review item \(it.id) “\(it.title)”: a short video, stills and post text, as the share-kit skill says.", "Make the assets")
+        case "start": return ("Start now on review item \(it.id) “\(it.title)”.", label)
+        case "prd": return ("Write a project outline (PRD) for review item \(it.id) “\(it.title)” to kick it off.", label)
+        case "assets": return ("Make the assets for review item \(it.id) “\(it.title)”: a short video, stills and post text, as the share-kit skill says.", label)
         default: return nil
         }
+    }
+
+    /// The word a card keeps for a quick button (also for demo mode's cards, SBDemo).
+    static func quickLabel(_ what: String) -> String? {
+        ["start": "Start now", "prd": "Write a PRD", "assets": "Make the assets"][what]
     }
 
     /// Ship it on an item: the session merges its PR (the message `merge pr` starts that skill).
@@ -558,7 +564,21 @@ final class SBReviewList {
 
     func attach(_ web: WKWebView) {
         pages.add(web)
+        // A page that opens in demo mode puts its (no) real cards away too, so what it sets in
+        // demo mode is not kept.
+        if SBDemo.shared.on { web.evaluateJavaScript("window.SBR && SBR.demo && SBR.demo(true)") }
         push(web)
+    }
+
+    /// The enlarged stills (lightboxes) on every list page close (demo mode turned on or off).
+    func closeOverlays() {
+        for w in pages.allObjects { w.evaluateJavaScript("document.querySelectorAll('.lb').forEach(e => e.remove())") }
+    }
+
+    /// Demo mode turned on or off (SBDemo): every list page puts its real cards and settings away,
+    /// or gets them back, before the next push.
+    func demoToggled(_ on: Bool) {
+        for w in pages.allObjects { w.evaluateJavaScript("window.SBR && SBR.demo && SBR.demo(\(on))") }
     }
 
     func push(_ web: WKWebView) {
@@ -580,8 +600,15 @@ final class SBReviewList {
 
     /// Open, a review, a decision or a share, and not put off with Later.
     static func waitsOnYou(_ it: SBReviewItem) -> Bool {
-        it.status == "open" && (it.kind == "review" || it.kind == "decision" || it.kind == "share") && it.later != true
+        waitsOnYou(status: it.status, kind: it.kind, later: it.later == true)
     }
+
+    /// The same rule for demo mode's cards (SBDemo), which are dictionaries.
+    static func waitsOnYou(status: String, kind: String, later: Bool) -> Bool {
+        status == "open" && waitingKinds.contains(kind) && !later
+    }
+
+    static let waitingKinds: Set<String> = ["review", "decision", "share"]
 
     // MARK: Share kits
 

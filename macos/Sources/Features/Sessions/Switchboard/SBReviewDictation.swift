@@ -69,6 +69,11 @@ final class SBReviewDictation: NSObject {
         stop(keep: false)
     }
 
+    /// Demo mode turns on or off (SBDemo): dictation stops, and words still coming are dropped.
+    func discard() {
+        if id != nil { stop(keep: false) }
+    }
+
     /// A recording starts: dictation stops (its last words still come into its box), so it does
     /// not type your narration into a box.
     func stopForRecording() {

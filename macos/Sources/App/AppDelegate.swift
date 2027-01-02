@@ -843,12 +843,15 @@ class AppDelegate: NSObject,
     }
 
     @objc private func ghosttyNewWindow(_ notification: Notification) {
+        // Demo mode (SBDemo): a terminal's new-window or new-tab action opens nothing.
+        guard !SBDemo.active else { return }
         let configAny = notification.userInfo?[Ghostty.Notification.NewSurfaceConfigKey]
         let config = configAny as? Ghostty.SurfaceConfiguration
         _ = TerminalController.newWindow(ghostty, withBaseConfig: config)
     }
 
     @objc private func ghosttyNewTab(_ notification: Notification) {
+        guard !SBDemo.active else { return }
         guard let surfaceView = notification.object as? Ghostty.SurfaceView else { return }
         guard let window = surfaceView.window else { return }
 
@@ -1111,6 +1114,8 @@ class AppDelegate: NSObject,
     }
 
     @IBAction func newTab(_ sender: Any?) {
+        // Demo mode (SBDemo): File → New Tab opens no real terminal.
+        guard !SBDemo.active else { return }
         _ = TerminalController.newTab(
             ghostty,
             from: TerminalController.preferredParent?.window

@@ -78,12 +78,13 @@ final class SBDemo: ObservableObject {
             on = true
             gen += 1
             if !was { hideRealWindows() }
+            refreshAll(changed: !was)
         } else {
             guard on else { return (true, "Demo mode is off.") }
             on = false
             gen += 1
+            refreshAll(changed: true)
         }
-        refreshAll()
         if let problem { return (false, "Demo mode is on with no sessions: \(problem)") }
         return (true, on ? "Demo mode is on: \(rows.count) sessions, \(items.count) cards, from \(path)." : "Demo mode is off.")
     }
@@ -116,11 +117,29 @@ final class SBDemo: ObservableObject {
         }
     }
 
-    /// Every page and window shows the demo data now, or the real data again.
-    private func refreshAll() {
-        jsonCache = nil
-        // An enlarged screenshot of the other mode closes.
+    /// Demo mode turns on or off (also when it is read again): whatever floats over the window or
+    /// runs in the background for one mode goes, before the keyboard moves. Every overlay closes:
+    /// the Board, the Map, Changes and a File, an enlarged screenshot, a kit's video player,
+    /// the enlarged stills on the review pages, the sidebar's menus. A review recording stops and
+    /// its file is thrown away, and dictation stops: nothing is sent. A new overlay or recorder
+    /// goes here too.
+    private func resetTransientUI() {
+        // In this session is the side pane, not an overlay: it stays (closing it would also change
+        // its saved setting, SBLayout). With the Board or the Map gone it comes back, as after esc.
+        if let t = SessionsDocPanes.shared.tool, t != SBToolPage.Kind.session.rawValue { SessionsDocPanes.shared.tool = nil }
         SBReviewZoom.current?.close()
+        SBKitPlayer.current?.close()
+        SBReviewRecorder.shared.discard()
+        SBReviewDictation.shared.discard()
+        SBReviewList.shared.closeOverlays()
+        SessionsWeb.shared.webView.evaluateJavaScript("typeof closeLim === 'function' && closeLim()")
+    }
+
+    /// Every page and window shows the demo data now, or the real data again. `changed`: demo mode
+    /// went from off to on, or from on to off (not read again while on).
+    private func refreshAll(changed: Bool) {
+        jsonCache = nil
+        resetTransientUI()
         // No real terminal has the keyboard while demo mode is on; after, the session in front gets it back.
         for w in NSApp.windows {
             if on, w.firstResponder is Ghostty.SurfaceView { w.makeFirstResponder(nil) }
@@ -148,33 +167,72 @@ final class SBDemo: ObservableObject {
         // The Board and the Map load again, so they keep nothing of the other mode.
         SessionsDocPanes.demoToggled()
         // The sidebar: no search results of the other mode, and the drafts of the real New session
-        // form and reply box put away (and back after).
-        stashDrafts()
+        // form and reply box put away (and back after). Read again while on: only the search clears.
+        stashDrafts(changed: changed)
+        // The review pages put the real cards (their reply drafts) and settings away, or get them back.
+        if changed { SBReviewList.shared.demoToggled(on) }
         SessionHistory.shared.demoChanged()
         (NSApp.delegate as? AppDelegate)?.demoDockBadgeChanged()
         Switchboard.shared.demoChanged()
         SessionsWeb.shared.setFocus(SessionsStore.shared.focusedSurfaceID)
         SessionsWeb.banner.refreshContext()
         SBReviewList.shared.pushAll()
-        if on, let t = SessionsDocPanes.shared.tool, t == SBToolPage.Kind.diff.rawValue || t == SBToolPage.Kind.file.rawValue {
-            SessionsDocPanes.shared.tool = nil
-        }
         SessionsDocPanes.shared.pushTools()
         for c in TerminalController.all { c.demoTitleChanged() }
     }
 
-    /// Demo on: the sidebar's search and the drafts of the New session form and the reply box are
-    /// put away in the pages; demo off: the drafts come back (the search stays empty).
-    private func stashDrafts() {
+    /// Demo on (from off): the sidebar's search and the drafts of the New session form and the reply
+    /// box are put away in the pages, and the sidebar's settings are kept as they are (see
+    /// sidebarSettings). Demo off: the drafts come back (the search stays empty), and the sidebar
+    /// loads again with its real settings. Read again while on: only the search clears, so demo
+    /// text is never kept as a real draft.
+    private func stashDrafts(changed: Bool) {
+        guard changed else {
+            SessionsWeb.shared.webView.evaluateJavaScript("typeof clearSearch === 'function' && (clearSearch(), render())")
+            return
+        }
         let folder = ((top["folders"] as? [String])?.first ?? "~/code").replacingOccurrences(of: "'", with: "")
-        let side = on
-            ? "if (typeof clearSearch === 'function'){ if (!window.__sbDemoDraft) window.__sbDemoDraft = {m: nfMsg.value, n: nfName.value, f: nf.files.slice(), s: nf.sent, cwd: newCwd}; if (nf.open) closeNew(false); nfMsg.value = ''; nfName.value = ''; nf.files = []; nf.sent = null; newCwd = '\(folder)'; clearSearch(); render(); }"
-            : "if (typeof clearSearch === 'function'){ const d = window.__sbDemoDraft; window.__sbDemoDraft = null; if (nf.open) closeNew(false); if (d){ nfMsg.value = d.m; nfName.value = d.n; nf.files = d.f; nf.sent = d.s; newCwd = d.cwd; } clearSearch(); render(); }"
-        SessionsWeb.shared.webView.evaluateJavaScript(side)
+        if on {
+            SessionsWeb.shared.webView.evaluateJavaScript(Self.sidebarSettingsOn + "if (typeof clearSearch === 'function'){ window.__sbDemoDraft = {m: nfMsg.value, n: nfName.value, f: nf.files.slice(), s: nf.sent, cwd: newCwd}; if (nf.open) closeNew(false); nfMsg.value = ''; nfName.value = ''; nf.files = []; nf.sent = null; newCwd = '\(folder)'; clearSearch(); render(); }")
+        } else {
+            SessionsWeb.shared.demoOff()
+        }
         let conv = on
-            ? "if (typeof input !== 'undefined'){ if (window.__sbDemoDraft == null) window.__sbDemoDraft = input.value; input.value = ''; input.dispatchEvent(new Event('input')); }"
+            ? "if (typeof input !== 'undefined'){ window.__sbDemoDraft = input.value; input.value = ''; input.dispatchEvent(new Event('input')); }"
             : "if (typeof input !== 'undefined'){ input.value = window.__sbDemoDraft || ''; window.__sbDemoDraft = null; input.dispatchEvent(new Event('input')); }"
         SessionsWeb.conv.webView.evaluateJavaScript(conv)
+    }
+
+    /// The sidebar keeps its settings (the login filter, visits, the order, folded groups, the
+    /// columns…) in localStorage through `store.set`. While demo mode is on nothing is written
+    /// there: `store.set` does nothing, and a copy of localStorage is kept in the page. Demo off
+    /// writes the copy back and loads the page again, so every setting is the real one.
+    static let sidebarSettingsOn = """
+    if (typeof store === 'object' && !window.__sbDemoLS){
+      const ls = {}; for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); ls[k] = localStorage.getItem(k); }
+      window.__sbDemoLS = ls;
+      store.__realSet = store.__realSet || store.set;
+      store.set = function(){};
+    }
+    if (typeof loginFilter !== 'undefined') loginFilter = null;
+
+    """
+
+    /// Demo off, in the sidebar: localStorage as it was, and the New session form's draft (a JSON
+    /// string, or "null") to put back after the page loads again. `store.set` stays off until the
+    /// page loads again: the old page still holds demo keys (the order, visits) and would write them.
+    static let sidebarSettingsOff = """
+    (function(){
+      const ls = window.__sbDemoLS;
+      if (ls){ localStorage.clear(); for (const k in ls) localStorage.setItem(k, ls[k]); window.__sbDemoLS = null; }
+      const d = window.__sbDemoDraft; window.__sbDemoDraft = null;
+      return JSON.stringify(d || null);
+    })()
+    """
+
+    /// After the sidebar loaded again at demo off: the New session form's draft comes back.
+    static func sidebarDraftJS(_ draft: String) -> String {
+        "if (typeof nfMsg !== 'undefined'){ const d = \(draft); if (d){ nfMsg.value = d.m || ''; nfName.value = d.n || ''; nf.files = d.f || []; nf.sent = d.s == null ? null : d.s; newCwd = d.cwd || newCwd; } }"
     }
 
     // MARK: Reading the file
@@ -299,7 +357,7 @@ final class SBDemo: ObservableObject {
 
     private func rowsNow() -> [[String: Any]] {
         var waiting: [String: Int] = [:]
-        for it in items where it["status"] as? String == "open" && ["review", "decision"].contains(it["kind"] as? String ?? "") && it["later"] as? Bool != true {
+        for it in items where Self.waits(it) {
             waiting[it["k"] as? String ?? "", default: 0] += 1
         }
         return rows.map { r in
@@ -496,8 +554,11 @@ final class SBDemo: ObservableObject {
 
     // MARK: The review list
 
-    var waiting: Int {
-        items.filter { $0["status"] as? String == "open" && ["review", "decision"].contains($0["kind"] as? String ?? "") && $0["later"] as? Bool != true }.count
+    /// The same rule as the real list (SBReviewList.waitsOnYou): open reviews, decisions and shares.
+    var waiting: Int { items.filter(Self.waits).count }
+
+    private static func waits(_ it: [String: Any]) -> Bool {
+        SBReviewList.waitsOnYou(status: it["status"] as? String ?? "", kind: it["kind"] as? String ?? "", later: it["later"] as? Bool == true)
     }
 
     func reviewPage() -> [String: Any] {
@@ -527,28 +588,28 @@ final class SBDemo: ObservableObject {
         case "feedback", "answer", "ship", "build", "quick":
             let text: String
             switch op {
-            case "answer": text = "\(body["label"] as? String ?? "") — \(body["text"] as? String ?? "")"
+            case "answer": text = "You picked \(body["label"] as? String ?? "")"
             case "ship": text = "Ship it!"
             case "build": text = "Build it!"
-            case "quick": text = body["what"] as? String == "prd" ? "Write a PRD" : "Start now"
+            case "quick":
+                guard let l = SBReviewList.quickLabel(body["what"] as? String ?? "") else { return }
+                text = l
             default: text = body["text"] as? String ?? ""
             }
-            update(id) { it in
-                var fb = it["feedback"] as? [[String: Any]] ?? []
-                fb.append(["at": Int(self.now), "text": text, "sent": true])
-                it["feedback"] = fb
-            }
-            // As a real send: "Sending…", then sent; then the card is checked off.
+            // As a real send (SBReviewList.sendFeedback): "Sending…", then sent, and the card goes
+            // to "With the session" (status feedback), the same for every button and the reply box.
             // Demo mode turned off (or on again) meanwhile: nothing more happens.
             let g = gen
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard self.on, g == self.gen else { return }
-                SBReviewPane.sent(web, id, true, "Sent")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                    guard self.on, g == self.gen else { return }
-                    if op == "quick" { self.update(id) { $0["kind"] = "working" } }
-                    else { self.setStatus(id, "done", by: "you") }
+                self.update(id) { it in
+                    var fb = it["feedback"] as? [[String: Any]] ?? []
+                    fb.append(["at": Int(self.now), "text": text, "sent": true])
+                    it["feedback"] = Array(fb.suffix(30))
+                    it["status"] = "feedback"
+                    it["doneBy"] = nil
                 }
+                SBReviewPane.sent(web, id, true, "Sent")
             }
         case "zoom":
             let files = body["files"] as? [String] ?? []
@@ -613,6 +674,9 @@ final class SBDemo: ObservableObject {
         // Whether a real terminal has the keyboard in any window (never while demo mode is on).
         o["terminalHasKeyboard"] = NSApp.windows.contains { $0.firstResponder is Ghostty.SurfaceView }
         o["gen"] = gen
+        // The tool page over the window (Board, Map…), and how many cards wait on you (the pane's count).
+        o["tool"] = SessionsDocPanes.shared.tool ?? NSNull()
+        o["waiting"] = SBReviewPane.shared.waiting
         // The visible windows: title, whether it has the keyboard, and which view has it.
         o["windows"] = NSApp.windows.filter(\.isVisible).map { w in
             ["title": w.title, "key": w.isKeyWindow, "responder": SessionsAPI.responderName(w.firstResponder)] as [String: Any]

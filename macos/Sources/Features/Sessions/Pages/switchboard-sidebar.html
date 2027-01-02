@@ -54,7 +54,7 @@ button{font:inherit;color:inherit;cursor:default}
 .depbtn .w{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .depbtn .tm{font-variant-numeric:tabular-nums}
 .depbtn .n{color:var(--muted)}
-/* The words, and under them when the last deploy was ("last 1h ago"). */
+/* The words and when the last deploy was ("Deploy 58m ago"), and under them whose the new commits are ("0 yours 5 others"). */
 .depbtn .st{display:flex;flex-direction:column;align-items:flex-start;min-width:0;line-height:1.15}
 .depbtn .st .lt{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .depbtn:has(.lt){padding-top:3px;padding-bottom:3px}
@@ -1855,9 +1855,14 @@ function depHTML(b){
   }
   const tip = `${b.n != null ? plural(b.n, 'new commit') + ' since the last ' + b.l.toLowerCase() + '. ' : ''}Click to ${b.l.toLowerCase()}${b.to ? ' to ' + b.to : ''}: Switchboard asks first.`
     + `${b.okAt ? '\nLast done ' + clockTime(b.okAt) + '.' : ''}${err}`;
-  return `<button class="newbtn depbtn" data-dep="${esc(b.id)}" title="${esc(tip)}">${!b.known && b.err ? ic('warn', 13, 2.4) : ic('up', 13, 2.4)}`
-    + `<span class="st"><span class="w">${esc(b.l)}${b.n != null ? ` · <span class="n">${b.n} new</span>` : ''}</span>`
-    + `${b.okAt ? `<small class="lt">last ${esc(sinceWords(b.okAt))}</small>` : ''}</span></button>`;
+  // "Deploy 58m ago" over "0 yours 5 others": how many new commits are yours. No icon (a warning
+  // sign only when GitHub could not be read). Calvin, 2027-01-01: "show how many of mine. Drop the
+  // icon. "Deploy 58m ago \n 0 yours 5 others"".
+  const yours = (b.c || []).filter(c => c[3]).length;
+  const counts = b.n == null ? '' : b.me ? `${Math.min(yours, b.n)} yours ${Math.max(0, b.n - yours)} ${b.n - yours === 1 ? 'other' : 'others'}` : `${b.n} new`;
+  return `<button class="newbtn depbtn" data-dep="${esc(b.id)}" title="${esc(tip)}">${!b.known && b.err ? ic('warn', 13, 2.4) : ''}`
+    + `<span class="st"><span class="w">${esc(b.l)}${b.okAt ? ` <span class="n">${esc(sinceWords(b.okAt))}</span>` : ''}</span>`
+    + `${counts ? `<small class="lt">${esc(counts)}</small>` : ''}</span></button>`;
 }
 // The question before it starts: what goes out, then Cancel or Deploy.
 function openDep(id){

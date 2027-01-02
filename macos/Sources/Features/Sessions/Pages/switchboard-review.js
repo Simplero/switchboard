@@ -139,6 +139,20 @@
   const stillBuilding = it => built(it) && it.status !== 'done' && (it.status === 'feedback' || it.kind === 'working');
   // Is it a plan to build? The same rule as SBReviewItem.canBuild (Ship it wins).
   const canBuild = it => !canShip(it) && (typeof it.build === 'boolean' ? it.build : /\bPRD\b|project outline/i.test(it.title || ''));
+  // A PRD card with options (A, B…) and Build it: you may pick and build, in either order. After the
+  // first, the card stays unfolded with the other (Calvin, 2027-01-02: "When there is both A, B, and C
+  // and Build-It, it doesn't let me click both of them.").
+  // Only the last run of picks and Build it counts (within 15 min), so a reply, or an answer before
+  // the card was reopened, does not keep it open. The Pictures view has no Build it button.
+  function hasNext(it) {
+    if (it.status !== 'feedback' || view === 'pics' || !canBuild(it) || !optionsOf(it).opts.length) return false;
+    const fb = (it.feedback || []).filter(f => f.sent), last = fb[fb.length - 1];
+    const kind = f => BUILD_RE.test(f.text || '') ? 'b' : ANS_RE.test(f.text || '') ? 'a' : '';
+    if (!last || !kind(last)) return false;
+    const seen = new Set();
+    for (let i = fb.length - 1; i >= 0 && kind(fb[i]) && last.at - fb[i].at <= 900; i--) seen.add(kind(fb[i]));
+    return seen.size === 1;
+  }
   const dict = {};             // item id → the box's text before this stretch of dictation
   // The options of an item: its own, or the "- A (my pick): …" lines of its check text (2 or more,
   // starting with A). `rest`: the check text without those lines.
@@ -395,7 +409,7 @@
     // It was just checked off or answered: it folds (an open card closes, its reply box too).
     if (n._st && n._st !== it.status && it.status !== 'open') { expanded.delete(it.id); replying.delete(it.id) }
     n._st = it.status;
-    n.className = `it it--${it.kind} v-${view}` + (it.status === 'done' ? ' is-done' : '') + (it.status === 'feedback' ? ' is-sent' : '') + (expanded.has(it.id) ? ' is-open' : '');
+    n.className = `it it--${it.kind} v-${view}` + (it.status === 'done' ? ' is-done' : '') + (it.status === 'feedback' ? ' is-sent' : '') + (hasNext(it) ? ' has-next' : '') + (expanded.has(it.id) ? ' is-open' : '');
     n.setAttribute('aria-expanded', expanded.has(it.id));
     n.title = expanded.has(it.id) ? 'Click to show less' : 'Click to show all';
     drawAtts(n, it.id);

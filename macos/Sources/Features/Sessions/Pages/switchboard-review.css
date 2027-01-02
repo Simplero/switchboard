@@ -260,7 +260,9 @@ a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 /* Checked off or answered: the card folds to its title and one line of what happened; a click opens
    it again (asked 2026-12-31: "collapse card once they're checked off/responded to"). */
 .it.is-done:not(.is-open) :is(.it__check,.opts,.it__acts,.it__pic>.it__shot,.tile__pic,.kit,.qb--assets,.qb--skip),
-.it.is-sent:not(.is-open) :is(.it__check,.opts,.it__acts,.it__pic>.it__shot,.tile__pic,.kit,.qb--assets,.qb--skip){display:none}
+.it.is-sent:not(.is-open) :is(.it__check,.it__pic>.it__shot,.tile__pic,.kit,.qb--assets,.qb--skip){display:none}
+/* A PRD card with options and Build it: after one of them, the other stays (.has-next). */
+.it.is-sent:not(.is-open):not(.has-next) :is(.opts,.it__acts){display:none}
 .it.is-done:not(.is-open) .it__meta,.it.is-sent:not(.is-open) .it__meta{flex:1 1 auto;max-width:none}
 
 /* Share cards: a Share tag (a share sign, the word and a dashed edge: not only color), a double left

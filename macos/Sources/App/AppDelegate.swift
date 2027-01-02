@@ -862,7 +862,13 @@ class AppDelegate: NSObject,
         _ = TerminalController.newTab(ghostty, from: window, withBaseConfig: config)
     }
 
-    func setDockBadge() {
+    /// Switchboard demo mode (SBDemo) turned on or off: the badge goes away, or comes back the
+    /// usual way (the notification settings decide).
+    func demoDockBadgeChanged() {
+        if SBDemo.active { setDockBadge() } else { syncDockBadge() }
+    }
+
+    private func setDockBadge() {
         // (Always on the main thread: both callers dispatch to it.)
         // Switchboard demo mode (SBDemo): no count of the real terminals' bells.
         if SBDemo.active {
@@ -1048,7 +1054,8 @@ class AppDelegate: NSObject,
         willPresent: UNNotification,
         withCompletionHandler: (UNNotificationPresentationOptions) -> Void
     ) {
-        let shouldPresent = ghostty.shouldPresentNotification(notification: willPresent)
+        // Switchboard demo mode (SBDemo): no notification shows.
+        let shouldPresent = !SBDemo.active && ghostty.shouldPresentNotification(notification: willPresent)
         let options: UNNotificationPresentationOptions = shouldPresent ? [.banner, .sound] : []
         withCompletionHandler(options)
     }

@@ -692,6 +692,8 @@ final class SessionsStore: ObservableObject {
     }
 
     private func open(key k: String, name: String, surface sf: String?) {
+        // Demo mode (SBDemo): never a real session.
+        if SBDemo.shared.on { SBDemo.shared.open(k); return }
         // A session of this Mac: another machine's conversation (SBPeers) gives way.
         SBPeers.shared.close()
         picked = k
@@ -726,6 +728,8 @@ final class SessionsStore: ObservableObject {
     /// Go to the previous (-1) or next (+1) session that is open, in the order of the sidebar
     /// column you last opened a session from (the page sends it as `nav`).
     func step(_ delta: Int) {
+        // Demo mode (SBDemo): ⌘↑ ⌘↓ move only among the demo sessions (none: nothing happens).
+        if SBDemo.shared.on { SBDemo.shared.step(delta, order: navOrder); return }
         guard let all = payload?.s else { return }
         let byKey = Dictionary(all.map { ($0.k, $0) }, uniquingKeysWith: { a, _ in a })
         let order = (navOrder.isEmpty ? all.map(\.k) : navOrder)

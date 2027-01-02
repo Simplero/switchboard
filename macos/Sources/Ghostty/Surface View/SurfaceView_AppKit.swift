@@ -1865,6 +1865,8 @@ extension Ghostty {
             // lifetime when a notification is triggered right before the surface closes.
             Task { @MainActor [weak self] in
                 do {
+                    // Demo mode turned on meanwhile: it does not show.
+                    guard !SBDemo.active else { return }
                     try await UNUserNotificationCenter.current().add(request)
 
                     guard let focused = self?.focused else {

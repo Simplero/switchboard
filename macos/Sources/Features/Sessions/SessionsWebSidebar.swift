@@ -314,6 +314,11 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
             }
             return
         }
+        // A send from a page that still shows a demo session (demo mode just turned off): it goes nowhere.
+        if body["type"] as? String == "convSend", SBDemo.isDemo(body["k"] as? String) {
+            replyHandler(["ok": false, "message": "Demo mode is off."], nil)
+            return
+        }
         if body["type"] as? String == "pasteFiles" {
             // A paste in the new-session form with files or a picture in it: their paths.
             replyHandler(["paths": SessionsAttachments.fromPasteboard(.general)], nil)
@@ -400,6 +405,14 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         if SBDemo.shared.on {
             switch type {
             case "ready", "convFocus", "wide", "colsWidth", "nav", "pageMenu": break
+            case "newWarm":
+                // The New session form opened or closed: the app keeps track (the keys go to the
+                // form while it is open). No Claude starts for it in a demo.
+                let open = (body["login"] as? String) != nil || body["open"] as? Bool == true
+                if !open { SBSpares.shared.want(nil) }
+                SessionsWebView.newFormOpen = open
+                if SessionsFormState.shared.open != open { SessionsFormState.shared.open = open }
+                return
             case "blur":
                 // Esc in the search box: the keyboard goes to the demo conversation, never to a real terminal.
                 let c = SessionsWeb.conv.webView

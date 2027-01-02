@@ -99,9 +99,14 @@ final class SBDemo: ObservableObject {
 
     /// Popped-out browser windows that demo mode hid, to show again when it turns off.
     private var hiddenWindows: [NSWindow] = []
+    /// The window and the view that had the keyboard when demo mode turned on: they get it back after.
+    private weak var keyBefore: NSWindow?
+    private weak var responderBefore: NSResponder?
 
     /// Demo mode turns on: what shows real sessions outside the main window goes away.
     private func hideRealWindows() {
+        keyBefore = NSApp.keyWindow
+        responderBefore = NSApp.keyWindow?.firstResponder
         // The browsers popped out into windows of their own (they show real pages).
         hiddenWindows = SessionsDocPanes.shared.browsers.values.compactMap { b in b.popped ? b.popWindow : nil }.filter(\.isVisible)
         for w in hiddenWindows { w.orderOut(nil) }
@@ -121,8 +126,18 @@ final class SBDemo: ObservableObject {
             if on, w.firstResponder is Ghostty.SurfaceView { w.makeFirstResponder(nil) }
         }
         if !on {
-            for w in hiddenWindows { w.orderFront(nil) }
+            // Only pop-outs whose browser is still popped out (a session that ended meanwhile took its browser along).
+            let live = Set(SessionsDocPanes.shared.browsers.values.compactMap { b in b.popped ? b.popWindow.map(ObjectIdentifier.init) : nil })
+            for w in hiddenWindows where live.contains(ObjectIdentifier(w)) { w.orderFront(nil) }
             hiddenWindows = []
+            // The window that had the keyboard before gets it back, and its view with it: else the
+            // keys would go to the terminal behind a browser that looks in front.
+            if let w = keyBefore, w.isVisible {
+                if SBPaths.quiet { w.orderFront(nil) } else { w.makeKeyAndOrderFront(nil) }
+                if let r = responderBefore as? NSView, r.window === w { w.makeFirstResponder(r) }
+            }
+            keyBefore = nil
+            responderBefore = nil
             // After the demo conversation leaves the window (the next layout).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 guard !self.on, let w = NSApp.keyWindow, let c = w.windowController as? BaseTerminalController, let v = c.focusedSurface,
@@ -136,7 +151,7 @@ final class SBDemo: ObservableObject {
         // form and reply box put away (and back after).
         stashDrafts()
         SessionHistory.shared.demoChanged()
-        (NSApp.delegate as? AppDelegate)?.setDockBadge()
+        (NSApp.delegate as? AppDelegate)?.demoDockBadgeChanged()
         Switchboard.shared.demoChanged()
         SessionsWeb.shared.setFocus(SessionsStore.shared.focusedSurfaceID)
         SessionsWeb.banner.refreshContext()
@@ -158,7 +173,7 @@ final class SBDemo: ObservableObject {
         SessionsWeb.shared.webView.evaluateJavaScript(side)
         let conv = on
             ? "if (typeof input !== 'undefined'){ if (window.__sbDemoDraft == null) window.__sbDemoDraft = input.value; input.value = ''; input.dispatchEvent(new Event('input')); }"
-            : "if (typeof input !== 'undefined' && window.__sbDemoDraft != null){ input.value = window.__sbDemoDraft; window.__sbDemoDraft = null; input.dispatchEvent(new Event('input')); }"
+            : "if (typeof input !== 'undefined'){ input.value = window.__sbDemoDraft || ''; window.__sbDemoDraft = null; input.dispatchEvent(new Event('input')); }"
         SessionsWeb.conv.webView.evaluateJavaScript(conv)
     }
 
@@ -440,6 +455,16 @@ final class SBDemo: ObservableObject {
         SessionsWeb.conv.show(k)
         SBReviewList.shared.pushAll()
         SessionsDocPanes.shared.pushTools()
+    }
+
+    /// ⌘↑ ⌘↓: the demo session before or after the one in front, in the sidebar's order.
+    func step(_ delta: Int, order nav: [String]) {
+        let keys = rows.compactMap { $0["k"] as? String }
+        let inNav = nav.filter { keys.contains($0) }
+        let order = inNav.isEmpty ? keys : inNav
+        guard !order.isEmpty else { return }
+        let cur = openKey.flatMap { order.firstIndex(of: $0) } ?? (delta > 0 ? -1 : order.count)
+        open(order[(cur + delta + order.count) % order.count])
     }
 
     // MARK: The conversation page

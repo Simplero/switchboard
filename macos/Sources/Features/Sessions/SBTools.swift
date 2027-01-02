@@ -303,8 +303,8 @@ final class SBBoard {
 
     /// Only what a board has: columns (id, name, color), cards by session key, folded columns.
     func save(_ state: [String: Any]) {
-        // Demo mode: the real file never gets demo data.
-        guard !SBDemo.shared.on else { return }
+        // Demo mode: the demo Board never saves here (SBToolPage keeps its saves in SBDemo, and
+        // refuses a page from before a toggle). Real changes still save: the phone, the sidebar's menu.
         rev += 1
         guard let cols = state["cols"] as? [[String: Any]], !cols.isEmpty else { return }
         let clean: [[String: Any]] = cols.prefix(12).compactMap { c in

@@ -32,6 +32,8 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if kind == .session { SBReviewShots.register(config) }
         let web = kind == .session ? SBReviewWebView(frame: .zero, configuration: config) : WKWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")
+        // In this session: one ⌘+ step bigger (110%). Calvin, 2027-01-01: "bigger font by one click."
+        if kind == .session { web.pageZoom = 1.1 }
         webView = web
         super.init()
         config.userContentController.add(WeakHandler(self), name: "sessions")

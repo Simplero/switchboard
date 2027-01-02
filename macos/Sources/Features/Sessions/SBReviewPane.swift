@@ -322,7 +322,9 @@ final class SBReviewWebView: WKWebView {
         let p = convert(sender.draggingLocation, from: nil)
         let y = isFlipped ? p.y : bounds.height - p.y
         guard !paths.isEmpty, let d = try? JSONSerialization.data(withJSONObject: paths) else { return false }
-        evaluateJavaScript("window.SBR && SBR.dropFiles && SBR.dropFiles(\(String(decoding: d, as: UTF8.self)), \(Int(p.x)), \(Int(y)))")
+        // The page's CSS pixels are view points divided by the zoom (In this session is at 110%).
+        let z = max(pageZoom, 0.1)
+        evaluateJavaScript("window.SBR && SBR.dropFiles && SBR.dropFiles(\(String(decoding: d, as: UTF8.self)), \(Int(p.x / z)), \(Int(y / z)))")
         return true
     }
 }

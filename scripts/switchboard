@@ -633,9 +633,31 @@ def read_shot(a):
     return None
 
 
+KIT_TYPES = {"videos": (".mp4", ".mov", ".m4v"), "stills": (".png", ".jpg", ".jpeg", ".webp", ".gif")}
+
+
+def kit_file(d, rel, group):
+    """A file of a kit: its path relative to the kit folder, inside it. No absolute path, no ~, no
+    "..", no link that leads out of the folder; videos are mp4, mov or m4v, stills png, jpg, webp
+    or gif. Returns the absolute path, or why not."""
+    if rel.startswith(("/", "~")) or "\\" in rel:
+        return None, "must be a path inside the kit folder (not absolute)"
+    if ".." in rel.split("/"):
+        return None, "must not go up with \"..\""
+    if not rel.lower().endswith(KIT_TYPES[group]):
+        return None, "must be a %s file" % ", ".join(x[1:] for x in KIT_TYPES[group])
+    p = os.path.join(d, rel)
+    real, base = os.path.realpath(p), os.path.realpath(d)
+    if not real.startswith(base + os.sep):
+        return None, "leads out of the kit folder (a link)"
+    if not os.path.isfile(real):
+        return None, "does not exist"
+    return p, None
+
+
 def read_kit(d):
     """A share kit folder: its kit.json, checked. Returns (the folder's absolute path, the kit with
-    absolute file paths). Paths in kit.json are absolute, or relative to the folder."""
+    absolute file paths). Paths in kit.json are relative to the folder, and stay inside it."""
     d = os.path.abspath(os.path.expanduser(d))
     if not os.path.isdir(d):
         raise Fail("The kit folder %s does not exist." % d, 2)
@@ -658,9 +680,9 @@ def read_kit(d):
         for i, r in enumerate(rows):
             if not isinstance(r, dict) or not isinstance(r.get("path"), str) or not r["path"].strip():
                 raise Fail("%s: %s[%d] needs a path." % (path, group, i), 2)
-            p = os.path.join(d, os.path.expanduser(r["path"]))
-            if not os.path.isfile(p):
-                raise Fail("%s: %s[%d] %s does not exist." % (path, group, i, p), 2)
+            p, why = kit_file(d, r["path"].strip(), group)
+            if why:
+                raise Fail("%s: %s[%d] %s %s." % (path, group, i, r["path"], why), 2)
             out[group].append({"path": p, "label": str(r.get("label") or "")})
     posts = kit.get("posts") or []
     if not isinstance(posts, list):
@@ -693,7 +715,7 @@ def kit_pack(d):
             for r in kit[group]:
                 name = "%d-%s" % (len(files), os.path.basename(r["path"]))
                 files[r["path"]] = name
-                t.add(r["path"], arcname=name)
+                t.add(os.path.realpath(r["path"]), arcname=name)
                 r["path"] = name
         data = json.dumps(kit).encode()
         info = tarfile.TarInfo("kit.json")
@@ -708,12 +730,20 @@ def kit_unpack(name, b64):
     import io
     import tarfile
     safe = re.sub(r"[^A-Za-z0-9._-]", "-", name or "kit")[:60].strip(".-") or "kit"
-    d = os.path.join(DATA, "review-kits", "%s-%d" % (safe, int(time.time() * 1000)))
-    os.makedirs(d, exist_ok=True)
+    top = os.path.join(DATA, "review-kits")
+    if not os.path.isdir(DATA) or os.path.islink(top):
+        raise Fail("%s is a link or its folder is missing: the kit is not unpacked." % top, 2)
+    os.makedirs(top, exist_ok=True)
+    if os.path.islink(top):
+        raise Fail("%s is a link: the kit is not unpacked." % top, 2)
+    d = os.path.join(top, "%s-%d" % (safe, int(time.time() * 1000)))
+    # A new folder (never one that is there already, or a link).
+    os.mkdir(d)
     with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz") as t:
         for m in t.getmembers():
-            if not m.isfile() or "/" in m.name or m.name.startswith("."):
-                raise Fail("The kit sent over has a file with a bad name: %s" % m.name, 2)
+            if not m.isfile() or "/" in m.name or m.name.startswith(".") or \
+                    not (m.name == "kit.json" or m.name.lower().endswith(KIT_TYPES["videos"] + KIT_TYPES["stills"])):
+                raise Fail("The kit sent over has a file with a bad name or type: %s" % m.name, 2)
         if hasattr(tarfile, "data_filter"):
             t.extractall(d, filter="data")
         else:
@@ -738,7 +768,8 @@ def review_fields(a, body):
             body[name] = v
     pack = read_pack(a)
     if pack is not None:
-        if pack.get("shot"):
+        if pack.get("shot") is not None:
+            # "" takes the screenshot away, as --shot "" does on the Mac.
             body["shot"] = pack["shot"]
         if pack.get("kit"):
             body["kit"] = kit_unpack(*pack["kit"])
@@ -1049,7 +1080,8 @@ def forward_review(argv, a):
     if getattr(a, "kit", None):
         # The kit's files go over too (the Mac cannot read this machine's folder), with the
         # screenshot when there is one: one JSON on stdin.
-        pack = {"kit": list(kit_pack(a.kit)), "shot": shot_b64(a.shot) if getattr(a, "shot", None) else None}
+        shot = getattr(a, "shot", None)
+        pack = {"kit": list(kit_pack(a.kit)), "shot": shot_b64(shot) if shot else shot}
         out, skip = [], False
         for x in argv:
             if skip:

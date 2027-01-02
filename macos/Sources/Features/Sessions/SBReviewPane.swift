@@ -407,7 +407,8 @@ final class SBReviewShots: NSObject, WKURLSchemeHandler {
         let path = ((q.first { $0.name == "p" }?.value ?? "") as NSString).expandingTildeInPath
         let width = q.first { $0.name == "w" }?.value.flatMap(Int.init).map { min(max($0, 64), 4096) } ?? 1600
         let ext = (path as NSString).pathExtension.lowercased()
-        let video = ["mp4", "mov", "m4v"].contains(ext)
+        // A video only when it is one of a kit on the list (its frame is the card's picture).
+        let video = ["mp4", "mov", "m4v"].contains(ext) && MainActor.assumeIsolated { SBReviewList.shared.isKitFile(path) }
         guard path.hasPrefix("/"), video || ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp"].contains(ext) else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }

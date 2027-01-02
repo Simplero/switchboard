@@ -176,7 +176,7 @@
   }
   // Make the assets and Skip on a share card without a kit (`compact`: the Pictures view).
   const shareButtons = (it, compact) => {
-    const busy = pending[it.id] ? ' disabled' : '';
+    const busy = pending[it.id] && !pending[it.id].bad ? ' disabled' : '';
     return `<button class="qb qb--assets" data-quick="assets" title="Tell the session to make a short video, stills and post text"${busy}>${ICON.assets}Make the assets</button>`
       + `<button class="qb qb--skip" data-skip title="Skip: check it off; nothing is sent"${busy}>${ICON.skip}Skip</button>`;
   };
@@ -222,13 +222,17 @@
     const v = k.videos || [], s = k.stills || [], p = k.posts || [];
     return v.length || s.length || p.length ? { videos: v, stills: s, posts: p, link: k.link || '', dir: k.dir || '' } : null;
   }
-  const copied = new Map();    // "id:i" → when Copy was clicked (the button says "Copied" a moment)
+  const copied = new Map();
+  const assetsBefore = {};     // item id → its state before Make the assets, until it went    // "id:i" → when Copy was clicked (the button says "Copied" a moment)
   const firstLine = t => String(t || '').split('\n').map(x => x.trim()).find(Boolean) || '';
   // The kit on a card: the videos (a picture with a play mark; its frame, or else the first still),
   // the stills, the posts (label, first line, Copy), Show files and Open link. `size`: text, full,
   // open or tile.
   function kitHTML(it, size) {
     const k = kitOf(it);
+    // The kit is there but not read yet, or Switchboard cannot read it.
+    if (!k && it.kit && typeof it.kit === 'object' && size !== 'tile')
+      return `<p class="kit__note">${it.kit.loading ? 'Loading the kit…' : 'Switchboard cannot read this kit (kit.json).'}</p>`;
     if (!k) return '';
     const w = { text: 240, full: 360, open: 480, tile: 480 }[size] || 360;
     const still0 = k.stills[0] ? attURL(k.stills[0].path, w) : '';
@@ -299,7 +303,7 @@
       const more = expanded.has(it.id)
         ? `${optionsOf(it).rest ? `<p class="it__check open">${esc(optionsOf(it).rest)}</p>` : ''}`
         : '';
-      const share = it.kind === 'share' && it.status !== 'done' ? (k ? kitHTML(it, 'tile') : `<div class="kit kit--tile">${shareButtons(it, true)}</div>`) : '';
+      const share = it.kind === 'share' && it.status !== 'done' ? (it.kit ? kitHTML(it, 'tile') : `<div class="kit kit--tile">${shareButtons(it, true)}</div>`) : '';
       return `<div class="tile__pic">${pic}<span class="tile__badge">${badge(it)}</span></div>
         <div class="tile__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}</div>${optsHTML(it, true)}${share}${more}`;
     }
@@ -308,7 +312,7 @@
     if (withSession) meta.push(`<span>${esc(info(it.k).n)}</span>`);
     if (st) meta.push(`<span class="st${st.bad ? ' bad' : ''}">${esc(st.text)}</span>`);
     const acts = [];
-    const shareAsk = it.kind === 'share' && !kitOf(it);
+    const shareAsk = it.kind === 'share' && !it.kit;
     if (it.status !== 'done') {
       if (shareAsk && it.status === 'open') acts.push(shareButtons(it, false));
       if (it.kind === 'planned') {
@@ -929,8 +933,10 @@
     const q = t.closest('[data-quick]');
     if (q && it && q.dataset.quick === 'assets') {
       // Make the assets: off your list at once (with the session), as an answer goes.
-      if (pending[id] || it.status !== 'open') return;
+      if ((pending[id] && !pending[id].bad) || it.status !== 'open') return;
       freeze();
+      // Kept to put the card back when the message does not go (SBR.sent).
+      assetsBefore[id] = { status: it.status, feedback: it.feedback };
       pending[id] = { text: 'Sending…' };
       it.status = 'feedback';
       it.feedback = [...(it.feedback || []), { at: Math.floor(Date.now() / 1000), text: 'Make the assets', sent: true }];
@@ -1060,6 +1066,16 @@
       if (!ok) { shipping.delete(id); building.delete(id) }
       delete pending[id];
       if (!ok) pending[id] = { text: 'Not sent: ' + (message || 'the session did not take it.'), bad: true };
+      // Make the assets did not go: the card is back on your list with both buttons, and the
+      // reason shows a few seconds.
+      const before = assetsBefore[id];
+      delete assetsBefore[id];
+      if (!ok && before) {
+        const it = D && (D.items || []).find(x => x.id === id);
+        if (it) { it.status = before.status; it.feedback = before.feedback }
+        const bad = pending[id];
+        setTimeout(() => { if (pending[id] === bad) { delete pending[id]; render() } }, 5000);
+      }
       render();
     },
     // A recording of an item stops: what its box would send (text, then the files' paths; '' when

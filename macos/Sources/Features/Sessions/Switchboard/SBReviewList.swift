@@ -213,7 +213,7 @@ final class SBReviewList {
             if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
             if let b = j["ship"] as? Bool { it.ship = b }
             if let b = j["build"] as? Bool { it.build = b }
-            if kit.given { it.kit = kit.dir }
+            if kit.given { it.kit = kit.dir; kitChanged(kit.dir) }
             it.kind = kind
             it.status = "open"
             it.doneBy = nil
@@ -237,7 +237,7 @@ final class SBReviewList {
         if let o = Self.options(j["options"]), !o.isEmpty { it.options = o }
         if let b = j["ship"] as? Bool { it.ship = b }
         if let b = j["build"] as? Bool { it.build = b }
-        if kit.given { it.kit = kit.dir }
+        if kit.given { it.kit = kit.dir; kitChanged(kit.dir) }
         if let b = j["shot"] as? String, !b.isEmpty {
             let s = saveShot(b, id: id)
             guard let name = s.name else { return (nil, s.problem, false) }
@@ -267,7 +267,7 @@ final class SBReviewList {
         }
         let kit = Self.kitDir(j["kit"])
         if let p = kit.problem { return (nil, p) }
-        if kit.given { it.kit = kit.dir }
+        if kit.given { it.kit = kit.dir; kitChanged(kit.dir) }
         if let b = j["shot"] as? String {
             if b.isEmpty {
                 removeFiles(it)
@@ -492,7 +492,17 @@ final class SBReviewList {
         if let b = it.build { o["build"] = b }
         if it.later == true { o["later"] = true }
         // The page gets the kit itself (what to show); the command, its folder.
-        if let d = it.kit { o["kit"] = forPage ? (Self.kit(d) ?? ["dir": d, "missing": true]) : d }
+        if let d = it.kit {
+            if forPage {
+                // What is known (a done card never makes it read); posts cut for the page, Copy takes the whole text.
+                if var k = kitFor(d, refresh: it.status != "done") {
+                    if let p = k["posts"] as? [[String: Any]] {
+                        k["posts"] = p.map { x -> [String: Any] in var y = x; y["text"] = String((x["text"] as? String ?? "").prefix(4000)); return y }
+                    }
+                    o["kit"] = k
+                } else { o["kit"] = ["dir": d, "loading": true] }
+            } else { o["kit"] = d }
+        }
         // The page gets the picture through sbreview:// (small copies for the cards); the command, its path.
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
         else if let s = it.shot { o["shot"] = Self.dir + "/" + s }
@@ -574,6 +584,7 @@ final class SBReviewList {
     // MARK: Share kits
 
     /// {"kit": "/folder"}: a folder on this Mac with kit.json. "" takes the kit away; nil: not given.
+    /// Only a check that it is there: the kit is read off the main thread (kitFor).
     private static func kitDir(_ v: Any?) -> (given: Bool, dir: String?, problem: String?) {
         guard let s = v as? String else { return (false, nil, nil) }
         let d = (s.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
@@ -582,43 +593,108 @@ final class SBReviewList {
         guard d.hasPrefix("/"), FileManager.default.fileExists(atPath: d, isDirectory: &isDir), isDir.boolValue else {
             return (true, nil, "The kit folder \(d) is not on this Mac.")
         }
-        guard kit(d) != nil else { return (true, nil, "The kit folder \(d) has no kit.json that Switchboard can read.") }
+        guard FileManager.default.fileExists(atPath: d + "/kit.json") else { return (true, nil, "The kit folder \(d) has no kit.json.") }
         return (true, d, nil)
     }
 
-    /// A kit as the page shows it: videos and stills (absolute paths of files that are there, and
-    /// their labels), posts (label and text), the link (http or https only) and the folder. nil:
-    /// no kit.json, or it does not parse.
-    static func kit(_ dir: String) -> [String: Any]? {
-        guard let d = FileManager.default.contents(atPath: dir + "/kit.json"),
+    static let kitTypes: [String: Set<String>] = ["videos": ["mp4", "mov", "m4v"], "stills": ["png", "jpg", "jpeg", "webp", "gif"]]
+
+    /// A file of a kit: a path relative to the kit folder that stays inside it (no absolute path, no
+    /// ~, no "..", no link that leads out), of a video or picture type. Its real path, or nil.
+    nonisolated static func kitFile(_ dir: String, _ rel: String, _ group: String) -> String? {
+        guard !rel.isEmpty, !rel.hasPrefix("/"), !rel.hasPrefix("~"), !rel.split(separator: "/").contains(".."),
+              kitTypes[group]?.contains((rel as NSString).pathExtension.lowercased()) == true else { return nil }
+        let base = URL(fileURLWithPath: dir).resolvingSymlinksInPath().path
+        let real = URL(fileURLWithPath: dir + "/" + rel).resolvingSymlinksInPath().path
+        var isDir: ObjCBool = false
+        guard real.hasPrefix(base + "/"), FileManager.default.fileExists(atPath: real, isDirectory: &isDir), !isDir.boolValue else { return nil }
+        return real
+    }
+
+    /// A kit, read from its folder: videos and stills (the real paths of the files that are there,
+    /// and their labels), posts (label and the whole text), the link (http or https only) and the
+    /// folder. nil: no kit.json, or it does not parse.
+    nonisolated static func readKit(_ dir: String) -> [String: Any]? {
+        guard let d = FileManager.default.contents(atPath: dir + "/kit.json"), d.count <= 4 << 20,
               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
         func files(_ key: String) -> [[String: Any]] {
             ((j[key] as? [Any]) ?? []).prefix(12).compactMap { x -> [String: Any]? in
-                guard let r = x as? [String: Any], let p = r["path"] as? String, !p.isEmpty else { return nil }
-                let full = p.hasPrefix("/") ? p : (p.hasPrefix("~") ? (p as NSString).expandingTildeInPath : dir + "/" + p)
-                guard FileManager.default.fileExists(atPath: full) else { return nil }
+                guard let r = x as? [String: Any], let p = r["path"] as? String, let full = kitFile(dir, p, key) else { return nil }
                 return ["path": full, "label": String((r["label"] as? String ?? "").prefix(40))]
             }
         }
         let posts = ((j["posts"] as? [Any]) ?? []).prefix(12).compactMap { x -> [String: Any]? in
             guard let r = x as? [String: Any], let t = r["text"] as? String,
                   !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return ["label": String((r["label"] as? String ?? "Post").prefix(40)), "text": String(t.prefix(20000))]
+            return ["label": String((r["label"] as? String ?? "Post").prefix(40)), "text": t]
         }
         var o: [String: Any] = ["dir": dir, "videos": files("videos"), "stills": files("stills"), "posts": posts]
         if let l = j["link"] as? String, let u = URL(string: l), ["http", "https"].contains(u.scheme?.lowercased() ?? "") { o["link"] = l }
         return o
     }
 
+    /// The kits read so far, by folder, with kit.json's time then. A refresh of the pages never reads
+    /// a kit on the main thread: it gets what is here, and a read off the main thread (at most every
+    /// 10 seconds for each folder, and only when kit.json changed) pushes the pages again.
+    private var kits: [String: (mtime: Date?, kit: [String: Any])] = [:]
+    private var kitReading = Set<String>()
+    private var kitChecked: [String: Date] = [:]
+    private static let kitQueue = DispatchQueue(label: "switchboard.review.kits", qos: .utility)
+
+    /// The kit of a folder as it is known now (nil: not read yet). `refresh`: read it again off the
+    /// main thread when it is not known, or was last checked more than 10 seconds ago.
+    func kitFor(_ dir: String, refresh: Bool) -> [String: Any]? {
+        let known = kits[dir]
+        if refresh, !kitReading.contains(dir), known == nil || Date().timeIntervalSince(kitChecked[dir] ?? .distantPast) > 10 {
+            kitReading.insert(dir)
+            kitChecked[dir] = Date()
+            let had = known?.mtime
+            Self.kitQueue.async {
+                let mt = (try? FileManager.default.attributesOfItem(atPath: dir + "/kit.json"))?[.modificationDate] as? Date
+                let same = known != nil && mt == had
+                let kit = same ? nil : (Self.readKit(dir) ?? ["dir": dir, "missing": true])
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        let list = SBReviewList.shared
+                        list.kitReading.remove(dir)
+                        guard let kit else { return }
+                        list.kits[dir] = (mt, kit)
+                        list.pushAll()
+                    }
+                }
+            }
+        }
+        return known?.kit
+    }
+
+    /// The kit changed (the session put it on the card again): read it again now.
+    private func kitChanged(_ dir: String?) {
+        guard let dir else { return }
+        kitChecked[dir] = nil
+        kits[dir] = nil
+        _ = kitFor(dir, refresh: true)
+    }
+
+    /// Is this file one of the videos or stills of a kit on the list? (The page asks for their pictures.)
+    func isKitFile(_ path: String) -> Bool {
+        kits.values.contains { k in
+            ["videos", "stills"].contains { ((k.kit[$0] as? [[String: Any]]) ?? []).contains { $0["path"] as? String == path } }
+        }
+    }
+
     /// One part of an item's kit: its folder, a video's path (with all the videos and their labels,
-    /// for ← →), or a post's text.
+    /// for ← →), or a post's whole text. Read now when it was not read yet (after a click).
     func kitFolder(of id: String) -> String? { items.first { $0.id == id }?.kit }
+    private func kitNow(of id: String) -> [String: Any]? {
+        guard let d = kitFolder(of: id) else { return nil }
+        return kitFor(d, refresh: false) ?? Self.readKit(d)
+    }
     func kitVideos(of id: String) -> (paths: [String], labels: [String])? {
-        guard let d = kitFolder(of: id), let k = Self.kit(d), let v = k["videos"] as? [[String: Any]], !v.isEmpty else { return nil }
+        guard let k = kitNow(of: id), let v = k["videos"] as? [[String: Any]], !v.isEmpty else { return nil }
         return (v.compactMap { $0["path"] as? String }, v.map { $0["label"] as? String ?? "" })
     }
     func kitPost(of id: String, _ i: Int) -> String? {
-        guard let d = kitFolder(of: id), let k = Self.kit(d), let p = k["posts"] as? [[String: Any]], p.indices.contains(i) else { return nil }
+        guard let k = kitNow(of: id), let p = k["posts"] as? [[String: Any]], p.indices.contains(i) else { return nil }
         return p[i]["text"] as? String
     }
 

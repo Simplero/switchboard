@@ -16,6 +16,7 @@ final class SBKitPlayer: NSView {
     private let caption = NSTextField(labelWithString: "")
     private weak var before: NSResponder?
     private var size = CGSize(width: 16, height: 9)
+    private var closeWatch: NSObjectProtocol?
 
     /// Play these videos (absolute paths), the one at `at` first, over the window of the page
     /// that asked (the main window when the list floats in its own panel).
@@ -31,6 +32,10 @@ final class SBKitPlayer: NSView {
         host.addSubview(p, positioned: .above, relativeTo: nil)
         p.before = w.firstResponder
         w.makeFirstResponder(p)
+        // The window goes: the video stops and the player goes with it.
+        p.closeWatch = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak p] _ in
+            MainActor.assumeIsolated { p?.close() }
+        }
         current = p
     }
 
@@ -102,12 +107,24 @@ final class SBKitPlayer: NSView {
     }
 
     func close() {
+        if let c = closeWatch { NotificationCenter.default.removeObserver(c); closeWatch = nil }
         playerView.player?.pause()
         playerView.player = nil
         let w = window
         removeFromSuperview()
         if Self.current === self { Self.current = nil }
         if let b = before, let w { w.makeFirstResponder(b) }
+    }
+
+    // Taken out of its window another way (the window's content changed): stop, as close does.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, Self.current === self {
+            if let c = closeWatch { NotificationCenter.default.removeObserver(c); closeWatch = nil }
+            playerView.player?.pause()
+            playerView.player = nil
+            Self.current = nil
+        }
     }
 
     override var acceptsFirstResponder: Bool { true }

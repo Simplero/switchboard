@@ -805,16 +805,23 @@ struct SessionsSidebarContainer<Content: View>: View {
                     GeometryReader { geo in
                         let total = geo.size.width
                         let g = bigGeometry(total: total)
-                        HStack(spacing: 0) {
-                            Color.clear.allowsHitTesting(false)
-                            if g.session > 0 {
-                                // On a laptop-size window it covers the terminal: its divider too.
-                                sessionColumn(total: total, width: g.session, browser: g.browser)
-                                    .background(lay.compact ? Color(nsColor: .windowBackgroundColor) : .clear)
+                        // Dragged wider than the room left of In this session, the browser covers
+                        // In this session too, as far as the window's left edge (Calvin, 2027-01-01:
+                        // "I want a way where I can make the browser even bigger").
+                        ZStack(alignment: .trailing) {
+                            HStack(spacing: 0) {
+                                Color.clear.allowsHitTesting(false)
+                                if g.session > 0 {
+                                    // On a laptop-size window it covers the terminal: its divider too.
+                                    sessionColumn(total: total, width: g.session, browser: g.browser)
+                                        .background(lay.compact ? Color(nsColor: .windowBackgroundColor) : .clear)
+                                }
+                                Color.clear.allowsHitTesting(false)
+                                    .frame(width: max(0, min(g.browser, total - (g.session > 0 ? g.session + 7 : 0))))
                             }
                             BigBrowserView(browser: b) { dx in
                                 if bigDragStart == nil { bigDragStart = Double(g.browser) }
-                                bigExtra = Double((CGFloat(bigDragStart ?? 0) - dx - g.base).rounded())
+                                bigExtra = Double((max(g.least, CGFloat(bigDragStart ?? 0) - dx) - g.base).rounded())
                             } ended: { bigDragStart = nil }
                                 .frame(width: g.browser)
                         }
@@ -882,7 +889,7 @@ struct SessionsSidebarContainer<Content: View>: View {
     /// with In this session, or right of the terminal (⌘I swaps them); on a big display right of
     /// the terminal, with In this session when that is open. The terminal keeps its size (Bigger
     /// is drawn over the window), so ⌘\ never re-wraps it.
-    private func bigGeometry(total: CGFloat) -> (session: CGFloat, browser: CGFloat, base: CGFloat) {
+    private func bigGeometry(total: CGFloat) -> (session: CGFloat, browser: CGFloat, base: CGFloat, least: CGFloat) {
         let left = leftWidth(total: total)
         let under = browseWidths(total: total, beside: sessionBeside)
         let withSession = sessionBeside && (!lay.compact || lay.companion == "session")
@@ -893,11 +900,15 @@ struct SessionsSidebarContainer<Content: View>: View {
         let base = max(least, total - start - side)
         // Dragged wider than the room left of In this session: In this session gives way, down to
         // 320 points, so the browser can get wider (Calvin, 2027-01-01: "I still can't make it very
-        // wide, but this becomes super wide and this doesn't expand beyond that").
-        let most = total - (withSession ? 327 : 0)
-        let browser = max(least, min(most, base + CGFloat(bigExtra)))
+        // wide, but this becomes super wide and this doesn't expand beyond that"). Further, the
+        // browser covers it, up to the window's left edge ("make the browser even bigger").
+        // Never narrower than the room right of the terminal: it always covers the browser's normal
+        // place (and In this session's), so no empty column shows, and Bigger is never smaller
+        // than normal (Calvin's video, 2027-01-01: a saved drag to the right left a dark gap).
+        let cover = max(least, total - left - under.term - side)
+        let browser = max(cover, min(total, base + CGFloat(bigExtra)))
         let shown: CGFloat = withSession ? max(320, min(s, total - 7 - browser)) : 0
-        return (shown, browser, base)
+        return (shown, browser, base, cover)
     }
 
     /// The sidebar shows: you have it on (⌘S), and the layout does not hide it (SBLayout: the
